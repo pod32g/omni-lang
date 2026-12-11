@@ -135,6 +135,10 @@ type Checker struct {
 	// enumNamesUsed lists enums whose values are converted to strings (see
 	// enumToString).
 	enumNamesUsed map[string]bool
+
+	// memberTargetTypes remembers the type of each member expression's
+	// target, so a call's callee target is not checked (and reported) twice.
+	memberTargetTypes map[*ast.MemberExpr]string
 }
 
 // enterTypeParams enters a new type parameter scope
@@ -1226,6 +1230,10 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			return enumType
 		}
 		targetType := c.checkExpr(e.Target)
+		if c.memberTargetTypes == nil {
+			c.memberTargetTypes = make(map[*ast.MemberExpr]string)
+		}
+		c.memberTargetTypes[e] = targetType
 
 		// Handle array method access (e.g., x.len)
 		if strings.HasPrefix(targetType, "[]<") || strings.HasPrefix(targetType, "array<") {
@@ -1935,16 +1943,23 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 	if ident, ok := expr.Callee.(*ast.IdentifierExpr); ok {
 		qualifiedName = ident.Name
 	} else if member, ok := expr.Callee.(*ast.MemberExpr); ok {
-		// Handle array method calls like x.len() where x is an array
-		targetType := c.checkExpr(member.Target)
+		// Handle array method calls like x.len() where x is an array. The
+		// callee, and so its target, was already checked above.
+		targetType, checked := c.memberTargetTypes[member]
+		if !checked {
+			targetType = c.checkExpr(member.Target)
+		}
 		if strings.HasPrefix(targetType, "[]<") || strings.HasPrefix(targetType, "array<") {
 			// This is an array method call
 			if member.Member == "len" && len(expr.Args) == 0 {
 				// x.len() - array length method
 				return "int"
 			}
-			c.report(expr.Span(), fmt.Sprintf("array type %s has no method %q", targetType, member.Member),
-				"available methods: len()")
+			// Checking the callee already reported members other than len.
+			if member.Member == "len" {
+				c.report(expr.Span(), fmt.Sprintf("array method len takes no arguments, got %d", len(expr.Args)),
+					"call it as len()")
+			}
 			return typeError
 		}
 
