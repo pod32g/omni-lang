@@ -1038,16 +1038,11 @@ func execArithmetic(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 		case "mul":
 			res = lf * rf
 		case "div":
-			if rf == 0 {
-				return Result{}, fmt.Errorf("division by zero")
-			}
+			// IEEE-754: x/0 is ±Inf or NaN, never an error.
 			res = lf / rf
 		case "mod":
-			// For floats, use math.Mod
-			if rf == 0 {
-				return Result{}, fmt.Errorf("modulo by zero")
-			}
-			res = float64(int(lf) % int(rf)) // Simple modulo for floats
+			// Same as C fmod: truncated remainder with the sign of the dividend.
+			res = math.Mod(lf, rf)
 		default:
 			return Result{}, fmt.Errorf("vm: unsupported float arithmetic operator %s", inst.Op)
 		}
@@ -1063,6 +1058,7 @@ func execArithmetic(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 	if err != nil {
 		return Result{}, err
 	}
+	resType := chooseType(inst.Type, left.Type)
 	var res int
 	switch inst.Op {
 	case "add":
@@ -1073,16 +1069,17 @@ func execArithmetic(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 		res = li * ri
 	case "div":
 		if ri == 0 {
-			return Result{}, fmt.Errorf("division by zero")
+			return Result{}, errIntDivZero
 		}
+		// Go defines MinInt64 / -1 == MinInt64; narrower types wrap below.
 		res = li / ri
 	case "mod":
 		if ri == 0 {
-			return Result{}, fmt.Errorf("modulo by zero")
+			return Result{}, errIntDivZero
 		}
 		res = li % ri
 	}
-	return Result{Type: chooseType(inst.Type, left.Type), Value: res}, nil
+	return Result{Type: resType, Value: WrapInt(resType, res)}, nil
 }
 
 func execComparison(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
@@ -1245,9 +1242,9 @@ func execUnary(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 
 	switch inst.Op {
 	case "neg":
-		if operand.Type == "int" {
+		if bits, _ := intWidth(operand.Type); bits != 0 {
 			val := operand.Value.(int)
-			return Result{Type: "int", Value: -val}, nil
+			return Result{Type: operand.Type, Value: WrapInt(operand.Type, -val)}, nil
 		} else if operand.Type == "float" || operand.Type == "double" {
 			val := operand.Value.(float64)
 			return Result{Type: "float", Value: -val}, nil
@@ -1260,9 +1257,9 @@ func execUnary(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 		}
 		return Result{}, fmt.Errorf("not: operand must be bool, got %s", operand.Type)
 	case "bitnot":
-		if operand.Type == "int" {
+		if bits, _ := intWidth(operand.Type); bits != 0 {
 			val := operand.Value.(int)
-			return Result{Type: "int", Value: ^val}, nil
+			return Result{Type: operand.Type, Value: WrapInt(operand.Type, ^val)}, nil
 		}
 		return Result{}, fmt.Errorf("bitnot: operand must be int, got %s", operand.Type)
 	default:
@@ -1428,13 +1425,13 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 	case "std.io.print":
 		if len(operands) == 1 {
 			arg := operandValue(fr, operands[0])
-			fmt.Print(arg.Value)
+			fmt.Print(printable(arg))
 			return Result{Type: "void", Value: nil}, true
 		}
 	case "std.io.println":
 		if len(operands) == 1 {
 			arg := operandValue(fr, operands[0])
-			fmt.Println(arg.Value)
+			fmt.Println(printable(arg))
 			return Result{Type: "void", Value: nil}, true
 		} else if len(operands) == 0 {
 			fmt.Println()
@@ -1696,7 +1693,7 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 			f := operandValue(fr, operands[0])
 			if f.Type == "float" || f.Type == "double" {
 				fVal := f.Value.(float64)
-				return Result{Type: "string", Value: fmt.Sprintf("%g", fVal)}, true
+				return Result{Type: "string", Value: FormatFloat(fVal)}, true
 			}
 		}
 	case "std.string_to_int":
@@ -1835,9 +1832,9 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 				str := s.Value.(string)
 				index := idx.Value.(int)
 				if index < 0 || index >= len(str) {
-					return Result{Type: "char", Value: ' '}, true
+					return Result{Type: "char", Value: int(' ')}, true
 				}
-				return Result{Type: "char", Value: rune(str[index])}, true
+				return Result{Type: "char", Value: int(str[index])}, true
 			}
 		}
 	case "std.string.starts_with":
@@ -2702,7 +2699,7 @@ func literalResult(op mir.Operand) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("invalid int literal %q", op.Literal)
 		}
-		return Result{Type: typ, Value: v}, nil
+		return Result{Type: typ, Value: WrapInt(typ, v)}, nil
 	case "float", "double":
 		v, err := strconv.ParseFloat(op.Literal, 64)
 		if err != nil {
@@ -2717,7 +2714,10 @@ func literalResult(op mir.Operand) (Result, error) {
 			return Result{Type: typ, Value: false}, nil
 		}
 		return Result{}, fmt.Errorf("invalid bool literal %q", op.Literal)
-	case "char", "string":
+	case "char":
+		// A char is a Unicode code point (see docs/spec/semantics.md).
+		return Result{Type: typ, Value: charLiteralValue(op.Literal)}, nil
+	case "string":
 		return Result{Type: typ, Value: strings.Trim(op.Literal, "\"")}, nil
 	case "null":
 		return Result{Type: typ, Value: nil}, nil
@@ -2823,9 +2823,9 @@ func toString(value Result) (string, error) {
 	case int64:
 		return fmt.Sprintf("%d", v), nil
 	case float32:
-		return fmt.Sprintf("%g", v), nil
+		return FormatFloat(float64(v)), nil
 	case float64:
-		return fmt.Sprintf("%g", v), nil
+		return FormatFloat(v), nil
 	case bool:
 		if v {
 			return "true", nil
@@ -3390,6 +3390,7 @@ func execBitwise(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction
 		return Result{}, fmt.Errorf("bitwise operation: right operand must be int, got %s", right.Type)
 	}
 
+	resType := chooseType(inst.Type, left.Type)
 	var res int
 	switch inst.Op {
 	case "bitand":
@@ -3399,14 +3400,16 @@ func execBitwise(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction
 	case "bitxor":
 		res = li ^ ri
 	case "lshift":
-		res = li << ri
+		res = li << (ri & shiftMask(resType))
 	case "rshift":
-		res = li >> ri
+		// Operands are already sign-/zero-extended, so this is arithmetic for
+		// signed types and logical for byte.
+		res = li >> (ri & shiftMask(resType))
 	default:
 		return Result{}, fmt.Errorf("unsupported bitwise operation %q", inst.Op)
 	}
 
-	return Result{Type: "int", Value: res}, nil
+	return Result{Type: resType, Value: WrapInt(resType, res)}, nil
 }
 
 // execCast handles type casting
@@ -3420,22 +3423,22 @@ func execCast(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 
 	// Handle type conversions
 	switch targetType {
-	case "int":
+	case "int", "long", "byte":
 		if operand.Type == "float" || operand.Type == "double" {
 			f, err := toFloat(operand)
 			if err != nil {
 				return Result{}, err
 			}
-			return Result{Type: "int", Value: int(f)}, nil
+			return Result{Type: targetType, Value: FloatToInt(targetType, f)}, nil
 		} else if operand.Type == "bool" {
 			b, err := toBool(operand)
 			if err != nil {
 				return Result{}, err
 			}
 			if b {
-				return Result{Type: "int", Value: 1}, nil
+				return Result{Type: targetType, Value: 1}, nil
 			}
-			return Result{Type: "int", Value: 0}, nil
+			return Result{Type: targetType, Value: 0}, nil
 		} else if operand.Type == "string" {
 			// String to int conversion
 			s, err := toString(operand)
@@ -3443,14 +3446,17 @@ func execCast(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 				return Result{}, err
 			}
 			if val, err := strconv.Atoi(s); err == nil {
-				return Result{Type: "int", Value: val}, nil
+				return Result{Type: targetType, Value: WrapInt(targetType, val)}, nil
 			}
-			return Result{}, fmt.Errorf("cast: cannot convert string %q to int", s)
+			return Result{}, fmt.Errorf("cast: cannot convert string %q to %s", s, targetType)
 		}
-		return Result{Type: "int", Value: operand.Value}, nil
+		if v, ok := operand.Value.(int); ok {
+			return Result{Type: targetType, Value: WrapInt(targetType, v)}, nil
+		}
+		return Result{Type: targetType, Value: operand.Value}, nil
 
 	case "float", "double":
-		if operand.Type == "int" {
+		if bits, _ := intWidth(operand.Type); bits != 0 {
 			i, err := toInt(operand)
 			if err != nil {
 				return Result{}, err
@@ -3479,7 +3485,7 @@ func execCast(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 		return Result{Type: "float", Value: operand.Value}, nil
 
 	case "bool":
-		if operand.Type == "int" {
+		if bits, _ := intWidth(operand.Type); bits != 0 {
 			i, err := toInt(operand)
 			if err != nil {
 				return Result{}, err

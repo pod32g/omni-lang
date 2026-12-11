@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/omni-lang/omni/tools/coverage"
@@ -26,24 +27,30 @@ func TestBasicMath(t *testing.T) {
 }
 
 func TestMathFunctions(t *testing.T) {
-	// Test individual math functions
+	// Test individual math functions; main's return value is the exit status.
 	testCases := []struct {
 		file     string
-		expected string
+		expected int
 	}{
-		{"math_max.omni", "42"},
-		{"math_min.omni", "17"},
-		{"math_simple.omni", "25"}, // 15 + 10
+		{"math_max.omni", 42},
+		{"math_min.omni", 17},
+		{"math_simple.omni", 25}, // 15 + 10
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.file, func(t *testing.T) {
-			result, err := runVM(tc.file)
-			if err != nil {
+			// `go run` maps every non-zero exit status to 1, so run a built omnir.
+			cmd := exec.Command(omnirBinary(t), tc.file)
+			cmd.Env = append(os.Environ(), "DYLD_LIBRARY_PATH=../../runtime/posix", "LD_LIBRARY_PATH=../../runtime/posix")
+			err := cmd.Run()
+			code := 0
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				code = exitErr.ExitCode()
+			} else if err != nil {
 				t.Fatalf("VM execution failed: %v", err)
 			}
-			if result != tc.expected {
-				t.Errorf("Expected %s, got %s", tc.expected, result)
+			if code != tc.expected {
+				t.Errorf("Expected exit status %d, got %d", tc.expected, code)
 			}
 		})
 	}
@@ -419,6 +426,32 @@ func TestAllStdModules(t *testing.T) {
 		}
 		t.Logf("Type checking passed (C compilation errors expected)")
 	})
+}
+
+var (
+	omnirOnce sync.Once
+	omnirPath string
+	omnirErr  error
+)
+
+// omnirBinary builds cmd/omnir once per test run and returns its path.
+func omnirBinary(t *testing.T) string {
+	t.Helper()
+	omnirOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "omnir-std-test-")
+		if err != nil {
+			omnirErr = err
+			return
+		}
+		omnirPath = filepath.Join(dir, "omnir")
+		if out, err := exec.Command("go", "build", "-o", omnirPath, "../../cmd/omnir").CombinedOutput(); err != nil {
+			omnirErr = fmt.Errorf("%v: %s", err, out)
+		}
+	})
+	if omnirErr != nil {
+		t.Fatalf("build omnir: %v", omnirErr)
+	}
+	return omnirPath
 }
 
 func buildVMCommand(args ...string) *exec.Cmd {

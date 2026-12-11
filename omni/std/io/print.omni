@@ -6,13 +6,13 @@
 
 // print outputs a printable value to stdout without a newline
 // [IMPLEMENTED] Wired to omni_print_string runtime function
-func print(value:string | int | float | double | bool) {
+func print(value:string | int | long | byte | char | float | double | bool) {
     // INTRINSIC: This function is wired to omni_print_string during compilation.
     // The body below is never executed - it's skipped by the backend.
 }
 
 // println outputs a printable value to stdout with a newline
-func println(value:string | int | float | double | bool) {
+func println(value:string | int | long | byte | char | float | double | bool) {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
 }

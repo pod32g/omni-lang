@@ -91,7 +91,10 @@ func Execute(path string, args []string, verbose bool) (vm.Result, error) {
 	return result, nil
 }
 
-// Run wraps Execute and prints the result to stdout for CLI usage.
+// Run wraps Execute for CLI usage. Nothing is printed on behalf of the
+// program: an int returned from main becomes the process exit status, reported
+// as a vm.ExitError when non-zero. Runtime panics are returned as
+// vm.PanicError. See docs/spec/semantics.md.
 func Run(path string, args []string, verbose bool) error {
 	result, err := Execute(path, args, verbose)
 	if err != nil {
@@ -101,17 +104,8 @@ func Run(path string, args []string, verbose bool) error {
 		}
 		return err
 	}
-	switch v := result.Value.(type) {
-	case int:
-		fmt.Println(v)
-	case bool:
-		if v {
-			fmt.Println(1)
-		} else {
-			fmt.Println(0)
-		}
-	case string:
-		fmt.Println(v)
+	if code, ok := result.Value.(int); ok && result.Type == "int" && code != 0 {
+		return vm.ExitError{Code: code}
 	}
 	return nil
 }

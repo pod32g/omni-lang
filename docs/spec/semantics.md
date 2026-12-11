@@ -1,0 +1,95 @@
+# OmniLang Runtime Semantics
+
+This is the normative reference for the observable behavior of OmniLang
+programs. Every backend (the C backend `omnic -backend c` and the MIR
+interpreter `omnir`) must implement it identically; where a backend
+disagrees, the backend is wrong. `omni/tests/differential` checks the
+backends against each other and against values computed from this document.
+
+## 1. Primitive types
+
+| Type     | Representation                                   |
+|----------|--------------------------------------------------|
+| `int`    | 32-bit two's complement                          |
+| `long`   | 64-bit two's complement                          |
+| `byte`   | 8-bit unsigned (0..255)                          |
+| `char`   | a Unicode code point, stored as a 32-bit integer |
+| `float`  | IEEE-754 binary64 (same as `double` today)       |
+| `double` | IEEE-754 binary64                                |
+| `bool`   | `true` / `false`                                 |
+
+Integer literals have type `int`. Other integer types come from explicit
+casts, e.g. `(long)5`. Today an integer literal that does not fit in `int`
+is wrapped to 32 bits. The checker should reject it instead; it doesn't yet.
+
+## 2. Integer arithmetic (`int`, `long`, `byte`)
+
+* `+`, `-`, `*` and unary `-` wrap on overflow (modulo 2^width).
+  `2147483647 + 1 == -2147483648`.
+* `/` and `%` truncate toward zero: `7 / -2 == -3`, `7 % -2 == 1`,
+  `-7 % 2 == -1`. In other words, `a == (a / b) * b + a % b`.
+* `MIN / -1 == MIN` and `MIN % -1 == 0` for `int` and `long`. These don't trap.
+* Division or modulo by zero is a runtime panic (section 6).
+* Bitwise `&`, `|`, `^`, `~` work on the two's-complement bits.
+* Shifts `<<` and `>>` mask the shift count to `width - 1` (`& 31` for `int`,
+  `& 63` for `long`, `& 7` for `byte`). For signed types `>>` is arithmetic
+  (sign-extending). For `byte` it is logical.
+* Comparisons are exact.
+
+The C backend computes these through the helpers in `runtime/omni_rt.h`
+(`omni_add_i32`, `omni_div_i64`, ...). The helpers work in unsigned types
+and are free of C undefined behavior. The VM wraps each result to the type's
+width explicitly (`vm.WrapInt`).
+
+## 3. Conversions
+
+* Integer to integer (`(int)aLong`, `(byte)300`): two's-complement truncation
+  or sign-/zero-extension. `(byte)300 == 44`.
+* Float to integer: truncate toward zero. NaN becomes 0. Values outside the
+  target range saturate to its minimum or maximum.
+* Integer to float: nearest binary64 value.
+
+## 4. Floating point (`float`, `double`)
+
+* IEEE-754 binary64 arithmetic, round-to-nearest-even.
+* `x / 0.0` gives ±Inf or NaN. It does not panic.
+* `%` on floats is C `fmod` (Go `math.Mod`): the truncated remainder,
+  with the sign of the dividend.
+
+## 5. Conversion to string
+
+This applies to `std.io.print`/`println`, string concatenation (`"x=" + v`)
+and string interpolation.
+
+* `int`, `long`, `byte`: decimal.
+* `char`: today this is the decimal code point (`"c=" + 'A'` is `"c=65"`).
+  The existing e2e tests lock this in. Printing the character instead is
+  an open language decision.
+* `bool`: `true` / `false`.
+* `float`/`double`: the shortest of `%.15g`, `%.16g`, `%.17g` (C `printf`
+  semantics) that parses back to the same value. So `0.1` prints as `0.1`,
+  `0.1 + 0.2` as `0.30000000000000004`, `1e21` as `1e+21`, `100000.0` as
+  `100000`, `-0.0` as `-0`. The special values print as `NaN`, `Inf` and
+  `-Inf`. The C runtime implements this in `omni_float_to_string`, and the VM
+  uses the same algorithm in `vm.FormatFloat` (Go's `strconv.FormatFloat(f,
+  'g', p, 64)` uses the same exponent rule as C `%g`).
+
+## 6. Program termination
+
+* A program's stdout contains only what the program itself prints.
+  Neither backend prints anything on its behalf.
+* If `main` returns `int`, that value is the process exit status. The OS
+  keeps only the low 8 bits, so returning 256 gives status 0 and returning
+  -1 gives 255. A `main` returning anything else, or `void`, exits with 0.
+* `std.os.exit(n)` exits immediately with status `n`.
+* A runtime panic writes `panic: <message>` and a newline to stderr and
+  exits with status 101. Stdout written before the panic is flushed. Current
+  panics:
+  * `panic: integer division by zero`. Raised by `/` and `%` on integer types.
+
+## 7. Evaluation order
+
+`&&` and `||` must short-circuit: the right operand is evaluated only when
+the left operand does not determine the result. **Known issue:** the MIR
+builder currently evaluates both operands (see
+`omni/tests/differential/testdata/short_circuit.omni`).

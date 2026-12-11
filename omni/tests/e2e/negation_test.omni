@@ -1,5 +1,8 @@
+import std.io
+
 func main():int {
     let a: int = 5
     let result: int = -a
-    return result
+    std.io.println(result)
+    return 0
 }

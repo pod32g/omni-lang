@@ -20,6 +20,79 @@
 // OmniLang Runtime Library
 // This provides the runtime support for OmniLang programs
 
+// Integer arithmetic with the semantics of docs/spec/semantics.md:
+// +, -, * and unary - wrap (two's complement), / and % truncate toward zero,
+// division/modulo by zero panics (exit status 101), MIN / -1 == MIN and
+// MIN % -1 == 0, shift counts are masked to width-1 and >> on signed types is
+// arithmetic. Everything is computed without C undefined behavior.
+#define OMNI_PANIC_EXIT_CODE 101
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
+void omni_panic_div_zero(void);
+
+#define OMNI_DEFINE_INT_OPS(S, T, UT, BITS)                                               \
+    static inline T omni_add_##S(T a, T b) { return (T)((UT)a + (UT)b); }                  \
+    static inline T omni_sub_##S(T a, T b) { return (T)((UT)a - (UT)b); }                  \
+    static inline T omni_mul_##S(T a, T b) { return (T)((UT)a * (UT)b); }                  \
+    static inline T omni_neg_##S(T a) { return (T)((UT)0 - (UT)a); }                       \
+    static inline T omni_shl_##S(T a, T b) { return (T)((UT)a << ((UT)b & (BITS - 1))); } \
+    static inline T omni_shr_##S(T a, T b) {                                               \
+        UT n = (UT)b & (BITS - 1);                                                         \
+        return a < 0 ? (T)~((T)~a >> n) : (T)(a >> n);                                     \
+    }                                                                                      \
+    static inline T omni_div_##S(T a, T b) {                                               \
+        if (b == 0) omni_panic_div_zero();                                                 \
+        if (b == -1) return omni_neg_##S(a);                                               \
+        return a / b;                                                                      \
+    }                                                                                      \
+    static inline T omni_mod_##S(T a, T b) {                                               \
+        if (b == 0) omni_panic_div_zero();                                                 \
+        if (b == -1) return 0;                                                             \
+        return a % b;                                                                      \
+    }
+
+OMNI_DEFINE_INT_OPS(i32, int32_t, uint32_t, 32)
+OMNI_DEFINE_INT_OPS(i64, int64_t, uint64_t, 64)
+
+// byte (uint8_t): operands promote to int, so every intermediate fits.
+static inline uint8_t omni_add_u8(uint8_t a, uint8_t b) { return (uint8_t)(a + b); }
+static inline uint8_t omni_sub_u8(uint8_t a, uint8_t b) { return (uint8_t)(a - b); }
+static inline uint8_t omni_mul_u8(uint8_t a, uint8_t b) { return (uint8_t)(a * b); }
+static inline uint8_t omni_neg_u8(uint8_t a) { return (uint8_t)(0 - a); }
+static inline uint8_t omni_shl_u8(uint8_t a, uint8_t b) { return (uint8_t)(a << (b & 7)); }
+static inline uint8_t omni_shr_u8(uint8_t a, uint8_t b) { return (uint8_t)(a >> (b & 7)); }
+static inline uint8_t omni_div_u8(uint8_t a, uint8_t b) {
+    if (b == 0) omni_panic_div_zero();
+    return (uint8_t)(a / b);
+}
+static inline uint8_t omni_mod_u8(uint8_t a, uint8_t b) {
+    if (b == 0) omni_panic_div_zero();
+    return (uint8_t)(a % b);
+}
+
+// float/double -> integer: truncate toward zero, NaN -> 0, saturate when out of range.
+static inline int32_t omni_f64_to_i32(double f) {
+    if (f != f) return 0;
+    if (f <= -2147483648.0) return INT32_MIN;
+    if (f >= 2147483648.0) return INT32_MAX;
+    return (int32_t)f;
+}
+static inline int64_t omni_f64_to_i64(double f) {
+    if (f != f) return 0;
+    if (f <= -9223372036854775808.0) return INT64_MIN;
+    if (f >= 9223372036854775808.0) return INT64_MAX;
+    return (int64_t)f;
+}
+static inline uint8_t omni_f64_to_u8(double f) {
+    if (f != f || f <= 0.0) return 0;
+    if (f >= 256.0) return 255;
+    return (uint8_t)f;
+}
+
+// float % float (C fmod semantics).
+double omni_fmod(double a, double b);
+
 // Basic I/O functions
 void omni_print_string(const char* str);
 void omni_println_string(const char* str);
@@ -91,6 +164,7 @@ int32_t omni_abs(int32_t x);
 int32_t omni_max(int32_t a, int32_t b);
 int32_t omni_min(int32_t a, int32_t b);
 char* omni_int_to_string(int32_t value);
+char* omni_long_to_string(int64_t value);
 char* omni_float_to_string(double value);
 char* omni_bool_to_string(int32_t value);
 int32_t omni_string_to_int(const char* str);

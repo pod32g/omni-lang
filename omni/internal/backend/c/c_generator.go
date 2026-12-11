@@ -45,6 +45,9 @@ type CGenerator struct {
 	tempStringsToFree []string
 	// Track the value ID that is being returned (to exclude from cleanup)
 	returnedValueID mir.ValueID
+	// Values returned by some ret terminator of the current function; array
+	// literals among them must not live on the stack.
+	returnedValues map[mir.ValueID]bool
 	// Track which variables were declared at the top of the function
 	declaredVariables map[mir.ValueID]bool
 }
@@ -402,6 +405,12 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 	g.promisesToFree = make(map[mir.ValueID]bool)
 	g.tempStringsToFree = []string{}
 	g.returnedValueID = mir.InvalidValue
+	g.returnedValues = make(map[mir.ValueID]bool)
+	for _, block := range fn.Blocks {
+		if block.Terminator.Op == "ret" && len(block.Terminator.Operands) > 0 && block.Terminator.Operands[0].Kind == mir.OperandValue {
+			g.returnedValues[block.Terminator.Operands[0].Value] = true
+		}
+	}
 	g.declaredVariables = make(map[mir.ValueID]bool)
 	// mapVars tracks names that were bound to map literals in the *current*
 	// function; don't let it leak across functions (e.g. if one function
@@ -959,7 +968,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			varName := g.getVariableName(inst.ID)
 			literalValue := g.getOperandValue(inst.Operands[0])
 			switch inst.Type {
-			case "int":
+			case "int", "long", "byte":
 				// Convert hex and binary literals to decimal
 				convertedValue := g.convertLiteralToDecimal(literalValue)
 				// Assign to already declared variable
@@ -973,6 +982,9 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				// Assign to already declared variable
 				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
 					varName, literalValue))
+			case "char":
+				g.output.WriteString(fmt.Sprintf("  %s = %d;\n",
+					varName, charCodePoint(literalValue)))
 			case "string":
 				// String constants are initialized at declaration, so skip assignment here
 				// (This avoids duplicate initialization)
@@ -1005,12 +1017,12 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			// Check if the left operand is a PHI variable (loop variable)
 			if inst.Operands[0].Kind == mir.OperandValue && g.phiVars[inst.Operands[0].Value] {
 				// This is an increment to a PHI variable - update it in place
-				g.output.WriteString(fmt.Sprintf("  %s = %s + %s;\n",
-					left, left, right))
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+					left, g.binaryExpr(inst, "add", "+", left, right)))
 			} else {
 				// Assign to already declared variable
-				g.output.WriteString(fmt.Sprintf("  %s = %s + %s;\n",
-					varName, left, right))
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+					varName, g.binaryExpr(inst, "add", "+", left, right)))
 			}
 		}
 	case "sub":
@@ -1023,12 +1035,12 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			// Check if the left operand is a PHI variable (loop variable)
 			if inst.Operands[0].Kind == mir.OperandValue && g.phiVars[inst.Operands[0].Value] {
 				// This is a decrement to a PHI variable - update it in place
-				g.output.WriteString(fmt.Sprintf("  %s = %s - %s;\n",
-					left, left, right))
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+					left, g.binaryExpr(inst, "sub", "-", left, right)))
 			} else {
 				// Regular subtraction - assign to already declared variable
-				g.output.WriteString(fmt.Sprintf("  %s = %s - %s;\n",
-					varName, left, right))
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+					varName, g.binaryExpr(inst, "sub", "-", left, right)))
 			}
 		}
 	case "mul":
@@ -1037,8 +1049,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			left := g.getOperandValue(inst.Operands[0])
 			right := g.getOperandValue(inst.Operands[1])
 			varName := g.getVariableName(inst.ID)
-			g.output.WriteString(fmt.Sprintf("  %s = %s * %s;\n",
-				varName, left, right))
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+				varName, g.binaryExpr(inst, "mul", "*", left, right)))
 		}
 	case "div":
 		// Handle division
@@ -1047,8 +1059,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			right := g.getOperandValue(inst.Operands[1])
 			varName := g.getVariableName(inst.ID)
 			// Division - assign to already declared variable
-			g.output.WriteString(fmt.Sprintf("  %s = %s / %s;\n",
-				varName, left, right))
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+				varName, g.binaryExpr(inst, "div", "/", left, right)))
 		}
 	case "mod":
 		// Handle modulo
@@ -1057,8 +1069,13 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			right := g.getOperandValue(inst.Operands[1])
 			varName := g.getVariableName(inst.ID)
 			// Modulo - assign to already declared variable
-			g.output.WriteString(fmt.Sprintf("  %s = %s %% %s;\n",
-				varName, left, right))
+			if g.isFloatType(inst.Type) {
+				g.output.WriteString(fmt.Sprintf("  %s = omni_fmod(%s, %s);\n",
+					varName, left, right))
+			} else {
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+					varName, g.binaryExpr(inst, "mod", "%", left, right)))
+			}
 		}
 	case "bitand":
 		// Handle bitwise AND
@@ -1097,8 +1114,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			right := g.getOperandValue(inst.Operands[1])
 			varName := g.getVariableName(inst.ID)
 			// Left shift - assign to already declared variable
-			g.output.WriteString(fmt.Sprintf("  %s = %s << %s;\n",
-				varName, left, right))
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+				varName, g.binaryExpr(inst, "shl", "<<", left, right)))
 		}
 	case "rshift":
 		// Handle right shift
@@ -1107,8 +1124,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			right := g.getOperandValue(inst.Operands[1])
 			varName := g.getVariableName(inst.ID)
 			// Right shift - assign to already declared variable
-			g.output.WriteString(fmt.Sprintf("  %s = %s >> %s;\n",
-				varName, left, right))
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+				varName, g.binaryExpr(inst, "shr", ">>", left, right)))
 		}
 	case "strcat":
 		// Handle string concatenation
@@ -1141,8 +1158,13 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			operand := g.getOperandValue(inst.Operands[0])
 			varName := g.getVariableName(inst.ID)
 			// Negation - assign to already declared variable
-			g.output.WriteString(fmt.Sprintf("  %s = -%s;\n",
-				varName, operand))
+			if suffix := g.intOpSuffix(inst); suffix != "" {
+				g.output.WriteString(fmt.Sprintf("  %s = omni_neg_%s(%s);\n",
+					varName, suffix, operand))
+			} else {
+				g.output.WriteString(fmt.Sprintf("  %s = -%s;\n",
+					varName, operand))
+			}
 		}
 	case "not":
 		// Handle logical not
@@ -1179,8 +1201,13 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				targetType = g.mapType(storedType)
 			}
 			// Type cast - assign to already declared variable
-			g.output.WriteString(fmt.Sprintf("  %s = (%s)%s;\n",
-				varName, targetType, operand))
+			if conv := floatToIntHelper(targetType); conv != "" && g.isFloatType(g.operandType(inst.Operands[0])) {
+				g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n",
+					varName, conv, operand))
+			} else {
+				g.output.WriteString(fmt.Sprintf("  %s = (%s)%s;\n",
+					varName, targetType, operand))
+			}
 		}
 	case "and":
 		// Handle logical and
@@ -2555,8 +2582,12 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			if isStruct {
 				// For struct arrays, create array of pointers
 				elementType := "omni_struct_t*"
-				g.output.WriteString(fmt.Sprintf("  // WARNING: Stack-allocated array, cannot be returned or stored long-term\n"))
-				g.output.WriteString(fmt.Sprintf("  %s %s[%d];\n", elementType, varName, arrayLength))
+				if g.returnedValues[inst.ID] {
+					g.output.WriteString(fmt.Sprintf("  %s* %s = malloc(sizeof(%s) * %d);\n", elementType, varName, elementType, arrayLength))
+				} else {
+					g.output.WriteString(fmt.Sprintf("  // WARNING: Stack-allocated array, cannot be returned or stored long-term\n"))
+					g.output.WriteString(fmt.Sprintf("  %s %s[%d];\n", elementType, varName, arrayLength))
+				}
 				// Initialize each struct element
 				for i, op := range inst.Operands {
 					// Each operand should be a struct.init instruction result
@@ -2567,15 +2598,23 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			} else {
 				// For primitive types, create simple array
 				elementType := g.mapType(elementTypeStr) // Map "int" to "int32_t"
-				g.output.WriteString(fmt.Sprintf("  // WARNING: Stack-allocated array, cannot be returned or stored long-term\n"))
-				g.output.WriteString(fmt.Sprintf("  %s %s[] = {", elementType, varName))
-				for i, op := range inst.Operands {
-					if i > 0 {
-						g.output.WriteString(", ")
+				if g.returnedValues[inst.ID] {
+					// Returned from the function: allocate on the heap.
+					g.output.WriteString(fmt.Sprintf("  %s* %s = malloc(sizeof(%s) * %d);\n", elementType, varName, elementType, arrayLength))
+					for i, op := range inst.Operands {
+						g.output.WriteString(fmt.Sprintf("  %s[%d] = %s;\n", varName, i, g.getOperandValue(op)))
 					}
-					g.output.WriteString(g.getOperandValue(op))
+				} else {
+					g.output.WriteString(fmt.Sprintf("  // WARNING: Stack-allocated array, cannot be returned or stored long-term\n"))
+					g.output.WriteString(fmt.Sprintf("  %s %s[] = {", elementType, varName))
+					for i, op := range inst.Operands {
+						if i > 0 {
+							g.output.WriteString(", ")
+						}
+						g.output.WriteString(g.getOperandValue(op))
+					}
+					g.output.WriteString("};\n")
 				}
-				g.output.WriteString("};\n")
 			}
 		}
 	case "map.init":
@@ -4176,7 +4215,12 @@ func (g *CGenerator) convertOperandToString(op mir.Operand) string {
 		}
 
 		// Check for primitive numeric types
-		if operandType == "int" || operandType == "int32_t" || operandType == "int64_t" {
+		if operandType == "long" || operandType == "int64_t" {
+			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
+			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_long_to_string(%s);\n", tempVar, varName))
+			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
+			return tempVar
+		} else if operandType == "int" || operandType == "int32_t" || operandType == "byte" || operandType == "char" {
 			// Convert int to string - use unique counter to avoid conflicts
 			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
 			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_int_to_string(%s);\n", tempVar, varName))
@@ -4218,7 +4262,9 @@ func (g *CGenerator) convertOperandToString(op mir.Operand) string {
 		} else if strings.HasPrefix(op.Literal, "\"") && strings.HasSuffix(op.Literal, "\"") {
 			// String literal - return as is
 			return op.Literal
-		} else if strings.Contains(op.Literal, ".") {
+		} else if op.Type == "char" || strings.HasPrefix(op.Literal, "'") {
+			return fmt.Sprintf("omni_int_to_string(%d)", charCodePoint(op.Literal))
+		} else if g.isFloatType(op.Type) || strings.Contains(op.Literal, ".") {
 			// Float literal - convert to string
 			return fmt.Sprintf("omni_float_to_string(%s)", op.Literal)
 		} else {
@@ -4335,6 +4381,12 @@ func (g *CGenerator) mapType(omniType string) string {
 
 	switch omniType {
 	case "int":
+		return "int32_t"
+	case "long":
+		return "int64_t"
+	case "byte":
+		return "uint8_t"
+	case "char":
 		return "int32_t"
 	case "float", "double":
 		return "double"
@@ -6110,7 +6162,7 @@ func (g *CGenerator) declareVariable(varName string) {
 // isPrimitiveType checks if a type is a primitive type
 func (g *CGenerator) isPrimitiveType(omniType string) bool {
 	switch omniType {
-	case "int", "float", "double", "string", "void", "void*", "bool", "ptr":
+	case "int", "long", "byte", "char", "float", "double", "string", "void", "void*", "bool", "ptr":
 		return true
 	default:
 		return false
@@ -6432,26 +6484,85 @@ func (g *CGenerator) writeMain() {
 		mainReturnType = innerType
 	}
 
-	// Handle different return types
-	if mainReturnType == "void" {
-		g.output.WriteString("    omni_main();\n")
-		g.output.WriteString("    printf(\"OmniLang program completed\\n\");\n")
-		g.output.WriteString("    return 0;\n")
-	} else if mainReturnType == "string" {
-		g.output.WriteString("    const char* result = omni_main();\n")
-		g.output.WriteString("    printf(\"OmniLang program result: %s\\n\", result ? result : \"(null)\");\n")
-		g.output.WriteString("    return 0;\n")
-	} else {
-		// For int, float, bool, etc., use the mapped C type
+	// main's int return value is the process exit status; nothing is printed
+	// on the program's behalf (docs/spec/semantics.md).
+	if mainReturnType == "int" {
 		// omni_main always returns int32_t (even for async main)
-		g.output.WriteString("    int32_t result = omni_main();\n")
-		if mainReturnType == "float" || mainReturnType == "double" {
-			g.output.WriteString("    printf(\"OmniLang program result: %f\\n\", (double)result);\n")
-		} else {
-			g.output.WriteString("    printf(\"OmniLang program result: %d\\n\", result);\n")
-		}
-		g.output.WriteString("    return result;\n")
+		g.output.WriteString("    return omni_main();\n")
+	} else {
+		g.output.WriteString("    omni_main();\n")
+		g.output.WriteString("    return 0;\n")
 	}
 
 	g.output.WriteString("}\n")
+}
+
+// intOpSuffix returns the omni_rt.h helper suffix (i32, i64, u8) for integer
+// arithmetic producing inst's type, or "" if inst is not integer-typed.
+// See docs/spec/semantics.md.
+func (g *CGenerator) intOpSuffix(inst *mir.Instruction) string {
+	typ := inst.Type
+	if (typ == "" || typ == inferTypePlaceholder) && len(inst.Operands) > 0 {
+		typ = g.operandType(inst.Operands[0])
+	}
+	switch typ {
+	case "int":
+		return "i32"
+	case "long":
+		return "i64"
+	case "byte":
+		return "u8"
+	}
+	return ""
+}
+
+// binaryExpr renders a binary arithmetic expression. Integer operations go
+// through the UB-free runtime helpers (omni_<op>_<suffix>); everything else
+// uses the plain C operator.
+func (g *CGenerator) binaryExpr(inst *mir.Instruction, helper, op, left, right string) string {
+	if suffix := g.intOpSuffix(inst); suffix != "" {
+		return fmt.Sprintf("omni_%s_%s(%s, %s)", helper, suffix, left, right)
+	}
+	return fmt.Sprintf("%s %s %s", left, op, right)
+}
+
+// operandType returns the best known OmniLang type of op.
+func (g *CGenerator) operandType(op mir.Operand) string {
+	if op.Kind == mir.OperandValue {
+		if t, ok := g.valueTypes[op.Value]; ok && t != "" && t != inferTypePlaceholder {
+			return t
+		}
+	}
+	return op.Type
+}
+
+func (g *CGenerator) isFloatType(typ string) bool {
+	return typ == "float" || typ == "double"
+}
+
+// floatToIntHelper returns the saturating float->integer conversion helper
+// for the C type cType, or "" if cType is not an integer type.
+func floatToIntHelper(cType string) string {
+	switch cType {
+	case "int32_t":
+		return "omni_f64_to_i32"
+	case "int64_t":
+		return "omni_f64_to_i64"
+	case "uint8_t":
+		return "omni_f64_to_u8"
+	}
+	return ""
+}
+
+// charCodePoint returns the Unicode code point of a char literal such as 'A'.
+func charCodePoint(lit string) int {
+	if str, err := strconv.Unquote(lit); err == nil {
+		for _, r := range str {
+			return int(r)
+		}
+	}
+	for _, r := range strings.Trim(lit, "'") {
+		return int(r)
+	}
+	return 0
 }

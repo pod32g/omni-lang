@@ -273,8 +273,8 @@ func TestCGenerator(t *testing.T) {
 		generator.generateInstruction(instruction2)
 
 		result = generator.output.String()
-		if !strings.Contains(result, "+") {
-			t.Error("Expected addition operator in generated code")
+		if !strings.Contains(result, "omni_add_i32(") {
+			t.Error("Expected wrapping int addition in generated code")
 		}
 	})
 

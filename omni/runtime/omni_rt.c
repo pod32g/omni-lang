@@ -493,24 +493,34 @@ int32_t omni_string_compare(const char* a, const char* b) {
 }
 
 // Math operations
+void omni_panic_div_zero(void) {
+    fflush(stdout);
+    fputs("panic: integer division by zero\n", stderr);
+    exit(OMNI_PANIC_EXIT_CODE);
+}
+
+double omni_fmod(double a, double b) {
+    return fmod(a, b);
+}
+
 int32_t omni_add(int32_t a, int32_t b) {
-    return a + b;
+    return omni_add_i32(a, b);
 }
 
 int32_t omni_sub(int32_t a, int32_t b) {
-    return a - b;
+    return omni_sub_i32(a, b);
 }
 
 int32_t omni_mul(int32_t a, int32_t b) {
-    return a * b;
+    return omni_mul_i32(a, b);
 }
 
 int32_t omni_div(int32_t a, int32_t b) {
-    return b != 0 ? a / b : 0;
+    return omni_div_i32(a, b);
 }
 
 int32_t omni_abs(int32_t x) {
-    return x < 0 ? -x : x;
+    return x < 0 ? omni_neg_i32(x) : x;
 }
 
 int32_t omni_max(int32_t a, int32_t b) {
@@ -529,10 +539,32 @@ char* omni_int_to_string(int32_t value) {
     return str;
 }
 
+char* omni_long_to_string(int64_t value) {
+    char* str = malloc(32);
+    if (str) {
+        snprintf(str, 32, "%lld", (long long)value);
+    }
+    return str;
+}
+
+// Shortest of %.15g/%.16g/%.17g that round-trips; NaN, Inf, -Inf for the
+// special values. Mirrors vm.FormatFloat (see docs/spec/semantics.md).
 char* omni_float_to_string(double value) {
     char* str = malloc(64); // Enough for any double
-    if (str) {
-        snprintf(str, 64, "%f", value);
+    if (!str) {
+        return str;
+    }
+    if (isnan(value)) {
+        strcpy(str, "NaN");
+    } else if (isinf(value)) {
+        strcpy(str, value > 0 ? "Inf" : "-Inf");
+    } else {
+        for (int precision = 15; precision <= 17; precision++) {
+            snprintf(str, 64, "%.*g", precision, value);
+            if (strtod(str, NULL) == value) {
+                break;
+            }
+        }
     }
     return str;
 }
@@ -5746,7 +5778,9 @@ static void json_stringify_value(char* buffer, size_t* pos, size_t size, void* v
         }
         case 2: { // float
             double* d = (double*)value;
-            *pos += snprintf(buffer + *pos, size - *pos, "%.6f", *d);
+            char* formatted = omni_float_to_string(*d);
+            *pos += snprintf(buffer + *pos, size - *pos, "%s", formatted ? formatted : "0");
+            free(formatted);
             break;
         }
         case 3: { // bool

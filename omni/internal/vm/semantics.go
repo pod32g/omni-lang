@@ -1,0 +1,141 @@
+package vm
+
+import (
+	"math"
+	"strconv"
+	"strings"
+)
+
+// Numeric semantics shared with the C backend; see docs/spec/semantics.md.
+
+// PanicExitCode is the process exit status of a runtime panic.
+const PanicExitCode = 101
+
+// PanicError is a runtime panic. Runners print "panic: <Msg>" to stderr and
+// exit with PanicExitCode.
+type PanicError struct {
+	Msg string
+}
+
+func (e PanicError) Error() string {
+	return "panic: " + e.Msg
+}
+
+var errIntDivZero = PanicError{Msg: "integer division by zero"}
+
+// intWidth returns the bit width and signedness of an OmniLang integer type,
+// or 0 if typ is not a fixed-width integer type.
+func intWidth(typ string) (bits uint, signed bool) {
+	switch typ {
+	case "int":
+		return 32, true
+	case "long":
+		return 64, true
+	case "byte":
+		return 8, false
+	}
+	return 0, false
+}
+
+// WrapInt truncates v to the width of the integer type typ (two's complement).
+// Values of other types are returned unchanged.
+func WrapInt(typ string, v int) int {
+	switch typ {
+	case "int":
+		return int(int32(v))
+	case "long":
+		return int(int64(v))
+	case "byte":
+		return int(uint8(v))
+	}
+	return v
+}
+
+// shiftMask returns the mask applied to shift counts for typ.
+func shiftMask(typ string) int {
+	if bits, _ := intWidth(typ); bits != 0 {
+		return int(bits - 1)
+	}
+	return 63
+}
+
+// FloatToInt converts f to the integer type typ: truncation toward zero,
+// NaN converts to 0 and out-of-range values saturate.
+func FloatToInt(typ string, f float64) int {
+	if math.IsNaN(f) {
+		return 0
+	}
+	bits, signed := intWidth(typ)
+	if bits == 0 {
+		bits, signed = 64, true
+	}
+	var lo, hi float64
+	if signed {
+		lo = -math.Ldexp(1, int(bits-1))
+		hi = math.Ldexp(1, int(bits-1))
+	} else {
+		lo = 0
+		hi = math.Ldexp(1, int(bits))
+	}
+	if f <= lo {
+		if signed {
+			return -1 << (bits - 1)
+		}
+		return 0
+	}
+	if f >= hi {
+		if signed {
+			return 1<<(bits-1) - 1
+		}
+		return 1<<bits - 1
+	}
+	return int(f)
+}
+
+// FormatFloat renders f as the shortest of %.15g, %.16g and %.17g that
+// round-trips, and NaN, Inf, -Inf for the special values. The C runtime's
+// omni_float_to_string implements the identical algorithm.
+func FormatFloat(f float64) string {
+	switch {
+	case math.IsNaN(f):
+		return "NaN"
+	case math.IsInf(f, 1):
+		return "Inf"
+	case math.IsInf(f, -1):
+		return "-Inf"
+	}
+	var s string
+	for prec := 15; prec <= 17; prec++ {
+		s = strconv.FormatFloat(f, 'g', prec, 64)
+		if back, err := strconv.ParseFloat(s, 64); err == nil && back == f {
+			break
+		}
+	}
+	return s
+}
+
+// printable converts a value for std.io.print/println; floats use FormatFloat.
+func printable(res Result) interface{} {
+	switch v := res.Value.(type) {
+	case float64:
+		return FormatFloat(v)
+	case float32:
+		return FormatFloat(float64(v))
+	}
+	return res.Value
+}
+
+// charLiteralValue returns the code point of a char literal such as 'A' or
+// '\n'. Unparseable literals yield their first rune.
+func charLiteralValue(lit string) int {
+	if s, err := strconv.Unquote(lit); err == nil {
+		for _, r := range s {
+			return int(r)
+		}
+	}
+	trimmed := strings.Trim(lit, "'")
+	for _, r := range trimmed {
+		return int(r)
+	}
+	return 0
+}
