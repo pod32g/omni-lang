@@ -2841,6 +2841,10 @@ func canCastBetweenTypes(from, to string) bool {
 	if isNumeric(from) && isNumeric(to) {
 		return true
 	}
+	// char is a 32-bit code point: (int)c gives it, (char)n makes one.
+	if (from == "char" && isInteger(to)) || (isInteger(from) && to == "char") {
+		return true
+	}
 	if strings.HasPrefix(from, "*") && strings.HasPrefix(to, "*") {
 		return true
 	}

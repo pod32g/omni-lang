@@ -155,3 +155,16 @@ func main(): int {
 		t.Errorf("half(i): got %T", call.Args[0])
 	}
 }
+
+func TestCharIntCasts(t *testing.T) {
+	ok := "func main(): int {\n  let c: char = 'a'\n  let n: int = (int)c\n  let d: char = (char)(n + 1)\n  let l: long = (long)c\n  let b: byte = (byte)c\n  let e: char = (char)b\n  return 0\n}\n"
+	if err := checkSource(t, ok); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, bad := range []string{"(float)'a'", "(char)1.5", "(char)\"a\"", "(bool)'a'"} {
+		src := "func main(): int {\n  let x = " + bad + "\n  return 0\n}\n"
+		if err := checkSource(t, src); err == nil || !strings.Contains(err.Error(), "cannot cast") {
+			t.Errorf("%s: expected a cast error, got %v", bad, err)
+		}
+	}
+}

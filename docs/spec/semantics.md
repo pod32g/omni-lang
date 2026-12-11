@@ -18,9 +18,13 @@ backends against each other and against values computed from this document.
 | `double` | IEEE-754 binary64                                |
 | `bool`   | `true` / `false`                                 |
 
-Integer literals have type `int`. Other integer types come from explicit
-casts, e.g. `(long)5`. Today an integer literal that does not fit in `int`
-is wrapped to 32 bits. The checker should reject it instead; it doesn't yet.
+Integer literals have type `int` unless the context expects `long`, `byte`,
+`float` or `double` (a typed declaration, assignment, argument, field,
+return value or the other operand of a binary operator), in which case they
+take that type: `var x:long = 0`, `x + 1`. An explicit cast such as
+`(long)5000000000` also types the literal. A literal that does not fit the
+type it takes is a compile error, never wrapped. An `int` value used where
+`float`/`double` is expected is converted (the checker inserts the cast).
 
 ## 2. Integer arithmetic (`int`, `long`, `byte`)
 
@@ -83,8 +87,8 @@ and string interpolation.
   decimal code point, and the e2e expectation changed with the decision.
   `std.string.char_at(s, i)` returns the byte at index `i` as a code point
   (0..255), or `'\0'` when `i` is out of range. Chars compare by code point.
-  Converting between char and integers needs `(int)c` / `(char)n`, which
-  the checker does not accept yet.
+  Converting between char and integers uses casts: `(int)c` is the code
+  point, `(char)n` the char with code point `n` (also with `long`/`byte`).
 * `bool`: `true` / `false`.
 * `float`/`double`: the shortest of `%.15g`, `%.16g`, `%.17g` (C `printf`
   semantics) that parses back to the same value. So `0.1` prints as `0.1`,
