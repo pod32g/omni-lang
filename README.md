@@ -11,7 +11,7 @@
 OmniLang is built as a hobby language for experimenting with compiler pipelines and tooling. The repository includes:
 
 - A Go-based frontend with lexer, parser, type checker, and SSA MIR builder.
-- Backends for C, a VM interpreter, and an experimental Cranelift bridge.
+- Backends: C (default, hosted), a freestanding C profile for bare-metal x86-64/AArch64 (see [docs/freestanding.md](docs/freestanding.md)), a MIR interpreter (VM), and a Cranelift bridge that is still a placeholder.
 - A standard library covering I/O, math, strings, collections, networking, OS helpers, testing utilities, and developer watch loops.
 - OS helpers for environment variables, file operations, and command-line arguments.
 - Command-line tools: `omnic` (compiler), `omnir` (runner/test harness), and `omnipkg` (packager).
@@ -138,7 +138,11 @@ enum Color {
 
 ### Async/Await
 
-OmniLang supports asynchronous programming with `async` functions and `await` expressions:
+OmniLang has `async` functions and `await` expressions. **Current limitation:**
+execution is synchronous. An `async` function runs to completion when called
+and returns an already-resolved promise; there is no scheduler, event loop or
+concurrency, and the `*_async` I/O functions block (see
+[docs/AUDIT.md](docs/AUDIT.md)).
 
 ```omni
 import std
@@ -837,18 +841,21 @@ omnic failing.omni --diagnostics-json
 - Fast compilation, slower execution
 - Good for development, testing, and quick iteration
 
-**Cranelift Backend** (Experimental):
-- Compiles to native machine code via Cranelift
-- Fast execution, moderate compilation speed
-- Linux-only support currently
+**Freestanding C profile** (`-target x86_64-unknown-none` / `aarch64-unknown-none`):
+- No libc, no OmniLang runtime, no OS; produces ELF objects for your own linker script
+- `extern func` for assembly/C interop, `import core.mem` for MMIO and raw memory
+- Verified by booting example kernels in QEMU ([docs/freestanding.md](docs/freestanding.md))
+
+**Cranelift Backend** (placeholder):
+- The Rust bridge lowers only a handful of MIR instructions; it is not usable for real programs
+- Unavailable on macOS; only `-emit obj` is accepted
 
 ### Optimization Levels
 
-- `O0`: No optimization (fastest compilation, largest binaries)
-- `O1`: Basic optimization (remove redundant operations)
-- `O2`: Standard optimization (balanced performance/size)
-- `O3`: Aggressive optimization (maximum performance)
-- `Os`: Size optimization (smallest binaries)
+- `O0`: no MIR optimization; C compiled with `-O0`
+- `O1`/`O2`/`O3`/`Os`: MIR constant and branch folding, unreachable-block and
+  dead-code elimination, jump simplification (see `docs/spec/mir.md`), plus
+  the matching C compiler level
 
 ### Packaging and Distribution
 
@@ -960,6 +967,11 @@ go run ./tools/gen_type_goldens
 
 ## Language Specification
 
+Normative documents: [docs/spec/semantics.md](docs/spec/semantics.md) (numeric and
+runtime semantics), [docs/spec/grammar.md](docs/spec/grammar.md) (EBNF),
+[docs/spec/mir.md](docs/spec/mir.md) (intermediate representation). Project status:
+[docs/AUDIT.md](docs/AUDIT.md), [docs/BACKLOG.md](docs/BACKLOG.md).
+
 ### Grammar
 
 The complete grammar is defined in `docs/spec/grammar.md`. Key productions:
@@ -983,10 +995,12 @@ enumDecl       := "enum" ident "{" { ident } "}"
 
 ### Memory Management
 
-- **Stack allocation**: Automatic for local variables
-- **Heap allocation**: Via explicit `malloc`/`free` (planned)
-- **Ownership system**: Planned for memory safety
-- **Garbage collection**: Optional, planned for future
+The memory model is not finished; see
+[ADR-004](docs/adr/ADR-004-memory-model.md) for verified current behaviour and
+the plan (value structs, length-carrying arrays, reference counting for hosted
+heap objects, no implicit allocation in freestanding code). Today the hosted
+runtime allocates strings and collections on the heap and mostly does not free
+them.
 
 ## Examples
 

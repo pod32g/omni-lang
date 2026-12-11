@@ -47,7 +47,7 @@ func test_std_math_functions():int {
     std.assert.eq(min_val, 17, "min(42, 17) should equal 17")
     
     // Test power function
-    let pow_val: int = std.math.pow(2, 3)
+    let pow_val: int = (int)std.math.pow(2, 3)
     std.assert.eq(pow_val, 8, "pow(2, 3) should equal 8")
     
     // Test GCD function

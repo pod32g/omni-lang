@@ -19,7 +19,7 @@ func main(): int {
     io.println("--- Standard Library ---")
     let max_val: int = math.max(100, 200)
     let min_val: int = math.min(100, 200)
-    let pow_val: int = math.pow(3, 4)
+    let pow_val: int = (int)math.pow(3, 4)
     let gcd_val: int = math.gcd(24, 36)
     let lcm_val: int = math.lcm(24, 36)
     let fact_val: int = math.factorial(6)

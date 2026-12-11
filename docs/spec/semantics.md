@@ -49,6 +49,21 @@ width explicitly (`vm.WrapInt`).
   target range saturate to its minimum or maximum.
 * Integer to float: nearest binary64 value.
 
+Implicit conversions:
+
+* **Integer literals** take the type the context expects (`var x:long = 0`,
+  `let b:byte = 200`, `f(0)` for a `long` parameter, `x + 1` with `x:long`).
+  They must fit that type (`integer literal 256 overflows byte`). A literal
+  with no expected type is `int`. Hex, binary and octal literals denote bit
+  patterns, so `(int)0xFFFFFFFF == -1`.
+* **No implicit narrowing.** A `float`/`double` value is never implicitly
+  converted to an integer; write `(int)x`. Until December 2026 the checker
+  accepted `let n:int = std.math.pow(2, 3)` and the backends disagreed (the VM
+  stored a float in an `int` variable).
+* `int` → `float` widening of non-literal values is accepted by the checker.
+  Making it an explicit conversion in MIR is in progress, because the C backend
+  currently loses the conversion in some positions.
+
 ## 4. Floating point (`float`, `double`)
 
 * IEEE-754 binary64 arithmetic, round-to-nearest-even.

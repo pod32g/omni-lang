@@ -1,0 +1,14 @@
+import std
+func half(x: float): float { return x / 2.0 }
+func main(): int {
+  let f: float = 1
+  var g: float = 3
+  g = g + 1
+  var ok = 0
+  if half(5) == 2.5 { ok = ok + 1 }
+  if g == 4.0 { ok = ok + 1 }
+  if f + 1 == 2.0 { ok = ok + 1 }
+  if g * 2 > 7.5 { ok = ok + 1 }
+  std.io.println(ok)
+  return 0
+}
