@@ -54,9 +54,10 @@ literals as `lit:type` (or bare `lit` when untyped), e.g.
 | `ret` | none, or one value/literal            | return; a value iff the function is non-void |
 | `br`  | one literal block name                | unconditional jump |
 | `cbr` | condition (value, or literal `true`/`false`), then-block, else-block | conditional jump |
+| `throw` | one `string` value | raise an exception (§5b) |
 
-Every block has exactly one terminator (the `Terminator` field). `throw` is
-**not** a terminator (see §5.10).
+Every block has exactly one terminator (the `Terminator` field). `throw %v`
+is a terminator too (§5b).
 
 ## 3. Values, registers and mutable variables
 
@@ -135,7 +136,6 @@ is the instruction's `Type`.
 | `await` | v promise | result type = `T` of `Promise<T>` |
 | `global.load` | lit global name | reads a module global; printed `global.load.int @name`; type = the global's type |
 | `global.store` | lit global name, v value | writes a `var` global; no result (`ID` = invalid); printed `global.store.int @name, %v` |
-| `throw` | v value | not a terminator |
 
 Accepted by the verifier and backends but never emitted by the builder: `phi`,
 `call.int`, `call.void`, `call.string`, `call.bool`. Unsupported binary
@@ -208,14 +208,64 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    `ret` carries a `T`; backends wrap it. `await p` is an instruction.
    **Limitation:** `async` functions without an explicit `return` fail to
    build ("missing return").
-10. **try/catch/finally**: lowered as the try block followed by the finally
-   block, sequentially. **Catch clauses are dropped**; `throw e` is an
-   ordinary instruction and execution continues after it in MIR (backends
-   decide what `throw` does at run time).
+10. **try/catch/finally/throw**: see §5b.
 11. **imports**: imported/std functions are merged into the module under
     qualified names. Import merging can append the same declaration several
     times; the builder lowers a name once if the bodies are identical and
     reports an error otherwise.
+
+## 5b. Exceptions
+
+Semantics: docs/spec/semantics.md section 6a. MIR uses a dynamic handler
+stack per activation:
+
+| op | operands | meaning |
+|----|----------|---------|
+| `try.push` | lit handler block | register a handler; must be the **last instruction of its block** |
+| `try.pop` | — | unregister the innermost handler of this activation |
+| `%e = catch.value` | — | first instruction of every handler block: the message (`string`) |
+| `throw %v` | v string | **terminator**: unwind to the innermost registered handler (in this function or a caller), popping it, or panic `uncaught exception` |
+
+`try { B } catch (e) { C } finally { F }` lowers to
+
+```
+  try.push catch_1; br try_body
+try_body: B; try.pop; F; br try_end
+catch_1: %e = catch.value
+  try.push finally_rethrow_2; br body
+body: C; try.pop; F; br try_end
+finally_rethrow_2: %e2 = catch.value; F; throw %e2
+try_end:
+```
+
+Without `catch`, the handler runs `F` and rethrows. `return`, `break` and
+`continue` inside a region pop the handlers and lower the `finally` blocks of
+every region they leave (innermost first) before the jump, so `finally` is
+**duplicated** on each exit path. A `return` value is copied before the
+`finally` code runs. In functions with try statements, assigned parameters
+get a local copy (the C backend keeps locals volatile, but not parameters).
+
+Verifier rules (`verifyHandlers`, `verifyHandlerDepth`):
+
+* `try.push` is last in its block and names a block starting with
+  `catch.value`; `catch.value` appears only there. The CFG has an edge from
+  the push block to the handler, so values used in a handler must dominate
+  the push, which is exactly what can be live when an exception arrives.
+* The number of active handlers is the same on every path into a block,
+  never negative, and zero at `ret`. A handler block is entered with the
+  depth before its push (the runtime pops the handler).
+* Passes keep the structure: block merging never appends to a block ending
+  in `try.push`; handlers stay reachable through the push edge; `try.*`,
+  `catch.value` and `throw` are never folded or removed.
+
+Backends: the VM keeps a handler list per activation in `machine.run`; a
+throw (or an `ExceptionError` returned by a callee) jumps to the innermost
+handler or returns the `ExceptionError`, which `vm.Execute` turns into the
+uncaught panic. The hosted C backend calls `setjmp` on a per-handler
+`jmp_buf` before `omni_try_push`, `omni_throw` `longjmp`s to the innermost
+one (runtime: thread-local handler stack, `omni_rt.c`), and all locals of a
+function containing `try` are declared `volatile` (C11 7.13.2.1). The
+freestanding emitter rejects these ops.
 
 ## 5a. Global variables
 

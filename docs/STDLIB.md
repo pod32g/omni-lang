@@ -23,8 +23,8 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 
 | Backend | runtime | omnilang | stub | unimplemented | missing |
 |---|---|---|---|---|---|
-| VM (omnir) | 163 | 150 | 0 | 107 | 0 |
-| C (omnic) | 229 | 103 | 0 | 88 | 0 |
+| VM (omnir) | 163 | 148 | 0 | 109 | 0 |
+| C (omnic) | 229 | 101 | 0 | 90 | 0 |
 
 ## std
 
@@ -271,7 +271,7 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 | `socket_receive` | `(socket:int, buffer_size:int):string` | unimplemented | unimplemented | no implementation on either backend yet |
 | `socket_close` | `(socket:int):bool` | unimplemented | runtime `omni_socket_close` | sockets are only available in compiled programs |
 | `network_is_connected` | `():bool` | unimplemented | runtime `omni_network_is_connected` | sockets are only available in compiled programs |
-| `network_get_local_ip` | `():IPAddress` | omnilang | runtime `omni_network_get_local_ip` |  |
+| `network_get_local_ip` | `():IPAddress` | unimplemented | runtime `omni_network_get_local_ip` | only available in compiled programs |
 | `network_ping` | `(host:string):bool` | unimplemented | runtime `omni_network_ping` | sockets are only available in compiled programs |
 
 ## std.os
@@ -393,7 +393,7 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 
 | Function | Signature | VM | C | Notes |
 |---|---|---|---|---|
-| `suite` | `():Suite` | runtime | omnilang |  |
+| `suite` | `():Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) |
 | `expect` | `(state:Suite, name:string, condition:bool, message:string):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
 | `pass` | `(state:Suite, name:string):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
 | `fail` | `(state:Suite, name:string, message:string):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
@@ -426,7 +426,7 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 | `time_after` | `(t1:Time, t2:Time):bool` | omnilang | omnilang | not probed (argument types) |
 | `time_add_duration` | `(t:Time, duration:Duration):Time` | unimplemented | unimplemented | no implementation yet |
 | `time_sub_duration` | `(t:Time, duration:Duration):Time` | unimplemented | unimplemented | no implementation yet |
-| `time_sub_time` | `(t1:Time, t2:Time):Duration` | omnilang | omnilang | not probed (argument types) |
+| `time_sub_time` | `(t1:Time, t2:Time):Duration` | unimplemented | unimplemented | no implementation yet |
 | `duration_create` | `(seconds:int, nanoseconds:int):Duration` | omnilang | omnilang |  |
 | `duration_from_seconds` | `(seconds:float):Duration` | omnilang | omnilang |  |
 | `duration_from_milliseconds` | `(milliseconds:int):Duration` | omnilang | omnilang |  |

@@ -37,7 +37,7 @@ func (mb *moduleBuilder) collectGlobals(mod *ast.Module) error {
 		}
 		declared := ""
 		if typ != nil {
-			declared = typeExprToString(typ)
+			declared = mb.typeString(typ)
 		}
 		g := mir.Global{Name: name, Mutable: mutable}
 		if value == nil {

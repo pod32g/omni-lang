@@ -775,4 +775,17 @@ void omni_coverage_reset(void);
 int32_t omni_coverage_is_enabled(void);
 void omni_coverage_set_enabled(int32_t enabled);
 
+// Exceptions (docs/spec/semantics.md section 7). Every try region registers
+// a jmp_buf with omni_try_push after setjmp; omni_throw longjmps to the
+// innermost one (popping it), or reports an uncaught exception as a panic
+// (exit status 101) when there is none. The handler stack is per thread.
+#include <setjmp.h>
+void omni_try_push(void* env);
+void omni_try_pop(void);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
+void omni_throw(const char* message);
+const char* omni_exception_message(void);
+
 #endif // OMNI_RT_H

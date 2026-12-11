@@ -47,7 +47,15 @@ func buildCFG(fn *mir.Function) *cfg {
 		g.index[b.Name] = i
 	}
 	for i, b := range fn.Blocks {
-		for _, name := range successorNames(b.Terminator) {
+		names := successorNames(b.Terminator)
+		// A try.push makes its handler reachable from this block; for
+		// dominance the handler behaves like a successor of the push.
+		for _, inst := range b.Instructions {
+			if inst.Op == "try.push" && len(inst.Operands) == 1 {
+				names = append(names, inst.Operands[0].Literal)
+			}
+		}
+		for _, name := range names {
 			j, ok := g.index[name]
 			if !ok || containsInt(g.succs[i], j) {
 				continue

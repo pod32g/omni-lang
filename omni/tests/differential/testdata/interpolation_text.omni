@@ -1,5 +1,4 @@
 // Literal text around ${...} in an interpolated string is kept verbatim.
-// known-issue: frontend drops whitespace and short trailing text between/after interpolations
 import std.io
 
 func main():int {

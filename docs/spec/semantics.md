@@ -18,9 +18,30 @@ backends against each other and against values computed from this document.
 | `double` | IEEE-754 binary64                                |
 | `bool`   | `true` / `false`                                 |
 
-Integer literals have type `int`. Other integer types come from explicit
-casts, e.g. `(long)5`. Today an integer literal that does not fit in `int`
-is wrapped to 32 bits. The checker should reject it instead; it doesn't yet.
+Integer literals have type `int` unless the context expects `long`, `byte`,
+`float` or `double` (a typed declaration, assignment, argument, field,
+return value or the other operand of a binary operator), in which case they
+take that type: `var x:long = 0`, `x + 1`. An explicit cast such as
+`(long)5000000000` also types the literal. A literal that does not fit the
+type it takes is a compile error, never wrapped. An `int` value used where
+`float`/`double` is expected is converted (the checker inserts the cast).
+
+## 1a. Enums
+
+`enum Color { Red Green Blue }` declares a nominal type whose values are its
+members, referenced as `Color.Red`. A value is represented as the member's
+ordinal, an `int` (32-bit) counted from 0 in declaration order; the MIR and
+both backends see plain `int`.
+
+* Values of an enum type are distinct from `int` and from other enums:
+  `let c:Color = 1` and `Color.Red == 0` are compile errors.
+* Only `==` and `!=` (between values of the same enum) are defined.
+* `(int)e` gives the ordinal. There is no conversion from `int` to an enum.
+* Printing an enum value (`std.io.print`/`println`, `"..." + e`, `"${e}"`)
+  produces the member's **name** (`Blue`), not the ordinal. The checker
+  rewrites these uses into a call of a generated function
+  `__enum_name_<Enum>(v:<Enum>):string`.
+* A local variable with the same name as an enum shadows it.
 
 ## 2. Integer arithmetic (`int`, `long`, `byte`)
 
@@ -83,8 +104,8 @@ and string interpolation.
   decimal code point, and the e2e expectation changed with the decision.
   `std.string.char_at(s, i)` returns the byte at index `i` as a code point
   (0..255), or `'\0'` when `i` is out of range. Chars compare by code point.
-  Converting between char and integers needs `(int)c` / `(char)n`, which
-  the checker does not accept yet.
+  Converting between char and integers uses casts: `(int)c` is the code
+  point, `(char)n` the char with code point `n` (also with `long`/`byte`).
 * `bool`: `true` / `false`.
 * `float`/`double`: the shortest of `%.15g`, `%.16g`, `%.17g` (C `printf`
   semantics) that parses back to the same value. So `0.1` prints as `0.1`,
@@ -134,6 +155,41 @@ string early, and C's greedy `\x` parsing misreads `"\x41B"`.
     `panic: std.string_to_float: invalid float "s"`. Raised when the input is
     not a complete decimal integer in `int` range or a float literal. Leading
     and trailing spaces are not allowed.
+  * `panic: uncaught exception: <message>`. An exception (section 6a) that
+    no `catch` handles.
+
+## 6a. Exceptions
+
+* **What is thrown.** `throw e` requires `e` to be a `string`; the string is
+  the exception's message. There are no exception types or hierarchies.
+* **Catching.** `try { ... } catch (e) { ... }` binds the message to `e`, an
+  immutable `string`. `catch (e:string)` is the same; any other annotated type
+  is a compile-time error. `catch { ... }` (no binding) catches and discards
+  it. A try statement has at most one `catch` clause (a second one could
+  never run, so it is a compile-time error). A `throw` inside the `catch`
+  block is not caught by the same try statement.
+* **finally.** `finally { ... }` runs exactly once whenever control leaves
+  the try statement: after the `try` block completes, after the `catch` block
+  completes, when an exception propagates out of the `try` block (no catch)
+  or out of the `catch` block, and when `return`, `break` or `continue`
+  leaves the `try` or `catch` block. For `return v` the value `v` is
+  evaluated before `finally` runs (assignments in `finally` do not change
+  it). An exception thrown by the `finally` block replaces the one being
+  propagated. `return` inside `finally`, and `break`/`continue` that would
+  leave it, are compile-time errors (they would silently drop an exception).
+* **Propagation.** An exception not caught in a function propagates to its
+  caller, as if the call had thrown it, running the `finally` blocks of every
+  try statement it leaves, innermost first. Values of variables are those of
+  the latest assignments before the throw.
+* **Uncaught.** An exception that leaves `main` is a runtime panic: stdout is
+  flushed, `panic: uncaught exception: <message>` goes to stderr, and the
+  process exits with status 101.
+* **Runtime panics are not exceptions.** Division by zero and out-of-range
+  indexing (section 6) cannot be caught: `catch` does not see them and
+  `finally` blocks do not run, like Go's panics versus errors. They indicate
+  bugs, not recoverable conditions, and making them catchable would require
+  checks in every backend at every potential panic site.
+* **Freestanding targets** reject `throw` and `try` at compile time.
 
 ## 7. Evaluation order
 

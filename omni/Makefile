@@ -61,6 +61,7 @@ build: build-rust
 	@mkdir -p bin
 	$(GO) build $(LDFLAGS) -o bin/omnic ./cmd/omnic
 	$(GO) build $(LDFLAGS) -o bin/omnir ./cmd/omnir
+	$(GO) build $(LDFLAGS) -o bin/omnils ./cmd/omnils
 	$(GO) build $(LDFLAGS) -o bin/omnipkg ./cmd/omnipkg
 	@# Fix library path for binaries to work from anywhere (macOS only)
 	@if [ "$$(uname)" = "Darwin" ] && command -v install_name_tool >/dev/null 2>&1; then \

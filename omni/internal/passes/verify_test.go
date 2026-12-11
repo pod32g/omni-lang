@@ -468,3 +468,124 @@ func TestVerifyStructs(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyExceptionHandlers(t *testing.T) {
+	ok := `
+func f(n:int):int
+  block entry:
+    try.push h_1
+    br body_0
+  block body_0:
+    try.pop
+    ret %0
+  block h_1:
+    %1 = catch.value.string
+    throw %1
+`
+	if err := Verify(parseMIR(t, ok)); err != nil {
+		t.Fatalf("valid handlers rejected: %v", err)
+	}
+	for _, tc := range []struct{ name, src, want string }{
+		{"push not last", `
+func f():void
+  block entry:
+    try.push h_1
+    try.pop
+    ret
+  block h_1:
+    %1 = catch.value.string
+    ret
+`, "try.push must be the last instruction"},
+		{"handler without catch.value", `
+func f():void
+  block entry:
+    try.push h_1
+    br b_0
+  block b_0:
+    try.pop
+    ret
+  block h_1:
+    ret
+`, "handler block must start with catch.value"},
+		{"catch.value outside handler", `
+func f():void
+  block entry:
+    %1 = catch.value.string
+    ret
+`, "catch.value must be the first instruction"},
+		{"ret with active handler", `
+func f():void
+  block entry:
+    try.push h_1
+    br b_0
+  block b_0:
+    ret
+  block h_1:
+    %1 = catch.value.string
+    ret
+`, "ret with 1 active handlers"},
+		{"unbalanced join", `
+func f(c:bool):void
+  block entry:
+    cbr %0, a_0, j_2
+  block a_0:
+    try.push h_3
+    br j_2
+  block j_2:
+    ret
+  block h_3:
+    %1 = catch.value.string
+    ret
+`, "active handlers"},
+		{"pop without push", `
+func f():void
+  block entry:
+    try.pop
+    ret
+`, "try.pop without an active handler"},
+		{"handler uses try-body value", `
+func f():int
+  block entry:
+    try.push h_1
+    br b_0
+  block b_0:
+    %2 = const.int 1:int
+    try.pop
+    ret %2
+  block h_1:
+    %1 = catch.value.string
+    ret %2
+`, "does not dominate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Verify(parseMIR(t, tc.src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// Optimisation keeps handlers reachable and try.push last in its block.
+func TestOptimizeKeepsHandlers(t *testing.T) {
+	mod := parseMIR(t, `
+func f(n:int):int
+  block entry:
+    try.push h_1
+    br body_0
+  block body_0:
+    try.pop
+    ret %0
+  block h_1:
+    %1 = catch.value.string
+    %2 = const.int 0:int
+    ret %2
+`)
+	if _, err := Optimize(mod, "O2"); err != nil {
+		t.Fatal(err)
+	}
+	got := normalize(formatMIR(mod))
+	if !strings.Contains(got, "block h_1:") || !strings.Contains(got, "try.push h_1\nbr body_0") {
+		t.Fatalf("handler structure changed:\n%s", got)
+	}
+}

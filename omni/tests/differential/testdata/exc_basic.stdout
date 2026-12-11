@@ -1,0 +1,7 @@
+in try
+caught boom
+caught without binding
+no throw
+finally (normal)
+typed catch: built 42
+done

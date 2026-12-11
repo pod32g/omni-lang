@@ -58,6 +58,11 @@
           "type": "string",
           "default": "omnic",
           "description": "Path to the omnic compiler used for diagnostics."
+        },
+        "omni.languageServer.path": {
+          "type": "string",
+          "default": "omnils",
+          "description": "Path or command name of the OmniLang language server (omnils, built from omni/cmd/omnils). When it cannot be found, the bundled TypeScript server is used. Set to an empty string to always use the bundled server."
         }
       }
     },

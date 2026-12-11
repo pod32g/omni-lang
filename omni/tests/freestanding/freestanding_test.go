@@ -177,6 +177,7 @@ func TestFreestandingDiagnostics(t *testing.T) {
 		{"float", "func f(x:float):float { return x }", "floating-point type float"},
 		{"unknown core module", "import core.io\nfunc f():int { return 1 }", "unknown core module"},
 		{"bad symbol name", "func omni_init():int { return 1 }", "reserved prefix omni_"},
+		{"exceptions", "func f(x:int):int {\n if x > 0 { throw \"no\" }\n return 1\n}", "exceptions require the OmniLang runtime"},
 		{"literal range", "func f():long { return (long)0x1_0000_0000_0000_0000 }", "overflows"},
 	}
 	for _, tc := range cases {

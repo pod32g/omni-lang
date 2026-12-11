@@ -1,0 +1,37 @@
+// Spec 7: variables assigned in a try block keep their latest values in the
+// catch block and afterwards (the C backend keeps them volatile across
+// setjmp/longjmp; this must hold at -O2).
+import std.io
+
+func check(i:int) {
+    if i % 3 == 2 {
+        throw "bad " + i
+    }
+}
+
+func run(n:int):int {
+    var sum:int = 0
+    var last:int = -1
+    var errors:int = 0
+    var i:int = 0
+    while i < n {
+        try {
+            last = i
+            sum = sum + i
+            check(i)
+            sum = sum + 1000
+        } catch (e) {
+            errors = errors + 1
+            std.io.println(e + " (sum " + sum + ", last " + last + ")")
+        }
+        i = i + 1
+    }
+    n = n + 1
+    std.io.println("n " + n)
+    return sum * 100 + errors
+}
+
+func main():int {
+    std.io.println(run(7))
+    return 0
+}

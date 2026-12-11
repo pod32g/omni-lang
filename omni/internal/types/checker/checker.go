@@ -92,6 +92,7 @@ func Check(filename, src string, mod *ast.Module) error {
 	c.registerMergedFunctionSignatures(mod)
 	c.checkModule(mod)
 	c.leaveScope()
+	c.addEnumNameFuncs(mod)
 
 	if len(c.diagnostics) == 0 {
 		return nil
@@ -128,6 +129,12 @@ type Checker struct {
 
 	// Expected map type context for map literal type inference
 	expectedMapType string
+
+	// enums maps each enum declared in the module to its members, in order.
+	enums map[string][]string
+	// enumNamesUsed lists enums whose values are converted to strings (see
+	// enumToString).
+	enumNamesUsed map[string]bool
 }
 
 // enterTypeParams enters a new type parameter scope
@@ -339,6 +346,20 @@ func (c *Checker) collectTypeDecls(mod *ast.Module) {
 			}
 		case *ast.EnumDecl:
 			c.knownTypes[d.Name] = struct{}{}
+			if c.enums == nil {
+				c.enums = make(map[string][]string)
+			}
+			members := make([]string, 0, len(d.Variants))
+			seen := make(map[string]bool, len(d.Variants))
+			for _, v := range d.Variants {
+				if seen[v.Name] {
+					c.report(v.Span, fmt.Sprintf("duplicate member %s in enum %s", v.Name, d.Name), "enum member names must be unique")
+					continue
+				}
+				seen[v.Name] = true
+				members = append(members, v.Name)
+			}
+			c.enums[d.Name] = members
 		}
 	}
 }
@@ -667,6 +688,8 @@ func (c *Checker) checkLet(decl *ast.LetDecl, mutable bool) {
 		} else if !c.isAssignable(valueType, finalType) {
 			c.report(decl.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, finalType),
 				fmt.Sprintf("convert the expression to %s or change the variable type to %s", finalType, valueType))
+		} else {
+			c.widenIntToFloat(&decl.Value, valueType, finalType)
 		}
 	}
 
@@ -777,6 +800,12 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 	case *ast.ThrowStmt:
 		// Check the expression being thrown
 		c.checkExpr(s.Expr)
+		// Like return, throw leaves the function, so a function that ends
+		// in throw is not missing a return (the MIR builder still rejects
+		// paths that fall off the end).
+		if ctx := c.currentFunctionContext(); ctx != nil {
+			ctx.HasReturn = true
+		}
 	}
 }
 
@@ -863,6 +892,8 @@ func (c *Checker) checkBindingStmt(stmt *ast.BindingStmt) {
 	} else if valueType != typeInfer && valueType != typeError && !c.isAssignable(valueType, declaredType) {
 		c.report(stmt.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, declaredType),
 			fmt.Sprintf("convert the expression to %s or change the variable type to %s", declaredType, valueType))
+	} else {
+		c.widenIntToFloat(&stmt.Value, valueType, declaredType)
 	}
 	c.declare(stmt.Name, finalType, stmt.Mutable, stmt.Span())
 }
@@ -1031,6 +1062,8 @@ func (c *Checker) handleReturn(ret *ast.ReturnStmt) {
 	}
 	if valueType != typeError && !c.isAssignable(valueType, expected) {
 		c.report(ret.Value.Span(), fmt.Sprintf("cannot return %s from function returning %s", valueType, expected), "return an expression with the correct type")
+	} else {
+		c.widenIntToFloat(&ret.Value, valueType, expected)
 	}
 }
 
@@ -1170,7 +1203,11 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.BinaryExpr:
 		return c.checkBinaryExpr(e)
 	case *ast.CallExpr:
-		return c.checkCallExpr(e)
+		t := c.checkCallExpr(e)
+		if t != typeError && t != typeInfer {
+			e.ResultType = t
+		}
+		return t
 	case *ast.IndexExpr:
 		targetType := c.checkExpr(e.Target)
 		indexType := c.checkExpr(e.Index)
@@ -1191,6 +1228,9 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		}
 		return typeError
 	case *ast.MemberExpr:
+		if enumType, ok := c.enumMemberRef(e); ok {
+			return enumType
+		}
 		targetType := c.checkExpr(e.Target)
 
 		// Handle array method access (e.g., x.len)
@@ -1538,6 +1578,10 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		if canCastBetweenTypes(exprType, targetType) {
 			return targetType
 		}
+		// (int)e gives an enum value's ordinal.
+		if c.isEnumType(exprType) && isInteger(targetType) {
+			return targetType
+		}
 
 		c.report(e.Span(), fmt.Sprintf("cannot cast %s to %s", exprType, targetType),
 			"use an explicit conversion helper or adjust the expression type")
@@ -1545,16 +1589,50 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.StringInterpolationExpr:
 		// String interpolation always returns string type
 		// Check each part to ensure expressions are valid
-		for _, part := range e.Parts {
+		for i := range e.Parts {
+			part := &e.Parts[i]
 			if !part.IsLiteral {
-				// Check the expression part
-				c.checkExpr(part.Expr)
+				// Check the expression part; enum values print their name.
+				if t := c.checkExpr(part.Expr); c.isEnumType(t) {
+					c.enumToString(&part.Expr, t)
+				}
 			}
 		}
 		return "string"
 	default:
 		return typeInfer
 	}
+}
+
+// enumMemberRef resolves `E.Member` for an enum E declared in the module (and
+// not shadowed by a variable), reporting unknown members. It returns the
+// enum type and true when e names an enum.
+func (c *Checker) enumMemberRef(e *ast.MemberExpr) (string, bool) {
+	ident, ok := e.Target.(*ast.IdentifierExpr)
+	if !ok {
+		return "", false
+	}
+	members, isEnum := c.enums[ident.Name]
+	if !isEnum {
+		return "", false
+	}
+	if _, shadowed := c.lookupSymbol(ident.Name); shadowed {
+		return "", false
+	}
+	for _, m := range members {
+		if m == e.Member {
+			return ident.Name, true
+		}
+	}
+	c.report(e.Span(), fmt.Sprintf("enum %s has no member %q", ident.Name, e.Member),
+		fmt.Sprintf("members of %s: %s", ident.Name, strings.Join(members, ", ")))
+	return typeError, true
+}
+
+// isEnumType reports whether typ is an enum declared in the module.
+func (c *Checker) isEnumType(typ string) bool {
+	_, ok := c.enums[typ]
+	return ok
 }
 
 func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
@@ -1576,6 +1654,24 @@ func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
 	}
 	if leftType == typeError || rightType == typeError {
 		return typeError
+	}
+
+	// "..." + e appends the member's name.
+	if expr.Op == "+" && leftType == "string" && c.isEnumType(rightType) {
+		c.enumToString(&expr.Right, rightType)
+		return "string"
+	}
+	// Enum values only support == and != against the same enum.
+	if c.isEnumType(leftType) || c.isEnumType(rightType) {
+		if expr.Op != "==" && expr.Op != "!=" {
+			c.report(expr.Span(), fmt.Sprintf("operator %s is not defined on enum values", expr.Op),
+				"enum values support only == and !=; use (int)e for the ordinal")
+			return typeError
+		}
+		if leftType != rightType {
+			c.report(expr.Span(), fmt.Sprintf("cannot compare %s with %s", leftType, rightType), "compare values of the same enum")
+		}
+		return "bool"
 	}
 
 	switch expr.Op {
@@ -1734,6 +1830,11 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 					}
 				}
 
+				// std.io.print/println of an enum value prints its name.
+				if c.isEnumType(argType) && (strings.HasSuffix(ident.Name, "io.println") || strings.HasSuffix(ident.Name, "io.print")) {
+					argType = c.enumToString(&expr.Args[i], argType)
+				}
+
 				// Skip type checking if we resolved an empty map to match expected type
 				if argType == "<empty_map>" {
 					// This shouldn't happen here, but if it does, it's an error
@@ -1742,6 +1843,8 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 				} else if expected != typeInfer && argType != typeError && !c.isAssignable(argType, expected) {
 					c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
 						fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
+				} else {
+					c.widenIntToFloat(&expr.Args[i], argType, expected)
 				}
 			}
 
@@ -1870,6 +1973,10 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 				} else {
 					argType = c.checkExpr(arg)
 				}
+				// std.io.print/println of an enum value prints its name.
+				if c.isEnumType(argType) && (strings.HasSuffix(qualifiedName, "io.println") || strings.HasSuffix(qualifiedName, "io.print")) {
+					argType = c.enumToString(&expr.Args[i], argType)
+				}
 				if i < len(sig.Params) {
 					expected := sig.Params[i]
 					// Special handling for len() function - accept any array type
@@ -1887,6 +1994,8 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 						if !c.isAssignable(argType, resolvedExpected) {
 							c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
 								fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
+						} else {
+							c.widenIntToFloat(&expr.Args[i], argType, resolvedExpected)
 						}
 					}
 				}
@@ -2021,6 +2130,8 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 	if rhsType != typeError && sym.Type != typeInfer && !c.isAssignable(rhsType, sym.Type) {
 		c.report(expr.Right.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", rhsType, sym.Type),
 			fmt.Sprintf("convert the expression to %s or change the variable type to %s", sym.Type, rhsType))
+	} else {
+		c.widenIntToFloat(&expr.Right, rhsType, sym.Type)
 	}
 	return sym.Type
 }
@@ -2699,6 +2810,32 @@ func (c *Checker) coerceIntLiteral(expr *ast.Expr, expected string) (string, boo
 	return target, true
 }
 
+// widenIntToFloat makes the implicit int -> float/double widening accepted by
+// isAssignable explicit: *expr (of type from) is wrapped in a cast to to, so
+// the MIR carries a real conversion (the C backend otherwise computed f / 2.0
+// in integer arithmetic). It does nothing for any other pair of types.
+func (c *Checker) widenIntToFloat(expr *ast.Expr, from, to string) {
+	if *expr == nil {
+		return
+	}
+	if underlying, ok := c.typeAliases[to]; ok {
+		to = underlying
+	}
+	if underlying, ok := c.typeAliases[from]; ok {
+		from = underlying
+	}
+	if to != "float" && to != "double" {
+		return
+	}
+	switch from {
+	case "int", "int32", "int32_t", "int64", "int64_t":
+	default:
+		return
+	}
+	span := (*expr).Span()
+	*expr = &ast.CastExpr{SpanInfo: span, Type: &ast.TypeExpr{SpanInfo: span, Name: to}, Expr: *expr}
+}
+
 // isIntLiteral reports whether lit is a decimal, hex or binary integer literal.
 func isIntLiteral(lit *ast.LiteralExpr) bool {
 	return lit.Kind == ast.LiteralInt || lit.Kind == ast.LiteralHex || lit.Kind == ast.LiteralBinary
@@ -2797,6 +2934,10 @@ func canCastBetweenTypes(from, to string) bool {
 		return true
 	}
 	if isNumeric(from) && isNumeric(to) {
+		return true
+	}
+	// char is a 32-bit code point: (int)c gives it, (char)n makes one.
+	if (from == "char" && isInteger(to)) || (isInteger(from) && to == "char") {
 		return true
 	}
 	if strings.HasPrefix(from, "*") && strings.HasPrefix(to, "*") {

@@ -1,0 +1,19 @@
+// Spec 7: an exception that reaches the top is a panic: stdout so far is
+// kept, finally blocks on the way run, exit status 101.
+// exit: 101
+import std.io
+
+func fail():int {
+    try {
+        throw "nobody catches this"
+    } finally {
+        std.io.println("finally before panic")
+    }
+}
+
+func main():int {
+    std.io.println("start")
+    std.io.println(fail())
+    std.io.println("not reached")
+    return 0
+}

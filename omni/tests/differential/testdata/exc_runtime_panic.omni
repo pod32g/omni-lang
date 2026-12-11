@@ -1,0 +1,17 @@
+// Spec 7: runtime panics (here division by zero) are not exceptions: catch
+// does not see them and finally blocks do not run.
+// exit: 101
+import std.io
+
+func main():int {
+    let z:int = 0
+    try {
+        std.io.println("dividing")
+        std.io.println(1 / z)
+    } catch (e) {
+        std.io.println("not caught: " + e)
+    } finally {
+        std.io.println("finally does not run")
+    }
+    return 0
+}
