@@ -560,39 +560,34 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	// Create array length variable
 	lengthID := fb.fn.NextValue()
 
-	// Get the actual array length from the iterable
-	// For now, we'll use a hardcoded approach based on the array initialization
-	// TODO: Implement proper array length detection from MIR by analyzing the array initialization
-	var arrayLength string
-	if strings.HasPrefix(iterableValue.Type, "array<") || strings.HasPrefix(iterableValue.Type, "[]<") {
-		// Count the number of elements in the array literal
-		// This is a temporary solution - we should analyze the MIR to get the actual length
-		if len(fb.block.Instructions) > 0 {
-			// Look for the array initialization instruction
-			for i := len(fb.block.Instructions) - 1; i >= 0; i-- {
-				inst := fb.block.Instructions[i]
-				if inst.ID == iterableValue.ID && inst.Op == "array.init" {
-					// Count the operands (all operands are array elements)
-					arrayLength = fmt.Sprintf("%d", len(inst.Operands))
-					break
-				}
+	// The length is a constant when the iterable is an array literal built in
+	// this block; otherwise it is read at run time with the `len` builtin
+	// (the VM knows every array's length; the hosted C backend only knows
+	// lengths of arrays it saw being created, see docs/spec/mir.md).
+	var lengthInst mir.Instruction
+	isArray := strings.HasPrefix(iterableValue.Type, "array<") || strings.HasPrefix(iterableValue.Type, "[]<")
+	literalLength := ""
+	if isArray {
+		for i := len(fb.block.Instructions) - 1; i >= 0; i-- {
+			inst := fb.block.Instructions[i]
+			if inst.ID == iterableValue.ID && inst.Op == "array.init" {
+				literalLength = fmt.Sprintf("%d", len(inst.Operands))
+				break
 			}
 		}
-		if arrayLength == "" {
-			arrayLength = "1" // Fallback - assume at least 1 element
-		}
-	} else {
-		// Fallback for other array types
-		arrayLength = "1"
 	}
-
-	lengthInst := mir.Instruction{
-		ID:   lengthID,
-		Op:   "const",
-		Type: "int",
-		Operands: []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: arrayLength, Type: "int"},
-		},
+	switch {
+	case literalLength != "":
+		lengthInst = mir.Instruction{ID: lengthID, Op: "const", Type: "int",
+			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: literalLength, Type: "int"}}}
+	case isArray:
+		lengthInst = mir.Instruction{ID: lengthID, Op: "call", Type: "int",
+			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "len"}, valueOperand(iterableValue.ID, iterableValue.Type)}}
+	default:
+		// Ranging over non-array values (maps, strings) is not implemented;
+		// historically this iterates once.
+		lengthInst = mir.Instruction{ID: lengthID, Op: "const", Type: "int",
+			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "1", Type: "int"}}}
 	}
 	fb.block.Instructions = append(fb.block.Instructions, lengthInst)
 	fb.env["__array_length"] = symbol{Value: lengthID, Type: "int", Mutable: false}

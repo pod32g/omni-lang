@@ -124,6 +124,9 @@ func TestMIRRegressions(t *testing.T) {
 		{"lambda_captures.omni", "8\n1200", true},
 		// && and || evaluated both operands (division by zero, extra calls)
 		{"short_circuit.omni", "or ok\nhit\nhit\nfalse\ntrue\ntrue\nfalse\n3\nfalse", false},
+		// range-for over a parameter iterated once (VM); the hosted C backend
+		// cannot know a parameter array's length (bare pointers, ADR-004)
+		{"range_non_literal.omni", "10\n10\n30", true},
 		// module-level let/var (hosted C support pending, see below)
 		{"globals.omni", "6\n93\ntrue\nomni\n6\n42", true},
 		// the original constant-folding "loop variable" miscompile

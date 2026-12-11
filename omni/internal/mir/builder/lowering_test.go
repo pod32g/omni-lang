@@ -150,3 +150,32 @@ func TestGlobalInitializerMustBeConstant(t *testing.T) {
 		}
 	}
 }
+
+// Ranging over an array whose literal is not in the current block reads the
+// length at run time instead of assuming one element.
+func TestRangeForLength(t *testing.T) {
+	m := mustLower(t, `
+func sum(xs:array<int>):int {
+    var s:int = 0
+    for x in xs {
+        s = s + x
+    }
+    return s
+}
+func lit():int {
+    var s:int = 0
+    for x in [1, 2, 3] {
+        s = s + x
+    }
+    return s
+}
+`)
+	text := printer.Format(&mir.Module{Functions: []*mir.Function{findFunc(m, "sum")}})
+	if !strings.Contains(text, "= call.int len, %0") {
+		t.Errorf("range over a parameter must use len:\n%s", text)
+	}
+	text = printer.Format(&mir.Module{Functions: []*mir.Function{findFunc(m, "lit")}})
+	if strings.Contains(text, "call.int len") || !strings.Contains(text, "const.int 3:int") {
+		t.Errorf("range over a literal should use its constant length:\n%s", text)
+	}
+}

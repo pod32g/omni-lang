@@ -153,9 +153,16 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    constant, `range_loop_header` (`cmp.lt %i, len`), `range_loop_body`
    (`%x = index arr, %i`), `range_loop_latch` (`assign %i, %i+1`),
    `range_loop_exit`. `continue` → latch, `break` → exit (previously rejected
-   as "outside of loop"). **Limitation:** the length is the operand count of
-   an `array.init` in the same block, otherwise the literal `1`; ranging over
-   a parameter or a non-literal array iterates once.
+   as "outside of loop"). The length is a `const` (the operand count) when
+   the iterable is an `array.init` in the same block, otherwise
+   `%len = call.int len, %arr` (it used to be the literal `1`, so ranging over
+   a parameter iterated once). The VM knows every array's length. **Limitation
+   (hosted C):** arrays are bare pointers (ADR-004), so `len` is only known
+   for arrays whose `array.init` the generator saw in the same function; for
+   a parameter it emits a warning and `omni_len` yields -1, so the loop runs
+   zero times. Fixing this needs ADR-004 item 2 (fat arrays carrying their
+   length) or an explicit length parameter. Ranging over non-array values
+   (maps, strings) is not implemented and still iterates once.
 5. **`&&` / `||`** short-circuit via control flow, with a result register:
 
    ```
