@@ -1,4 +1,5 @@
-// Spec 1 and 5: long, byte and char work in both backends and print as numbers.
+// Spec 1 and 5: long, byte and char work in both backends; long and byte
+// print as numbers, char as the character.
 import std.io
 
 func twice(x:long):long {

@@ -1,5 +1,4 @@
 // Spec 7: && and || short-circuit.
-// known-issue: MIR builder evaluates both operands of && and || eagerly
 import std.io
 
 func side(x:int):bool {

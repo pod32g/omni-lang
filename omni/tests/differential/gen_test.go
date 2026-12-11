@@ -281,11 +281,6 @@ func (p *program) render(header string) string {
 
 type divZero struct{}
 
-// eagerHazard is raised when a short-circuited operand would panic. The MIR
-// builder currently evaluates both operands of && and || (known issue), so
-// such programs are regenerated rather than reported.
-type eagerHazard struct{}
-
 type returnSignal struct{ v value }
 
 type evaluator struct {
@@ -337,7 +332,6 @@ func (ev *evaluator) eval(e *expr, env map[string]value) value {
 		if e.op == "&&" || e.op == "||" {
 			l := ev.eval(e.a, env)
 			if (e.op == "&&" && !l.b) || (e.op == "||" && l.b) {
-				ev.probe(e.b, env)
 				return l
 			}
 			return ev.eval(e.b, env)
@@ -345,20 +339,6 @@ func (ev *evaluator) eval(e *expr, env map[string]value) value {
 		return binop(e.op, ev.eval(e.a, env), ev.eval(e.b, env))
 	}
 	panic("unreachable")
-}
-
-// probe evaluates a short-circuited operand and turns a panic into eagerHazard.
-func (ev *evaluator) probe(e *expr, env map[string]value) {
-	defer func() {
-		if r := recover(); r != nil {
-			if _, ok := r.(divZero); ok {
-				panic(eagerHazard{})
-			}
-			panic(r)
-		}
-	}()
-	shadow := &evaluator{}
-	shadow.eval(e, env)
 }
 
 func binop(op string, l, r value) value {
@@ -483,9 +463,8 @@ func (ev *evaluator) exec(stmts []*stmt, env map[string]value) {
 	}
 }
 
-// expected computes the outcome the spec requires. ok is false if the program
-// depends on a known, separately tracked issue and should be regenerated.
-func (p *program) expected() (out outcome, ok bool) {
+// expected computes the outcome the spec requires.
+func (p *program) expected() (out outcome) {
 	ev := &evaluator{}
 	defer func() {
 		r := recover()
@@ -493,12 +472,8 @@ func (p *program) expected() (out outcome, ok bool) {
 		case nil:
 		case returnSignal:
 			out = outcome{Stdout: ev.out.String(), Exit: int(r.v.i) & 0xff}
-			ok = true
 		case divZero:
 			out = outcome{Stdout: ev.out.String(), Stderr: "panic: integer division by zero\n", Exit: 101}
-			ok = true
-		case eagerHazard:
-			ok = false
 		default:
 			panic(r)
 		}
@@ -517,14 +492,6 @@ type gen struct {
 	r      *rand.Rand
 	fns    []*fnDef
 	nextID int
-	// assigned holds variables already assigned in the current outermost
-	// loop; branchAssign enables assignments inside if branches. Both work
-	// around the MIR builder emitting reads of values defined on only one path
-	// (known issue): at most one assignment per variable per loop, and none
-	// inside branches unless OMNI_DIFF_BRANCH_ASSIGN=1.
-	assigned     map[string]bool
-	inLoop       bool
-	branchAssign bool
 }
 
 var valueTypes = []typ{tInt, tInt, tLong, tByte, tFloat, tBool}
@@ -615,7 +582,13 @@ func (g *gen) expr(t typ, sc *scope, depth int) *expr {
 			if from == t {
 				from = tFloat
 			}
-			return &expr{kind: eCast, t: t, a: g.expr(from, sc, depth-1)}
+			inner := g.expr(from, sc, depth-1)
+			if t == tByte && from.isInt() && isConstant(inner) {
+				// The checker rejects casting an out-of-range constant to byte.
+				inner = g.literal(from)
+				inner.lit.i &= 0xff
+			}
+			return &expr{kind: eCast, t: t, a: inner}
 		}
 	}
 	// Function call, if one returns t.
@@ -634,6 +607,19 @@ func (g *gen) expr(t typ, sc *scope, depth int) *expr {
 		return e
 	}
 	return g.literal(t)
+}
+
+// isConstant reports whether the checker sees e as an integer constant.
+func isConstant(e *expr) bool {
+	switch e.kind {
+	case eLit:
+		return true
+	case eUn, eCast:
+		return isConstant(e.a)
+	case eBin:
+		return isConstant(e.a) && isConstant(e.b)
+	}
+	return false
 }
 
 func (g *gen) function() *fnDef {
@@ -667,22 +653,13 @@ func (g *gen) block(sc *scope, n, nest int, inBranch bool) []*stmt {
 		case k < 3:
 			t := valueTypes[g.r.Intn(len(valueTypes))]
 			name := g.fresh("v")
-			init := g.expr(t, sc, 3)
-			if init.kind == eVar {
-				// Known MIR builder issue: `var x = y` aliases y's value instead
-				// of copying it, so a later `x = ...` also changes y.
-				init = g.literal(t)
-			}
-			out = append(out, &stmt{kind: sDecl, name: name, t: t, e: init})
+			out = append(out, &stmt{kind: sDecl, name: name, t: t, e: g.expr(t, sc, 3)})
 			sc.vars[t] = append(sc.vars[t], name)
 		case k < 5:
-			if inBranch && !g.branchAssign {
-				break
-			}
 			t := valueTypes[g.r.Intn(len(valueTypes))]
 			var cands []string
 			for _, v := range sc.vars[t] {
-				if strings.HasPrefix(v, "v") && !(g.inLoop && g.assigned[v]) {
+				if strings.HasPrefix(v, "v") {
 					cands = append(cands, v)
 				}
 			}
@@ -690,9 +667,6 @@ func (g *gen) block(sc *scope, n, nest int, inBranch bool) []*stmt {
 				break
 			}
 			name := cands[g.r.Intn(len(cands))]
-			if g.inLoop {
-				g.assigned[name] = true
-			}
 			out = append(out, &stmt{kind: sAssign, name: name, t: t, e: g.expr(t, sc, 3)})
 		case k < 8:
 			t := valueTypes[g.r.Intn(len(valueTypes))]
@@ -711,19 +685,10 @@ func (g *gen) block(sc *scope, n, nest int, inBranch bool) []*stmt {
 			if nest <= 0 || inBranch {
 				break
 			}
-			// Loops always run at least once (see gen.assigned).
-			s := &stmt{kind: []stmtKind{sWhile, sFor}[g.r.Intn(2)], name: g.fresh("i"), iterations: 1 + g.r.Intn(4)}
-			outer := !g.inLoop
-			if outer {
-				g.inLoop = true
-				g.assigned = map[string]bool{}
-			}
+			s := &stmt{kind: []stmtKind{sWhile, sFor}[g.r.Intn(2)], name: g.fresh("i"), iterations: g.r.Intn(5)}
 			inner := sc.clone()
 			inner.vars[tInt] = append(inner.vars[tInt], s.name)
 			s.body = g.block(inner, 1+g.r.Intn(4), nest-1, false)
-			if outer {
-				g.inLoop = false
-			}
 			out = append(out, s)
 		}
 	}
@@ -734,7 +699,7 @@ func (g *gen) block(sc *scope, n, nest int, inBranch bool) []*stmt {
 }
 
 func generate(seed int64) *program {
-	g := &gen{r: rand.New(rand.NewSource(seed)), branchAssign: os.Getenv("OMNI_DIFF_BRANCH_ASSIGN") == "1"}
+	g := &gen{r: rand.New(rand.NewSource(seed))}
 	p := &program{}
 	for i := 0; i < g.r.Intn(4); i++ {
 		f := g.function()
@@ -745,17 +710,6 @@ func generate(seed int64) *program {
 	p.main = g.block(sc, 6+g.r.Intn(10), 2, false)
 	p.main = append(p.main, &stmt{kind: sReturn, e: g.expr(tInt, sc, 2)})
 	return p
-}
-
-// generateValid returns the first program for seed (or derived seeds) that
-// does not depend on a known issue, with its expected outcome.
-func generateValid(seed int64) (*program, outcome, int64) {
-	for s := seed; ; s += 1_000_000 {
-		p := generate(s)
-		if want, ok := p.expected(); ok {
-			return p, want, s
-		}
-	}
 }
 
 func envInt(name string, def int) int {
@@ -781,7 +735,8 @@ func TestRandomPrograms(t *testing.T) {
 		seed := first + int64(i)
 		t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
 			t.Parallel()
-			p, want, used := generateValid(seed)
+			p := generate(seed)
+			want, used := p.expected(), seed
 			header := fmt.Sprintf("// Generated by tests/differential (seed %d).\n", used)
 			src := p.render(header)
 			path := filepath.Join(dir, fmt.Sprintf("gen_%d.omni", used))
@@ -813,8 +768,7 @@ func saveFailure(t *testing.T, seed int64, src string, want outcome, diff string
 // TestGeneratorDeterministic guards reproducibility of reported seeds.
 func TestGeneratorDeterministic(t *testing.T) {
 	for seed := int64(1); seed <= 20; seed++ {
-		a, _, _ := generateValid(seed)
-		b, _, _ := generateValid(seed)
+		a, b := generate(seed), generate(seed)
 		if a.render("") != b.render("") {
 			t.Fatalf("seed %d: generator is not deterministic", seed)
 		}

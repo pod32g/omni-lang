@@ -1,5 +1,5 @@
 // Package differential runs OmniLang programs on every backend (the C
-// backend at -O0 and -O2, and the omnir VM) and checks that stdout, stderr
+// backend at -O0 and -O2, and the omnir VM without and with MIR -O2 passes) and checks that stdout, stderr
 // and exit status agree with each other and, where known, with the result
 // required by docs/spec/semantics.md.
 //
@@ -94,6 +94,9 @@ type backend struct {
 
 var backends = []backend{
 	{"vm", runVM},
+	{"vm-O2", func(t *testing.T, src string) (outcome, error) {
+		return execute(filepath.Dir(src), omnirBin, "-O", "O2", src)
+	}},
 	{"c-O0", func(t *testing.T, src string) (outcome, error) { return runC(t, src, "O0") }},
 	{"c-O2", func(t *testing.T, src string) (outcome, error) { return runC(t, src, "O2") }},
 }

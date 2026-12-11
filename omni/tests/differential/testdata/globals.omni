@@ -1,0 +1,50 @@
+// Module-level let/var: constant initialisers, mutation from functions and
+// loops, wrapping arithmetic on globals, shadowing by locals.
+// exit: 253
+import std.io
+
+let LIMIT:int = 4
+let MINL:long = (long)-9223372036854775808
+let SMALL:int = -2147483648
+let B:byte = (byte)250
+let HALF:float = 0.5
+let THREE:double = (double)3
+let MSG:string = "tab\there \"q\""
+var count:int = 2147483646
+var acc:long = (long)0
+var bits:byte = (byte)0
+var on:bool = false
+var name:string = ""
+var ratio:float = 1.0
+
+func tick():int {
+    count = count + 1
+    return count
+}
+
+func push(v:long) {
+    acc = acc * (long)31 + v
+}
+
+func main():int {
+    for i:int = 0; i < LIMIT; i++ {
+        tick()
+        push((long)i)
+        bits = bits + B
+        ratio = ratio * HALF
+    }
+    on = count < 0
+    name = MSG
+    std.io.println(count)
+    std.io.println(acc)
+    std.io.println(bits)
+    std.io.println(on)
+    std.io.println(name)
+    std.io.println(ratio)
+    std.io.println(THREE / (double)2)
+    std.io.println(SMALL - 1)
+    std.io.println("min=" + MINL)
+    let count:int = 7
+    std.io.println(count)
+    return tick() - count + 1
+}

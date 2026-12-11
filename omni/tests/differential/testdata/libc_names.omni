@@ -1,0 +1,27 @@
+// User functions named like libc functions must not collide with them (C
+// backend emitted abs/bsearch/strlen under their source names).
+import std.io
+
+func abs(x:int):int {
+    return x
+}
+
+func bsearch(x:int):int {
+    return x + 1
+}
+
+func strlen(s:string):int {
+    return 99
+}
+
+func apply(f:(int) -> int, v:int):int {
+    return f(v)
+}
+
+func main():int {
+    std.io.println(abs(-3))
+    std.io.println(bsearch(1))
+    std.io.println(strlen("ab"))
+    std.io.println(apply(abs, -5))
+    return 0
+}

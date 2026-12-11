@@ -1,5 +1,4 @@
 // A variable assigned in an if/else branch keeps its value after the branch.
-// known-issue: MIR builder reads the value defined on the other branch (VM returns nil)
 // exit: 10
 func main():int {
     var x:int = 0

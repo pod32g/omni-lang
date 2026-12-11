@@ -1,0 +1,22 @@
+// Spec 1 and 5: a char prints as the UTF-8 encoding of its code point, in
+// println, concatenation and interpolation; chars compare by code point.
+import std
+
+func main():int {
+    let a:char = 'A'
+    let e:char = 'é'
+    let nl:char = '\n'
+    std.io.println(a)
+    std.io.println(e)
+    std.io.println("a=" + a + " e=" + e)
+    std.io.println("i=${e}")
+    std.io.print(nl)
+    std.io.println('\u20ac')
+    std.io.println(a < e)
+    std.io.println(e == '\u00e9')
+    let d:char = std.string.char_at("a7", 1)
+    std.io.println(d == '7')
+    std.io.println("d=" + d)
+    std.io.println(std.string.char_at("a7", 9) == '\0')
+    return 0
+}
