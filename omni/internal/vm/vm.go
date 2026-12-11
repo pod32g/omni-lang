@@ -477,6 +477,7 @@ func init() {
 		"assign":          execAssign,
 		"map.init":        execMapInit,
 		"member":          execMember,
+		"member.assign":   execMemberAssign,
 		"phi":             execPhi,
 		"malloc":          execMalloc,
 		"free":            execFree,
@@ -711,7 +712,7 @@ func (m *machine) execFunction(fn *mir.Function, args []Result, st *valueStack) 
 	for i, param := range fn.Params {
 		var val Result
 		if args != nil {
-			val = args[i]
+			val = copyResult(args[i]) // structs are passed by value
 		} else {
 			val = Result{Type: param.Type, Value: nil}
 		}
@@ -748,7 +749,7 @@ func (m *machine) callDirect(caller *frame, di *decodedInst) (Result, error) {
 	for i, param := range fn.Params {
 		var val Result
 		if len(di.args) != 0 {
-			val = di.args[i].get(caller)
+			val = copyResult(di.args[i].get(caller)) // structs are passed by value
 		} else {
 			val = Result{Type: param.Type, Value: nil}
 		}
@@ -795,7 +796,7 @@ func (m *machine) run(fn *mir.Function, d *decodedFunc, fr *frame) (Result, erro
 				res, err = comparison(inst, l, r)
 			case kindAssign:
 				// execAssign: write the target, then the result below.
-				res = di.b.get(fr)
+				res = copyResult(di.b.get(fr))
 				fr.set(di.a.slot, res)
 			case kindCall:
 				res, err = m.callDirect(fr, di)
@@ -1273,7 +1274,7 @@ func execStructInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 			}
 
 			fieldValue := operandValue(fr, fieldValueOp)
-			structValue[fieldNameOp.Literal] = fieldValue.Value
+			structValue[fieldNameOp.Literal] = copyValue(fieldValue.Value)
 		}
 	} else {
 		// Positional field format: [field1Value, field2Value, ...]
@@ -1307,18 +1308,42 @@ func execMember(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction)
 	if structValue, ok := target.Value.(map[string]interface{}); ok {
 		if fieldValue, exists := structValue[fieldName]; exists {
 			// Determine the field type based on the value
+			// Struct maps store values only. The result type comes from the
+			// value, refined by the declared field type the MIR carries
+			// (long/byte/char fields, struct and array fields).
+			declared := inst.Type
+			if declared == inferTypePlaceholder {
+				declared = ""
+			}
 			var fieldType string
 			switch fieldValue.(type) {
 			case int:
 				fieldType = "int"
+				switch declared {
+				case "long", "byte", "char":
+					fieldType = declared
+				}
 			case string:
 				fieldType = "string"
 			case float64:
 				fieldType = "float"
+				if declared == "double" {
+					fieldType = declared
+				}
 			case bool:
 				fieldType = "bool"
+			case map[string]interface{}:
+				// A nested struct: a copy (structs are values).
+				fieldType = declared
+				if fieldType == "" {
+					fieldType = "int"
+				}
+				return Result{Type: fieldType, Value: copyValue(fieldValue)}, nil
 			default:
-				fieldType = "int" // Default fallback
+				fieldType = declared // arrays, maps, ...
+				if fieldType == "" {
+					fieldType = "int" // Default fallback
+				}
 			}
 			return Result{Type: fieldType, Value: fieldValue}, nil
 		}
@@ -1420,7 +1445,7 @@ func execArrayInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instructi
 		elements := make([]interface{}, len(inst.Operands))
 		for i, op := range inst.Operands {
 			val := operandValue(fr, op)
-			elements[i] = val.Value
+			elements[i] = copyValue(val.Value)
 		}
 		arrayValue = elements
 	}
@@ -1440,7 +1465,7 @@ func execAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction)
 		return Result{}, fmt.Errorf("assign: target must be a value, got %v", targetOp.Kind)
 	}
 
-	value := operandValue(fr, inst.Operands[1])
+	value := copyResult(operandValue(fr, inst.Operands[1]))
 
 	// Update the target variable
 	fr.set(targetOp.Value, value)
@@ -1509,24 +1534,34 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 		switch arr := target.Value.(type) {
 		case []int:
 			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, fmt.Errorf("index: array index %d out of bounds [0, %d)", indexVal, len(arr))
+				return Result{}, indexPanic(indexVal, len(arr))
 			}
 			return Result{Type: "int", Value: arr[indexVal]}, nil
 		case []string:
 			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, fmt.Errorf("index: array index %d out of bounds [0, %d)", indexVal, len(arr))
+				return Result{}, indexPanic(indexVal, len(arr))
 			}
 			return Result{Type: "string", Value: arr[indexVal]}, nil
 		case []float64:
 			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, fmt.Errorf("index: array index %d out of bounds [0, %d)", indexVal, len(arr))
+				return Result{}, indexPanic(indexVal, len(arr))
 			}
 			return Result{Type: "float", Value: arr[indexVal]}, nil
 		case []bool:
 			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, fmt.Errorf("index: array index %d out of bounds [0, %d)", indexVal, len(arr))
+				return Result{}, indexPanic(indexVal, len(arr))
 			}
 			return Result{Type: "bool", Value: arr[indexVal]}, nil
+		case []interface{}:
+			// Arrays of structs (and other non-primitive elements).
+			if indexVal < 0 || indexVal >= len(arr) {
+				return Result{}, indexPanic(indexVal, len(arr))
+			}
+			elemType := arrayElemType(target.Type)
+			if elemType == "" {
+				elemType = inst.Type
+			}
+			return Result{Type: elemType, Value: copyValue(arr[indexVal])}, nil
 		default:
 			return Result{}, fmt.Errorf("index: unsupported array type %T", target.Value)
 		}
@@ -1592,11 +1627,16 @@ func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruc
 			}
 			arr[i] = v
 		}
+	case []interface{}:
+		length = len(arr)
+		if i >= 0 && i < length {
+			arr[i] = copyValue(value.Value)
+		}
 	default:
 		return Result{}, fmt.Errorf("index.assign: unsupported target type %s (%T)", target.Type, target.Value)
 	}
 	if i < 0 || i >= length {
-		return Result{}, fmt.Errorf("index.assign: array index %d out of bounds [0, %d)", i, length)
+		return Result{}, indexPanic(i, length)
 	}
 	return value, nil
 }
@@ -2059,23 +2099,24 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 
 	switch callee {
 	case "len":
-		// Builtin len function for arrays
+		// Builtin len: the length of any array value (whatever its static
+		// type says: arrays read from struct fields or nested arrays) and the
+		// byte length of a string (C strlen).
 		if len(operands) == 1 {
 			arg := operandValue(fr, operands[0])
-			// Check if it's an array type
-			if strings.HasPrefix(arg.Type, "[]<") || strings.HasPrefix(arg.Type, "array<") {
-				switch arr := arg.Value.(type) {
-				case []int:
-					return Result{Type: "int", Value: len(arr)}, true
-				case []string:
-					return Result{Type: "int", Value: len(arr)}, true
-				case []float64:
-					return Result{Type: "int", Value: len(arr)}, true
-				case []bool:
-					return Result{Type: "int", Value: len(arr)}, true
-				default:
-					return Result{}, false
-				}
+			switch v := arg.Value.(type) {
+			case []int:
+				return Result{Type: "int", Value: len(v)}, true
+			case []string:
+				return Result{Type: "int", Value: len(v)}, true
+			case []float64:
+				return Result{Type: "int", Value: len(v)}, true
+			case []bool:
+				return Result{Type: "int", Value: len(v)}, true
+			case []interface{}:
+				return Result{Type: "int", Value: len(v)}, true
+			case string:
+				return Result{Type: "int", Value: len(v)}, true
 			}
 		}
 		return Result{}, false
@@ -4180,8 +4221,10 @@ func execCast(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 		return Result{Type: "string", Value: s}, nil
 
 	default:
-		// For other types, just return the operand with the new type
-		return Result{Type: targetType, Value: operand.Value}, nil
+		// For other types, just return the operand with the new type. A
+		// struct is copied: the builder emits identity casts exactly where a
+		// struct value is duplicated (ADR-004 value semantics).
+		return Result{Type: targetType, Value: copyValue(operand.Value)}, nil
 	}
 }
 
@@ -4537,4 +4580,67 @@ func toFloat64(r Result) (float64, bool) {
 		return float64(v), true
 	}
 	return 0, false
+}
+
+// Struct values (ADR-004 item 1). The VM represents a struct as a
+// map[string]interface{} of field values; structs are values, so every place
+// where a struct is copied in the language (binding copies inserted by the
+// builder, assignment, argument passing, storing into or loading from a
+// field or an array element) copies the map. Nested structs are copied
+// recursively; arrays and maps inside a struct stay shared (they are
+// reference values).
+func copyValue(v interface{}) interface{} {
+	m, ok := v.(map[string]interface{})
+	if !ok {
+		return v
+	}
+	c := make(map[string]interface{}, len(m))
+	for k, fv := range m {
+		c[k] = copyValue(fv)
+	}
+	return c
+}
+
+// copyResult returns r with its struct value (if any) copied.
+func copyResult(r Result) Result {
+	if _, ok := r.Value.(map[string]interface{}); ok {
+		r.Value = copyValue(r.Value)
+	}
+	return r
+}
+
+// arrayElemType returns T for array<T> / []<T> types, or "" if unknown.
+func arrayElemType(t string) string {
+	for _, p := range []string{"array<", "[]<"} {
+		if strings.HasPrefix(t, p) && strings.HasSuffix(t, ">") {
+			return strings.TrimSpace(t[len(p) : len(t)-1])
+		}
+	}
+	return ""
+}
+
+// execMemberAssign handles `obj.field = value` on a struct held in a
+// register. The struct is updated in place (the register owns its copy); the
+// stored value is copied so the struct does not alias it.
+func execMemberAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
+	if len(inst.Operands) != 3 {
+		return Result{}, fmt.Errorf("member.assign: expected 3 operands, got %d", len(inst.Operands))
+	}
+	target := operandValue(fr, inst.Operands[0])
+	if inst.Operands[1].Kind != mir.OperandLiteral {
+		return Result{}, fmt.Errorf("member.assign: field name must be literal")
+	}
+	structValue, ok := target.Value.(map[string]interface{})
+	if !ok {
+		return Result{}, fmt.Errorf("member.assign: target is not a struct")
+	}
+	value := operandValue(fr, inst.Operands[2])
+	structValue[inst.Operands[1].Literal] = copyValue(value.Value)
+	return value, nil
+}
+
+// indexPanic is the runtime panic of an out-of-range array index
+// (docs/spec/semantics.md, section 5a).
+func indexPanic(i, n int) error {
+	return PanicError{Msg: fmt.Sprintf("index out of range [%d] with length %d", i, n)}
 }
