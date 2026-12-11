@@ -48,3 +48,23 @@ type IncrementStmt struct {
 func (s *IncrementStmt) Span() lexer.Span { return s.SpanInfo }
 func (s *IncrementStmt) node()            {}
 func (s *IncrementStmt) stmt()            {}
+
+// CastIntLiteral reports whether a cast's operand is an integer literal,
+// optionally negated (`(long)5`, `(long)-5`, `(int)0xFF`). Such literals take
+// the cast's target type instead of defaulting to int.
+func CastIntLiteral(e *CastExpr) (lit *LiteralExpr, negated bool, ok bool) {
+	expr := e.Expr
+	if u, isUnary := expr.(*UnaryExpr); isUnary && u.Op == "-" {
+		negated = true
+		expr = u.Expr
+	}
+	l, isLit := expr.(*LiteralExpr)
+	if !isLit {
+		return nil, false, false
+	}
+	switch l.Kind {
+	case LiteralInt, LiteralHex, LiteralBinary:
+		return l, negated, true
+	}
+	return nil, false, false
+}

@@ -551,6 +551,9 @@ type frame struct {
 }
 
 func execFunction(funcs map[string]*mir.Function, fn *mir.Function, args []Result) (Result, error) {
+	if fn.Extern {
+		return Result{}, fmt.Errorf("vm: cannot call extern function %s: extern (C ABI) functions are only available with the C backend", fn.Name)
+	}
 	fr := &frame{values: make(map[mir.ValueID]Result)}
 	if len(args) != 0 && len(args) != len(fn.Params) {
 		return Result{}, fmt.Errorf("vm: function %s expects %d arguments, got %d", fn.Name, len(fn.Params), len(args))

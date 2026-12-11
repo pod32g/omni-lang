@@ -2,10 +2,12 @@ package builder
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 const inferTypePlaceholder = "<infer>"
@@ -121,6 +123,11 @@ func (mb *moduleBuilder) buildFunction(fn *ast.FuncDecl) (*mir.Function, error) 
 	returnType := "void"
 	if fn.Return != nil {
 		returnType = typeExprToString(fn.Return)
+	}
+	if fn.IsExtern {
+		ext := mir.NewFunction(fn.Name, returnType, params)
+		ext.Extern = true
+		return ext, nil
 	}
 	// If function is async, wrap return type in Promise<T>
 	if fn.IsAsync {
@@ -2089,6 +2096,22 @@ func (fb *functionBuilder) collectIdentifiersFromStmt(stmt ast.Stmt, visited map
 
 // emitCast handles type cast expressions: (type) expression
 func (fb *functionBuilder) emitCast(expr *ast.CastExpr) (mirValue, error) {
+	// An integer literal cast directly to an integer type becomes a constant
+	// of that type (the checker has validated the range).
+	if lit, neg, ok := ast.CastIntLiteral(expr); ok {
+		targetType := typeExprToString(expr.Type)
+		if v, err := types.IntLiteralValue(lit.Value, targetType, neg); err == nil {
+			id := fb.fn.NextValue()
+			literal := strconv.FormatInt(v, 10)
+			fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+				ID:       id,
+				Op:       "const",
+				Type:     targetType,
+				Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: literal, Type: targetType}},
+			})
+			return mirValue{ID: id, Type: targetType}, nil
+		}
+	}
 	// Evaluate the expression being cast
 	operand, err := fb.lowerExpr(expr.Expr)
 	if err != nil {

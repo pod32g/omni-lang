@@ -432,7 +432,9 @@ func (c *Checker) checkModule(mod *ast.Module) {
 		case *ast.FuncDecl:
 			// Skip checking namespaced functions (imported/merged from std modules)
 			// They were already validated when the std module was parsed
-			if !strings.Contains(d.Name, ".") {
+			if d.IsExtern {
+				c.checkExternFunc(d)
+			} else if !strings.Contains(d.Name, ".") {
 				c.checkFunc(d)
 			}
 		case *ast.TypeAliasDecl:
@@ -452,6 +454,38 @@ func (c *Checker) checkStruct(decl *ast.StructDecl) {
 
 	// Leave type parameter scope
 	c.leaveTypeParams(decl.TypeParams)
+}
+
+// checkExternFunc validates an extern declaration. Extern functions follow the
+// platform C ABI, so only types with an unambiguous C representation may cross
+// the boundary: integers, bool, floating point, string (a pointer to
+// NUL-terminated bytes) and pointers.
+func (c *Checker) checkExternFunc(decl *ast.FuncDecl) {
+	if strings.Contains(decl.Name, ".") {
+		return // compiler-provided intrinsic declarations
+	}
+	for _, param := range decl.Params {
+		typ := c.checkTypeExpr(param.Type)
+		if typ != typeError && !isCABIType(typ) {
+			c.report(param.Span, fmt.Sprintf("extern function %s: parameter %q has type %s, which has no C ABI representation", decl.Name, param.Name, typ),
+				"use int, long, byte, bool, float, double, string or a pointer type")
+		}
+	}
+	if decl.Return != nil {
+		typ := c.checkTypeExpr(decl.Return)
+		if typ != typeError && typ != typeVoid && !isCABIType(typ) {
+			c.report(decl.Return.Span(), fmt.Sprintf("extern function %s returns %s, which has no C ABI representation", decl.Name, typ),
+				"return int, long, byte, bool, float, double, string, a pointer type, or nothing")
+		}
+	}
+}
+
+func isCABIType(typ string) bool {
+	switch typ {
+	case "int", "long", "byte", "bool", "float", "double", "string":
+		return true
+	}
+	return strings.HasPrefix(typ, "*")
 }
 
 func (c *Checker) checkFunc(decl *ast.FuncDecl) {
@@ -1432,6 +1466,18 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		targetType := c.checkTypeExpr(e.Type)
 		if targetType == typeError {
 			return typeError
+		}
+
+		// An integer literal cast directly to an integer type is typed as
+		// that type, so (long)5000000000 and (byte)200 are valid literals.
+		if lit, neg, ok := ast.CastIntLiteral(e); ok {
+			if _, _, isInt := types.IntBits(targetType); isInt {
+				if _, err := types.IntLiteralValue(lit.Value, targetType, neg); err != nil {
+					c.report(e.Expr.Span(), err.Error(), "use a wider integer type or a smaller literal")
+					return typeError
+				}
+				return targetType
+			}
 		}
 
 		// Check the expression being cast

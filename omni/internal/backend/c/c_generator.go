@@ -318,6 +318,11 @@ func (g *CGenerator) writeFunctionDeclarations() {
 
 // generateFunction generates C code for a single function
 func (g *CGenerator) generateFunction(fn *mir.Function) error {
+	// Extern functions are declared (see writeFunctionDeclarations) and
+	// resolved by the linker; there is no body to generate.
+	if fn.Extern {
+		return nil
+	}
 	// Skip functions that are provided by the runtime
 	if g.isRuntimeProvidedFunction(fn.Name) {
 		// Verify that the function actually has a runtime implementation

@@ -48,6 +48,12 @@ func verifyFunction(fn *mir.Function) error {
 	if fn.Name == "" {
 		return fmt.Errorf("mir verifier: function with empty name")
 	}
+	if fn.Extern {
+		if len(fn.Blocks) != 0 {
+			return fmt.Errorf("mir verifier: extern function %s must not have basic blocks", fn.Name)
+		}
+		return nil
+	}
 	if len(fn.Blocks) == 0 {
 		return fmt.Errorf("mir verifier: function %s has no basic blocks", fn.Name)
 	}
