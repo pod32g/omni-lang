@@ -1,0 +1,12 @@
+// `var b = a` copies a; assigning b later must not change a.
+// known-issue: MIR builder aliases b to a's value, so the assignment changes both
+import std.io
+
+func main():int {
+    var a:int = 5
+    var b:int = a
+    b = 7
+    std.io.println(a)
+    std.io.println(b)
+    return 0
+}

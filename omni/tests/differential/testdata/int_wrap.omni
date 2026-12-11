@@ -1,0 +1,23 @@
+// Spec 2: + - * and unary - wrap (two's complement).
+import std.io
+
+func main():int {
+    let big:int = 2147483647
+    std.io.println(big + 1)
+    std.io.println(-big - 2)
+    std.io.println(big * 2)
+    std.io.println(65536 * 65536)
+    let min:int = -big - 1
+    std.io.println(-min)
+    let lmax:long = ~((long)1 << (long)63)
+    std.io.println(lmax)
+    std.io.println(lmax + (long)1)
+    std.io.println(-(lmax + (long)1))
+    std.io.println(lmax * lmax)
+    let b:byte = (byte)250
+    std.io.println(b + (byte)10)
+    std.io.println((byte)3 - (byte)5)
+    std.io.println(b * (byte)3)
+    std.io.println(-b)
+    return 0
+}

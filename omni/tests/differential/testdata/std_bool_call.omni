@@ -1,0 +1,9 @@
+// A bool returned from a std function prints as true/false.
+// known-issue: MIR builder types the call as call.int, so the C backend prints 1/0
+import std
+
+func main():int {
+    std.io.println(std.math.is_prime(17))
+    std.io.println(std.math.is_prime(18))
+    return 0
+}

@@ -74,6 +74,10 @@ and string interpolation.
   uses the same algorithm in `vm.FormatFloat` (Go's `strconv.FormatFloat(f,
   'g', p, 64)` uses the same exponent rule as C `%g`).
 
+String literals support the escapes `\n \t \r \\ \" \' \0 \xHH \uHHHH`,
+and both backends decode them. Known C-backend limitations: `\0` ends the
+string early, and C's greedy `\x` parsing misreads `"\x41B"`.
+
 ## 6. Program termination
 
 * A program's stdout contains only what the program itself prints.
@@ -93,3 +97,20 @@ and string interpolation.
 the left operand does not determine the result. **Known issue:** the MIR
 builder currently evaluates both operands (see
 `omni/tests/differential/testdata/short_circuit.omni`).
+
+## 8. Conformance testing
+
+`go test ./tests/differential` (in `omni/`) runs `testdata/*.omni` (with
+`.stdout`/`.stderr` goldens taken from this document) and a curated list of
+existing programs on the VM and on the C backend at -O0 and -O2. It also runs
+seeded random programs whose expected output is computed from this document.
+Environment variables:
+
+* `OMNI_DIFF_N` (number of random programs, default 50)
+* `OMNI_DIFF_SEED` (first seed)
+* `OMNI_DIFF_FAILDIR` (where failing programs are written)
+* `OMNI_DIFF_SANITIZE=1` (compile C with `-fsanitize=address,undefined`)
+* `OMNI_DIFF_BRANCH_ASSIGN=1` (also generate assignments inside `if`
+  branches, which hits a known MIR builder issue)
+
+`OMNI_CFLAGS` appends flags to every C compiler invocation made by `omnic`.

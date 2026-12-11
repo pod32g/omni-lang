@@ -1,0 +1,25 @@
+// Spec 1 and 5: long, byte and char work in both backends and print as numbers.
+import std.io
+
+func twice(x:long):long {
+    return x * (long)2
+}
+
+func lo(x:long):byte {
+    return (byte)x
+}
+
+func main():int {
+    let l:long = (long)2147483647
+    std.io.println(twice(l))
+    std.io.println("l=" + twice(l))
+    std.io.println(lo((long)511))
+    let c:char = 'A'
+    let d:char = 'B'
+    std.io.println(c)
+    std.io.println("c=" + c)
+    std.io.println(c < d)
+    std.io.println(c == d)
+    std.io.println((int)lo((long)-1) + 1)
+    return 0
+}

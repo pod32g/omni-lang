@@ -1,0 +1,22 @@
+// Spec 2: shift counts are masked to width-1; >> is arithmetic on signed types.
+import std.io
+
+func main():int {
+    std.io.println(1 << 31)
+    std.io.println(1 << 32)
+    std.io.println(1 << 33)
+    std.io.println(-17 >> 1)
+    std.io.println(-1 >> 40)
+    std.io.println(256 >> 36)
+    std.io.println((long)1 << (long)63)
+    std.io.println((long)1 << (long)64)
+    std.io.println((long)-1 << (long)65)
+    std.io.println((long)-256 >> (long)68)
+    std.io.println((byte)1 << (byte)7)
+    std.io.println((byte)1 << (byte)9)
+    std.io.println((byte)255 >> (byte)4)
+    std.io.println(~5)
+    std.io.println(~(byte)5)
+    std.io.println(12 ^ 10)
+    return 0
+}

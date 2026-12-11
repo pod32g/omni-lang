@@ -1,0 +1,9 @@
+// Spec 2 and 6: modulo by zero panics for long as well.
+// exit: 101
+import std.io
+
+func main():int {
+    let z:long = (long)0
+    std.io.println((long)5 % z)
+    return 0
+}

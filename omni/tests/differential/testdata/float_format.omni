@@ -1,0 +1,24 @@
+// Spec 4 and 5: IEEE-754 doubles; shortest round-tripping %.15g/%.16g/%.17g.
+import std.io
+
+func main():int {
+    std.io.println(1.5 + 2.25)
+    std.io.println(0.1 + 0.2)
+    std.io.println(1.0 / 3.0)
+    std.io.println(100000.0)
+    std.io.println(1e21)
+    std.io.println(1.0e-7)
+    std.io.println(123456789012345680.0)
+    std.io.println(-0.0)
+    let z:float = 0.0
+    std.io.println(1.0 / z)
+    std.io.println(-1.0 / z)
+    std.io.println(z / z)
+    std.io.println(7.5 % 2.0)
+    std.io.println(-7.5 % 2.0)
+    let s:string = "x=" + 0.1 + " y=" + 2.5
+    std.io.println(s)
+    let f:float = 3.0
+    std.io.println("f=" + f)
+    return 0
+}

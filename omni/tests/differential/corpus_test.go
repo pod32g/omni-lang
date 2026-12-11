@@ -1,0 +1,121 @@
+package differential
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// curated lists existing programs (relative to the omni/ module) that both
+// backends support. They have no golden outputs; the backends must agree.
+var curated = []string{
+	"tests/e2e/arithmetic.omni",
+	"tests/e2e/array_arithmetic.omni",
+	"tests/e2e/array_basic.omni",
+	"tests/e2e/array_len.omni",
+	"tests/e2e/array_method.omni",
+	"tests/e2e/array_strings.omni",
+	"tests/e2e/boolean_comparison.omni",
+	"tests/e2e/conditional.omni",
+	"tests/e2e/debug_assign.omni",
+	"tests/e2e/float_arithmetic.omni",
+	"tests/e2e/for_classic.omni",
+	"tests/e2e/for_empty.omni",
+	"tests/e2e/for_nested.omni",
+	"tests/e2e/for_range.omni",
+	"tests/e2e/hello_world.omni",
+	"tests/e2e/logical_and_test.omni",
+	"tests/e2e/logical_not_test.omni",
+	"tests/e2e/logical_or_test.omni",
+	"tests/e2e/loop.omni",
+	"tests/e2e/map_basic.omni",
+	"tests/e2e/map_comprehensive.omni",
+	"tests/e2e/modulo_test.omni",
+	"tests/e2e/negation_test.omni",
+	"tests/e2e/phi_direct.omni",
+	"tests/e2e/phi_manual.omni",
+	"tests/e2e/phi_test.omni",
+	"tests/e2e/struct_basic.omni",
+	"tests/e2e/struct_comprehensive.omni",
+	"tests/e2e/new_features/test_array_operations.omni",
+	"tests/e2e/new_features/test_bitwise_ops.omni",
+	"tests/e2e/new_features/test_collections_operations.omni",
+	"tests/e2e/new_features/test_control_flow.omni",
+	"tests/e2e/new_features/test_errors_assertions.omni",
+	"tests/e2e/new_features/test_lexical_primitives.omni",
+	"tests/e2e/new_features/test_string_operations_comprehensive.omni",
+	"tests/e2e/new_features/test_type_casting_comprehensive.omni",
+	"tests/e2e/new_features/test_variable_shadowing.omni",
+	"examples/array_demo.omni",
+	"examples/basic_math.omni",
+	"examples/basics_audit.omni",
+	"examples/comprehensive_test.omni",
+	"examples/debug_interpolation.omni",
+	"examples/generic_function_test.omni",
+	"examples/hello_std.omni",
+	"examples/minimal_basics_audit.omni",
+	"examples/mixed_string_test.omni",
+	"examples/optional_type_test.omni",
+	"examples/simple_basics_audit.omni",
+	"examples/simple_interpolation_test.omni",
+	"examples/simple_math.omni",
+	"examples/string_concat_test.omni",
+	"examples/string_interpolation_test.omni",
+	"examples/type_alias_test.omni",
+	"examples/union_type_test.omni",
+}
+
+// TestCorpus runs testdata/*.omni and the curated programs on every backend.
+//
+// A testdata program may come with <name>.stdout (and optionally
+// <name>.stderr plus a `// exit: N` directive) holding the outcome required by
+// docs/spec/semantics.md. A `// known-issue: <text>` directive marks a program
+// that currently fails for a reason tracked elsewhere: the test is skipped
+// with the details instead of failing, and reports when the issue is gone.
+func TestCorpus(t *testing.T) {
+	files, err := filepath.Glob("testdata/*.omni")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(files)
+	for _, rel := range curated {
+		files = append(files, filepath.Join(omniRoot, rel))
+	}
+	for _, file := range files {
+		file := file
+		name := strings.TrimSuffix(filepath.Base(file), ".omni")
+		if !strings.HasPrefix(file, "testdata") {
+			name = "curated/" + strings.TrimSuffix(strings.TrimPrefix(file, omniRoot+"/"), ".omni")
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			abs, err := filepath.Abs(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srcBytes, err := os.ReadFile(abs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := string(srcBytes)
+			want := expectedOutcome(t, abs, src)
+			outs, errs := runAll(t, abs)
+			diff := diffOutcomes(outs, errs, want)
+			if want == nil && diff == "" {
+				// Without a golden file the backends must at least agree.
+				diff = diffOutcomes(outs, errs, nil)
+			}
+			issue, known := directive(src, "known-issue")
+			switch {
+			case diff != "" && known:
+				t.Skipf("known issue: %s\n%s", issue, diff)
+			case diff != "":
+				t.Errorf("mismatch:\n%s", diff)
+			case known:
+				t.Logf("known issue %q no longer reproduces; remove the directive", issue)
+			}
+		})
+	}
+}

@@ -1,0 +1,29 @@
+// Spec 2: / and % truncate toward zero; MIN / -1 == MIN, MIN % -1 == 0.
+import std.io
+
+func main():int {
+    let a:int = 7
+    let b:int = 2
+    std.io.println(a / b)
+    std.io.println(-a / b)
+    std.io.println(a / -b)
+    std.io.println(-a / -b)
+    std.io.println(a % b)
+    std.io.println(-a % b)
+    std.io.println(a % -b)
+    std.io.println(-a % -b)
+    let min:int = -2147483647 - 1
+    let m1:int = -1
+    std.io.println(min / m1)
+    std.io.println(min % m1)
+    let lmin:long = (long)min * (long)65536 * (long)65536
+    let lm1:long = (long)m1
+    std.io.println(lmin)
+    std.io.println(lmin / lm1)
+    std.io.println(lmin % lm1)
+    std.io.println((long)-7 / (long)2)
+    std.io.println((long)-7 % (long)2)
+    std.io.println((byte)200 / (byte)7)
+    std.io.println((byte)200 % (byte)7)
+    return 0
+}
