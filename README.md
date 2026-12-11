@@ -20,16 +20,20 @@ OmniLang is built as a hobby language for experimenting with compiler pipelines 
 
 ### Editor Support
 
-- **VS Code Extension** (experimental): found in `vscode/omni`. Provides:
-  - Syntax highlighting, bracket matching, and snippets for common language constructs.
-  - Basic completion suggestions covering keywords, primitives, `std` modules, and detected structs/enums in the current file.
-  - Hover hints that identify keywords, primitive types, and standard modules.
-  - Inline diagnostics by invoking `omnic -emit mir` (configured via `omniLang.omnicPath`, defaults to `omnic` on `PATH`).
-- **Current limitations**:
-  - Diagnostics depend on a locally built `omnic`; no sandboxing and no partial / incremental analysis.
-  - Completions are file-local only-no cross-file symbol indexing yet.
-  - No formatter, code actions, go-to-definition, or debugging integration (planned for future LSP work).
-  - Publishing flow is manual (run `npm install && npm run compile` inside `vscode/omni`, then `vsce package`).
+- **Language server `omnils`** (`omni/cmd/omnils`): uses the compiler's own
+  frontend, so editor diagnostics match `omnic`. Supports diagnostics, document
+  symbols, go-to-definition, hover and formatting. Works with any LSP client
+  (VS Code, Neovim, Helix); see [docs/tooling.md](docs/tooling.md).
+- **Formatter `omnifmt`** (`omni/cmd/omnifmt`): `omnifmt -w file.omni`,
+  `omnifmt -check dir`. It only changes whitespace, keeps comments, and is
+  verified to produce identical ASTs.
+- **VS Code extension** (experimental, `vscode/omni`): syntax highlighting and
+  snippets. It uses `omnils` when found (setting `omni.languageServer.path`)
+  and otherwise falls back to a bundled TypeScript server with file-local
+  completion. Publishing is manual (`npm install && npm run compile`, then
+  `vsce package`).
+- **Not yet available**: cross-file definition/hover, completion via `omnils`,
+  references, rename, debugger integration.
 
 ## Quick Start
 
@@ -37,13 +41,14 @@ OmniLang is built as a hobby language for experimenting with compiler pipelines 
 
 ```bash
 # Clone the repository
-git clone https://github.com/omni-lang/omni.git
-cd omni
+git clone https://github.com/pod32g/omni-lang.git
+cd omni-lang/omni
 
-# Build the compiler
+# Build the runtime, compiler (omnic), runner (omnir), omnils and omnifmt into bin/
+make build-runtime
 make build
 
-# Run tests
+# Run the test suite
 make test
 ```
 
@@ -333,6 +338,50 @@ let scores:map<string,int> = {
 let alice_score:int = scores["alice"]
 scores["david"] = 88
 ```
+
+### Value semantics, pointers and C interop
+
+Structs are values (assignment and argument passing copy them) with C
+layout. Arrays carry their length. Pointers, `sizeof`, `new` and `&global`
+are supported by the C backend and freestanding targets; the VM rejects
+pointer programs. `extern func` declares a C-ABI function (libc, C or
+assembly). Example (C backend):
+
+```omni
+import std
+
+struct Node {
+    value:int
+    next:*Node
+}
+
+var pool_used:long = 0
+
+extern func abs(x:int):int    // any C-ABI function, here from libc
+
+func main():int {
+    var a:Node = Node{value: 1, next: (*Node)0}
+    var b:Node = a          // structs are values: b is a copy
+    b.value = 2
+    let p:*Node = new Node  // pointer to a heap Node
+    p.value = abs(-40) + 2
+    p.next = (*Node)0
+    std.io.println(a.value)               // 1
+    std.io.println(p.value)               // 42
+    std.io.println(sizeof(Node))          // 16 on 64-bit targets
+    let q:*long = &pool_used
+    *q = *q + 5
+    std.io.println(pool_used)             // 5
+    return 0
+}
+```
+
+Other recent language features: enums (printed by member name), exceptions
+(`throw "msg"`, one `catch (e)`, `finally`; uncaught exceptions and runtime
+panics exit with status 101), global `let`/`var` with constant
+initializers, `"""` multi-line strings. Integer literals take the type their
+context expects (`var x:long = 0`). There is no implicit float→int conversion.
+See [docs/spec/semantics.md](docs/spec/semantics.md).
 
 ## Standard Library
 
@@ -787,24 +836,27 @@ func main():int {
 # Compiler (omnic)
 omnic [options] <file.omni>
 
-Options:
-  -backend string
-        code generation backend (c|clift|vm) (default "c")
-  -O string
-        optimization level (O0-O3, Os) (default "O0")
-  -emit string
-        emission format (exe|mir|obj|asm) (default "exe")
-  -dump string
-        dump intermediate representation (mir)
-  -o string
-        output executable path
-  -debug
-        generate debug symbols
-  -verbose
-        enable verbose output
+Options (flags may come before or after the input file):
+  -backend, -b string   code generation backend (c|vm|clift) (default "c")
+  -O string             optimization level (O0, O1, O2, O3, Os) (default "O0")
+  -emit, -e string      exe|c|asm|obj|mir (default exe; obj for freestanding)
+  -target string        host (default), x86_64|aarch64-linux-gnu|musl,
+                        x86_64-apple-darwin, x86_64|aarch64-unknown-none
+  -freestanding         shorthand for <host-arch>-unknown-none
+  -static               link statically (Linux targets)
+  -o string             output path
+  -debug, -g            debug symbols
+  -dump mir             print the MIR
+  -verbose, -quiet, -time, -json, -diagnostics-json, -watch
 
-# Runner (omnir)
-omnir <file.omni>
+# Examples
+omnic hello.omni -o hello                        # native executable
+omnic -O O2 -emit c hello.omni                   # keep the generated C
+omnic -target x86_64-linux-musl hello.omni -o h  # static Linux binary (needs zig)
+omnic -target x86_64-unknown-none kernel.omni    # bare-metal ELF object (needs clang)
+
+# Runner (omnir): runs a program on the VM (or -b c), exit status = main's result
+omnir [-O O2] <file.omni> [args...]
 
 # Packager (omnipkg)
 omnipkg [options]
@@ -924,9 +976,8 @@ omni/
 make build
 
 # Build specific components
-make build-go         # Build Go compiler only
-make build-rust       # Build Rust Cranelift backend
-make build-runtime    # Build C runtime library
+make build-rust       # Build the Rust Cranelift bridge (Linux; placeholder backend)
+make build-runtime    # Build the C runtime library (omni/)
 
 # Clean build artifacts
 make clean
@@ -939,18 +990,30 @@ make lint
 ### Testing
 
 ```bash
-# Run all tests
-make test
+cd omni
+make build-runtime && go build -o bin/omnic ./cmd/omnic && go build -o bin/omnir ./cmd/omnir
+export DYLD_LIBRARY_PATH=$PWD/runtime/posix LD_LIBRARY_PATH=$PWD/runtime/posix
 
-# Run specific test suites
-go test ./internal/lexer
-go test ./internal/parser
-go test ./tests/e2e
-go test ./tests/std
+# Whole suite; the summary also reports packages that fail to build
+go test ./... -json | python3 scripts/summarize_tests.py
 
-# Run benchmarks
-make bench
+go test ./tests/differential                      # VM vs C (O0/O2) against golden outputs and the spec
+OMNI_DIFF_N=300 go test ./tests/differential      # more random programs
+go test ./tests/freestanding                      # ELF inspection + QEMU boots (needs clang, lld, qemu)
+OMNI_TEST_DOCKER=1 go test ./tests/differential -run TestCrossDocker   # run Linux cross builds in Docker
+examples/projects/run_all.sh                      # real-world validation programs on both backends
+go test -run=^$ -fuzz=FuzzFrontend ./internal/compiler   # fuzzing
+python3 bench/run.py                              # runtime benchmarks (docs/BENCHMARKS.md)
 ```
+
+### Documentation map
+
+[docs/README.md](docs/README.md) lists all documents. The most useful ones:
+language semantics ([docs/spec/semantics.md](docs/spec/semantics.md)),
+standard library status ([docs/STDLIB.md](docs/STDLIB.md)), platforms
+([docs/platforms.md](docs/platforms.md)), bare metal
+([docs/freestanding.md](docs/freestanding.md)), and the project status report
+([docs/REPORT-2026-12.md](docs/REPORT-2026-12.md)).
 
 ### Code Generation
 

@@ -1,5 +1,7 @@
 # OmniLang Roadmap Visual
 
+> **Historical document (pre-December 2026).** Several claims here were found to be inaccurate during the December 2026 audit. For current status see [REPORT-2026-12.md](REPORT-2026-12.md), [BACKLOG.md](BACKLOG.md) and [AUDIT.md](AUDIT.md).
+
 ## Current Snapshot (v0.5.1)
 ```
 OmniLang – compiler toolchain status (experimental)

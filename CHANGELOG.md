@@ -7,21 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Correctness, systems-programming and tooling work (December 2026). Details
+and evidence: [docs/REPORT-2026-12.md](docs/REPORT-2026-12.md).
+
+### Breaking changes
+- `int` is 32-bit two's complement and wraps on every backend. The VM used
+  64-bit integers. `long` is 64-bit, `byte` 8-bit unsigned
+  ([docs/spec/semantics.md](docs/spec/semantics.md)).
+- Structs are values: assignment and argument passing copy them. The C
+  backend used to alias them.
+- Compiled programs no longer print `OmniLang program result: N`, and
+  `omnir` no longer prints main's return value. The exit status is main's
+  return value.
+- Runtime errors (division by zero, index out of range, uncaught exception,
+  invalid number parsing) print `panic: ...` and exit with status 101.
+- No implicit `float` → `int` conversion; write `(int)x`.
+- `char` prints as the character, not its code point.
+- `extern` is a keyword.
+- Std functions that are not implemented on a backend are compile-time
+  errors instead of silently returning placeholder values
+  ([docs/STDLIB.md](docs/STDLIB.md)).
+- `-backend clift` only accepts `-emit obj` and is unavailable on macOS. It
+  used to report success while producing placeholder output.
+
 ### Added
-- Documented `std.log` structured logging module, including examples and configuration guidance.
-- Added logging quick-start examples and references across the documentation set.
+- Freestanding targets `x86_64-unknown-none` and `aarch64-unknown-none`
+  (`-target`, `-freestanding`), `import core.mem` intrinsics, and bare-metal
+  example kernels booted in QEMU ([docs/freestanding.md](docs/freestanding.md)).
+- `extern func` declarations (C ABI), typed pointers (`*p`, `p[i]`, `p + n`,
+  `p.f`, `&global`, `new T`), `sizeof(T)`.
+- Global `let`/`var`, enums printed by member name, `char`↔`int` casts,
+  `"""` multi-line strings, contextual typing of integer literals.
+- Working `try`/`catch`/`finally`/`throw` on the VM and C backend.
+- Hosted cross-compilation to Linux x86_64/aarch64 (gnu, musl) and x86_64
+  macOS ([docs/platforms.md](docs/platforms.md)); `-static`; `-emit c`.
+- MIR verifier (dominance, def-use, exception handlers) and optimization
+  passes at `-O1` and above ([docs/spec/mir.md](docs/spec/mir.md)).
+- Language server `omnils` and formatter `omnifmt` ([docs/tooling.md](docs/tooling.md)).
+- Differential testing (VM vs C, random programs with a spec oracle),
+  fuzz targets, QEMU boot tests, Docker cross tests, benchmark harness,
+  ASan/LSan audit script.
+- Documented the `std.log` structured logging module (backed by
+  `simple-logger`), with quick-start examples.
 
-### Changed
-- Updated top-level and API documentation to reflect `simple-logger` as the default runtime logger.
-- Refreshed examples repository to include logging usage patterns.
+### Fixed
+- Miscompilations: variables assigned in branches, `var b = a` aliasing,
+  `&&`/`||` evaluating both sides, `continue` in `for` loops, arrays losing
+  their length across calls, struct field writes through array elements,
+  string literals rewritten by a regex "optimizer", signed-overflow UB in
+  generated C, `long`/`byte`/`char` mapped to struct pointers in C.
+- Lexer/parser crashes and hangs on adversarial input, duplicate
+  diagnostics, `omnic file -o out` ignoring trailing flags, nondeterministic
+  C output.
+- Runtime: buffer over-reads in base64, overflow in `escape_shell`, file
+  handles truncated to 32 bits, NULL `getenv`, a 7.7 MB table that inflated
+  every executable (hello world 7.97 MB → 164 KB).
+- VM: 9–12× faster.
 
-### Planned
-- Advanced type system with generics and union types
-- MIR optimization passes and advanced features
-- Complete native code generation with Cranelift
-- Language features: concurrency, error handling, metaprogramming
-- Production readiness: performance optimization, security, deployment
-- Ecosystem development: package registry, community building
+### Removed
+- The regex-based C text optimizer (unsound).
+- 49 compiled executables that were tracked in git.
 
 ## [0.5.1] - 2025-10-24
 

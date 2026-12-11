@@ -17,11 +17,14 @@ Thank you for your interest in contributing to OmniLang! This guide will help yo
 
 ### Prerequisites
 
-- **Go 1.22+**: For the frontend and midend
-- **Rust 1.70+**: For the Cranelift backend
-- **Cargo**: Rust package manager
-- **Git**: Version control
-- **Make**: Build automation
+- **Go** (version in `omni/go.mod`): compiler, VM and tools
+- **A C compiler** (clang or gcc): the C backend and runtime
+- **Git**, **Make**, **Python 3** (test summary and benchmark scripts)
+- Optional:
+  - Rust/Cargo, for the experimental Cranelift bridge on Linux
+  - clang + ld.lld + llvm-objcopy + qemu-system-x86_64/aarch64, for the freestanding tests
+  - zig, for Linux cross-compilation tests
+  - Docker, for the opt-in cross-execution and ASan/LSan scripts
 
 ### Installation
 
@@ -30,14 +33,12 @@ Thank you for your interest in contributing to OmniLang! This guide will help yo
 git clone https://github.com/omni-lang/omni.git
 cd omni
 
-# Install dependencies
-go mod download
-cd native/clift && cargo build
-
-# Build the project
+# Build the compiler, runner, language server and formatter
+cd omni
+make build-runtime
 make build
 
-# Run tests
+# Run the whole suite (also reports packages that fail to build)
 make test
 ```
 
@@ -129,18 +130,16 @@ omni/
 
 ```bash
 # Run all tests
-make test
+make test        # or: go test ./... -json | python3 scripts/summarize_tests.py
 
 # Run specific test suites
-go test ./internal/lexer
 go test ./internal/parser
-go test ./tests/e2e
+go test ./tests/differential     # VM vs C at O0/O2 against golden outputs
+go test ./tests/freestanding     # bare-metal objects + QEMU boots
+examples/projects/run_all.sh     # validation programs on both backends
 
-# Run with verbose output
-go test -v ./internal/lexer
-
-# Run benchmarks
-make bench
+# Format OmniLang sources
+bin/omnifmt -w examples std tests/e2e
 ```
 
 ## Testing
@@ -174,6 +173,22 @@ func TestLexer(t *testing.T) {
     }
 }
 ```
+
+### Which tests to add
+
+- **Compiler crash, miscompile or runtime bug:** add a regression test. For
+  anything with observable output, add a program to
+  `tests/differential/testdata/` with a `.stdout` file (and `// exit: N` /
+  `.stderr` when relevant). It runs on the VM and the C backend at O0 and O2.
+  Use `// known-issue: ...` (or `// known-issue(vm): ...`) only for
+  documented open bugs. Never change an expected output to make a regression
+  pass.
+- **Language semantics change:** update `docs/spec/semantics.md` in the
+  same change.
+- **Std function:** keep `docs/STDLIB.md` correct
+  (`OMNI_STDLIB_INVENTORY=1 go test ./tests/stdlib`). Mark functions a backend
+  cannot support with `// @unimplemented(vm|c): reason`; never leave a
+  placeholder body.
 
 ### Golden Tests
 

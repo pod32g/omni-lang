@@ -1,5 +1,7 @@
 # Recent Improvements (v0.5.0 - October 2025)
 
+> **Historical document (pre-December 2026).** Several claims here were found to be inaccurate during the December 2026 audit. For current status see [REPORT-2026-12.md](REPORT-2026-12.md), [BACKLOG.md](BACKLOG.md) and [AUDIT.md](AUDIT.md).
+
 This document outlines the major improvements and fixes made to OmniLang in recent releases.
 
 ##  Major Features Added in v0.5.0

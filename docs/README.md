@@ -1,184 +1,64 @@
 <div align="center">
   <img src="assets/logo.png" alt="OmniLang Logo" width="150"/>
-  
+
   # OmniLang Documentation
-  
-  Welcome to the OmniLang documentation! This directory contains comprehensive documentation for the OmniLang programming language and compiler.
 </div>
 
-## Table of Contents
+Start with the [Language Tour](spec/language-tour.md). For the exact rules,
+read the [semantics specification](spec/semantics.md). For the current state
+of the project, read the [December 2026 report](REPORT-2026-12.md).
 
-- [Language Tour](spec/language-tour.md) - Complete language overview and features
-- [Advanced Features](ADVANCED_FEATURES.md) - String interpolation, exception handling, and advanced types
-- [Examples](EXAMPLES.md) - Comprehensive code examples and tutorials
-- [Grammar Specification](spec/grammar.md) - Formal grammar definition
-- [API Documentation](api/) - Complete API reference
-- [Roadmap](ROADMAP.md) - Development roadmap and future plans
-- [Architecture Decision Records](adr/) - Technical decisions and rationale
+## Language
 
-## Quick Start
+| Document | Contents |
+|---|---|
+| [spec/language-tour.md](spec/language-tour.md) | Guided overview of the language |
+| [spec/semantics.md](spec/semantics.md) | **Normative**: integer/float semantics, conversions, panics (exit status 101), exceptions, enums, structs as values, arrays, pointers |
+| [spec/grammar.md](spec/grammar.md) | EBNF grammar matching the parser, including known parser rules (casts, statement headers) |
+| [quick-reference.md](quick-reference.md) | Syntax cheat sheet |
+| [ADVANCED_FEATURES.md](ADVANCED_FEATURES.md), [EXAMPLES.md](EXAMPLES.md) | Feature walkthroughs and examples |
+| [STDLIB.md](STDLIB.md) | **Every std function and its status per backend** (implemented / not implemented) |
+| [api/](api/) | API reference pages per std module |
+| [UNIT_TESTING.md](UNIT_TESTING.md) | `std.testing` / `std.test` |
 
-If you're new to OmniLang, start here:
+## Compiler, platforms and tooling
 
-1. **Read the [Language Tour](spec/language-tour.md)** - Comprehensive overview of all language features
-2. **Check out [Getting Started Examples](api/examples/getting-started.md)** - Simple examples to get you coding
-3. **Browse the [API Documentation](api/)** - Detailed reference for all functions and modules
+| Document | Contents |
+|---|---|
+| [platforms.md](platforms.md) | Host vs target support matrix (macOS, Linux gnu/musl, bare metal, Windows status) |
+| [freestanding.md](freestanding.md) | Bare-metal compilation, `extern`, `core.mem`, pointers, QEMU examples |
+| [spec/mir.md](spec/mir.md) | Intermediate representation, verifier rules, optimization passes |
+| [tooling.md](tooling.md) | `omnils` language server, `omnifmt` formatter, editor setup |
+| [MEMORY.md](MEMORY.md) | Memory audit (ASan/LSan) and known leaks |
+| [BENCHMARKS.md](BENCHMARKS.md) | Benchmark method and results |
 
-## Current Status
+## Project status and decisions
 
-**Version:** v0.5.1 (October 2025)  
-**Status:** Active Development - Advanced Type System & Enhanced Language Features
+| Document | Contents |
+|---|---|
+| [REPORT-2026-12.md](REPORT-2026-12.md) | What works, with evidence; remaining debt; roadmap |
+| [AUDIT.md](AUDIT.md) | Baseline audit (December 2026) |
+| [BACKLOG.md](BACKLOG.md) | Living prioritized backlog |
+| [VALIDATION_FINDINGS.md](VALIDATION_FINDINGS.md) | Bugs found by real-world programs and their status |
+| [adr/](adr/) | Architecture decisions (ADR-003 freestanding via C, ADR-004 memory model) |
+| [ROADMAP.md](ROADMAP.md), [roadmap-visual.md](roadmap-visual.md), [RECENT_IMPROVEMENTS.md](RECENT_IMPROVEMENTS.md) | Historical (pre-December 2026); superseded by the report and backlog |
 
-###  Implemented Features
+## Known limitations (summary)
 
-- **Core Language:**
-  - Variables (`let`, `var`)
-  - Functions with type inference
-  - Control flow (`if`, `for`, `while`)
-  - Basic types (`int`, `float`, `string`, `bool`)
-  - **Arrays** (`[]int`, `[]string`) with indexing and iteration
-  - String concatenation with automatic type conversion
-  - **String interpolation** with `${expression}` syntax
-  - Unary operators (`-`, `!`)
+- `async`/`await` run synchronously; there is no concurrency.
+- The hosted runtime mostly never frees heap memory (see ADR-004).
+- The Cranelift backend is a placeholder; use the C backend.
+- Windows is not supported yet.
+- Pointers are not supported by the VM backend.
+- Missing language features: `match`, generic `array<T>` parameters,
+  runtime-sized arrays.
 
-- **Advanced Features:**
-  - **Exception handling** with try-catch-finally blocks
-  - **Type aliases** (`type UserID = int`)
-  - **Union types** (`string | int | bool`)
-  - **Optional types** (`int?`, `string?`)
-  - **Advanced type system** with full type checking
+## Common errors
 
-- **Import System:**
-  - Standard library imports (`import std.io as io`)
-  - Local file imports (`import math_utils`)
-  - Alias support
-
-- **Standard Library:**
-  - `std.io` - Input/output functions
-  - `std.math` - Mathematical utilities
-  - `std.string` - String manipulation helpers
-  - `std.log` - Structured logging backed by `simple-logger`
-
-- **Compiler:**
-  - Lexer with detailed error reporting
-  - Parser with error recovery
-  - Type checker with helpful error messages
-  - MIR (Mid-level IR) generation with assignment instructions
-  - VM backend for execution
-  - C backend for native compilation
-  - Debug symbol generation and source mapping
-  - Package creation and distribution tools
-
-###  Recent Bug Fixes (v0.3.1)
-
-- **Critical Infinite Loop Fixes**: Resolved infinite loops in nested for loops and range loops
-- **Assignment Instruction Generation**: Fixed MIR builder to generate proper assignment instructions
-- **Variable Mutability**: Corrected variable assignment handling for mutable variables
-- **Loop Variable Updates**: Fixed increment statements (i++, j++) to generate proper assignments
-- **Test Framework**: Resolved e2e test framework timeout issues and environment setup
-- **Performance Tests**: Fixed performance benchmark code generation
-
-###  Current Limitations
-
-- **Parser:**
-  - No semicolons required (but not supported)
-  - Limited control flow constructs
-
-- **Type System:**
-  - No generics (planned)
-  - No structs or enums
-  - No maps
-  - No function overloading
-  - Arrays work with C backend only (VM support pending)
-
-- **Standard Library:**
-  - ~~Limited function set~~  **RESOLVED** - Comprehensive standard library with 100+ functions
-  - ~~No file I/O~~  **RESOLVED** - Complete file I/O operations
-  - ~~No OS interface~~  **RESOLVED** - Full OS interface with process, file, and system operations
-
-###  In Development
-
-- Enhanced error messages and diagnostics
-- Improved testing infrastructure
-- Performance optimizations
-- Extended standard library
-
-## Documentation Structure
-
-### Language Specification
-- **[Language Tour](spec/language-tour.md)** - Complete language overview
-- **[Grammar](spec/grammar.md)** - Formal grammar definition
-
-### API Reference
-- **[Language Reference](api/language-reference.md)** - Core language features
-- **[Standard Library](api/stdlib/)** - Complete stdlib documentation
-  - [std.io](api/stdlib/io.md) - Input/output utilities
-  - [std.math](api/stdlib/math.md) - Numerical helpers
-  - [std.string](api/stdlib/string.md) - String manipulation
-  - [std.log](api/stdlib/log.md) - Structured logging functions and configuration
-  - [std.os](api/stdlib/os.md) - Process, CLI argument, and environment helpers
-- **[Examples](api/examples/)** - Code examples and tutorials
-
-### Project Information
-- **[Roadmap](ROADMAP.md)** - Development plans and timeline
-- **[Architecture Decisions](adr/)** - Technical decisions and rationale
-
-## Getting Help
-
-### Common Issues
-
-1. **"undefined identifier" errors:**
-   - Check spelling and case
-   - Ensure the identifier is declared before use
-   - Use `import` statements for standard library functions
-
-2. **Type errors:**
-   - Use `math.toString()` to convert numbers to strings
-   - Check that function parameters match expected types
-   - Use explicit type annotations when needed
-
-3. **Import errors:**
-   - Use `import std.io as io` for standard library
-   - Ensure local files exist and are in the same directory
-   - Check file extensions (`.omni`)
-
-### Example Fixes
-
-```omni
-//  Wrong - undefined identifier
-prnt("Hello")
-
-//  Correct - use std.io
-import std.io as io
-io.println("Hello")
-```
-
-```omni
-//  Wrong - type error
-let message = "Age: " + 25
-
-//  Correct - convert to string
-let message = "Age: " + math.toString(25)
-```
-
-## Contributing
-
-To contribute to the documentation:
-
-1. **Report Issues:** Found an error or missing information? Open an issue!
-2. **Improve Examples:** Better examples help everyone learn faster
-3. **Add Missing Docs:** Help complete the API documentation
-4. **Fix Typos:** Even small improvements matter
-
-## Version History
-
-- **v0.2.0** (Current) - Enhanced error messages, improved testing, expanded stdlib
-- **v0.1.0** - Initial release with basic language features
-
-## License
-
-This documentation is part of the OmniLang project and is licensed under the MIT License.
-
----
-
-**Happy coding with OmniLang!** 
+- `undefined identifier "io"`: add `import std.io as io` (or `import std` and
+  call `std.io.println`). The compiler suggests close names for typos.
+- `string concatenation requires a string on the left-hand side`: write
+  `"" + n + " items"` or use interpolation, `"${n} items"`.
+- `cannot assign float to int`: there is no implicit narrowing; write `(int)x`.
+- `std.x.y is not implemented yet (on the C backend)`: see
+  [STDLIB.md](STDLIB.md) for which backend supports the function.
