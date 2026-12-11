@@ -59,6 +59,29 @@ type Lexer struct {
 	// Cache for peekRuneAhead optimization: maps rune offset to byte offset
 	peekCache          map[int]int // runeOffset -> byteOffset
 	lastPeekRuneOffset int         // Last rune offset we've cached
+	// keepComments makes NextToken return comments as tokens instead of
+	// skipping them (see NewWithComments).
+	keepComments bool
+}
+
+// NewWithComments constructs a lexer that also returns comments, as
+// TokenLineComment and TokenBlockComment tokens. It is meant for tools such
+// as the formatter; the parser cannot consume comment tokens.
+func NewWithComments(filename, input string) *Lexer {
+	l := New(filename, input)
+	l.keepComments = true
+	return l
+}
+
+// LexAllWithComments is LexAll with comment tokens (see NewWithComments).
+func LexAllWithComments(filename, input string) ([]Token, error) {
+	return lexAll(NewWithComments(filename, input))
+}
+
+// Input returns the source text the lexer reads: the input given to New with
+// \r\n and \r normalised to \n. Token offsets index into it.
+func (l *Lexer) Input() string {
+	return l.input
 }
 
 // New constructs a lexer for the provided file name and contents.
@@ -88,7 +111,10 @@ func New(filename, input string) *Lexer {
 // If an error occurs, it returns the tokens lexed so far along with the error
 // to enable better error reporting with partial context.
 func LexAll(filename, input string) ([]Token, error) {
-	lx := New(filename, input)
+	return lexAll(New(filename, input))
+}
+
+func lexAll(lx *Lexer) ([]Token, error) {
 	var tokens []Token
 	for {
 		tok, err := lx.NextToken()
@@ -112,7 +138,10 @@ func (l *Lexer) NextToken() (Token, error) {
 	startPos, startOffset := l.mark()
 	r := l.peek()
 	if r == eofRune {
-		return Token{Kind: TokenEOF, Lexeme: "", Span: Span{Start: startPos, End: startPos}}, nil
+		return Token{Kind: TokenEOF, Lexeme: "", Span: Span{Start: startPos, End: startPos}, Offset: startOffset, EndOffset: startOffset}, nil
+	}
+	if l.keepComments && r == '/' && (l.peekRuneAhead(1) == '/' || l.peekRuneAhead(1) == '*') {
+		return l.scanComment()
 	}
 
 	switch {
@@ -684,6 +713,23 @@ func (l *Lexer) scanChar() (Token, error) {
 	return l.emitTokenWithLexeme(TokenCharLiteral, startPos, startOffset, lexeme), nil
 }
 
+// scanComment scans a line or block comment as a token.
+func (l *Lexer) scanComment() (Token, error) {
+	startPos, startOffset := l.mark()
+	l.advance() // '/'
+	if l.peek() == '/' {
+		for r := l.peek(); r != '\n' && r != eofRune; r = l.peek() {
+			l.advance()
+		}
+		return l.emitToken(TokenLineComment, startPos, startOffset)
+	}
+	l.advance() // '*'
+	if err := l.skipBlockComment(); err != nil {
+		return Token{}, err
+	}
+	return l.emitToken(TokenBlockComment, startPos, startOffset)
+}
+
 func (l *Lexer) skipTrivia() error {
 	// Skip UTF-8 BOM if present (U+FEFF)
 	if l.offset == 0 && len(l.input) >= 3 && l.input[0] == 0xEF && l.input[1] == 0xBB && l.input[2] == 0xBF {
@@ -699,6 +745,9 @@ func (l *Lexer) skipTrivia() error {
 			// Handle all Unicode whitespace (space, tab, form-feed, non-breaking space, etc.)
 			l.advance()
 		case r == '/':
+			if l.keepComments && (l.peekRuneAhead(1) == '/' || l.peekRuneAhead(1) == '*') {
+				return nil // NextToken returns the comment as a token
+			}
 			if l.peekRuneAhead(1) == '/' {
 				l.advance()
 				l.advance()
@@ -872,7 +921,7 @@ func (l *Lexer) skipBlockComment() error {
 
 func (l *Lexer) emitToken(kind Kind, start Position, startOffset int) (Token, error) {
 	lexeme := l.slice(startOffset)
-	return Token{Kind: kind, Lexeme: lexeme, Span: Span{Start: start, End: l.position()}}, nil
+	return Token{Kind: kind, Lexeme: lexeme, Span: Span{Start: start, End: l.position()}, Offset: startOffset, EndOffset: l.offset}, nil
 }
 
 func (l *Lexer) emitTokenWithLexeme(kind Kind, start Position, startOffset int, lexeme string) Token {
@@ -885,7 +934,7 @@ func (l *Lexer) emitTokenWithLexeme(kind Kind, start Position, startOffset int, 
 			lexeme = "<empty>"
 		}
 	}
-	return Token{Kind: kind, Lexeme: lexeme, Span: Span{Start: start, End: l.position()}}
+	return Token{Kind: kind, Lexeme: lexeme, Span: Span{Start: start, End: l.position()}, Offset: startOffset, EndOffset: l.offset}
 }
 
 func (l *Lexer) peek() rune {

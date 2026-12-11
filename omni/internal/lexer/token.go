@@ -89,6 +89,11 @@ const (
 	TokenArrow    // ->
 	TokenFatArrow // =>
 	TokenExtern   // extern (appended to keep existing kind values stable)
+
+	// Comments are only produced by a lexer created with NewWithComments
+	// (used by the formatter); normal compilation never sees them.
+	TokenLineComment  // // ...
+	TokenBlockComment // /* ... */
 )
 
 var kindNames = map[Kind]string{
@@ -167,6 +172,8 @@ var kindNames = map[Kind]string{
 	TokenArrow:               "ARROW",
 	TokenFatArrow:            "FAT_ARROW",
 	TokenExtern:              "EXTERN",
+	TokenLineComment:         "LINE_COMMENT",
+	TokenBlockComment:        "BLOCK_COMMENT",
 }
 
 // String returns the stable textual representation for the token kind.
@@ -194,6 +201,10 @@ type Token struct {
 	Kind   Kind
 	Lexeme string
 	Span   Span
+	// Offset and EndOffset delimit the token's source text, as byte offsets
+	// into the lexer's input (with \r\n normalised to \n).
+	Offset    int
+	EndOffset int
 }
 
 // Format renders the token in a deterministic string form suited for golden
