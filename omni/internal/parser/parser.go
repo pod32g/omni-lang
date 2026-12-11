@@ -1023,7 +1023,7 @@ func (p *Parser) parseBitwiseAnd() (ast.Expr, error) {
 	}
 	chain := 0
 	defer func() { p.leave(chain) }()
-	for p.match(lexer.TokenAmpersand) {
+	for !p.startsLine() && p.match(lexer.TokenAmpersand) {
 		p.enter(1)
 		chain++
 		op := p.previous().Lexeme
@@ -1138,6 +1138,9 @@ func (p *Parser) parseFactor() (ast.Expr, error) {
 	for {
 		switch p.peekKind() {
 		case lexer.TokenStar, lexer.TokenSlash, lexer.TokenPercent:
+			if p.peekKind() == lexer.TokenStar && p.startsLine() {
+				return left, nil // `*p = v` on a new line is a new statement
+			}
 			p.enter(1)
 			chain++
 			op := p.advance()
@@ -1152,9 +1155,17 @@ func (p *Parser) parseFactor() (ast.Expr, error) {
 	}
 }
 
+// startsLine reports whether the current token is the first token of its
+// line. A `*` or `&` there is a prefix operator starting a new statement
+// (`*p = v`, `&g`), not the binary operator continuing the previous line
+// (see docs/spec/grammar.md).
+func (p *Parser) startsLine() bool {
+	return p.pos > 0 && p.current().Span.Start.Line > p.previous().Span.End.Line
+}
+
 func (p *Parser) parseUnary() (ast.Expr, error) {
 	switch p.peekKind() {
-	case lexer.TokenAwait, lexer.TokenBang, lexer.TokenMinus, lexer.TokenTilde:
+	case lexer.TokenAwait, lexer.TokenBang, lexer.TokenMinus, lexer.TokenTilde, lexer.TokenStar, lexer.TokenAmpersand:
 		// Prefix operators recurse into parseUnary.
 		p.enter(nestingCost)
 		defer p.leave(nestingCost)
@@ -1175,7 +1186,8 @@ func (p *Parser) parseUnary() (ast.Expr, error) {
 			return nil, err
 		}
 		return &ast.DeleteExpr{SpanInfo: lexer.Span{Start: deleteTok.Span.Start, End: expr.Span().End}, Target: expr}, nil
-	case lexer.TokenBang, lexer.TokenMinus, lexer.TokenTilde:
+	case lexer.TokenBang, lexer.TokenMinus, lexer.TokenTilde,
+		lexer.TokenStar, lexer.TokenAmpersand: // *p dereference, &x address-of
 		op := p.advance()
 		expr, err := p.parseUnary()
 		if err != nil {
@@ -1238,11 +1250,13 @@ func (p *Parser) isCast(typ *ast.TypeExpr, next lexer.Kind) bool {
 	switch {
 	case typ.IsUnion:
 		return false // `(a | b)` is a bitwise or
-	case typ.IsFunction, typ.IsOptional, len(typ.Args) > 0, strings.HasPrefix(typ.Name, "*"), typ.Name == "[]":
+	case typ.IsFunction, typ.IsOptional, len(typ.Args) > 0, typ.Name == "[]":
 		return true
-	case primitiveTypeNames[typ.Name] || p.declaredTypes[typ.Name]:
+	case primitiveTypeNames[strings.TrimLeft(typ.Name, "*")] || p.declaredTypes[strings.TrimLeft(typ.Name, "*")]:
 		return true
 	}
+	// `(*p).f` dereferences p; `(*T) x` with T not a declared name is a
+	// cast by the operand rule below.
 	switch next {
 	case lexer.TokenIdentifier, lexer.TokenIntLiteral, lexer.TokenFloatLiteral, lexer.TokenStringLiteral,
 		lexer.TokenStringInterpolation, lexer.TokenCharLiteral, lexer.TokenHexLiteral, lexer.TokenBinaryLiteral,
@@ -1275,6 +1289,9 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 	chain := 0
 	defer func() { p.leave(chain) }()
 	for {
+		if p.peekKind() == lexer.TokenLParen && p.startsLine() {
+			return expr, nil // `(*p).f = v` on a new line is a new statement
+		}
 		switch p.peekKind() {
 		case lexer.TokenLParen, lexer.TokenLBracket, lexer.TokenDot, lexer.TokenArrow, lexer.TokenPlusPlus, lexer.TokenMinusMinus:
 			p.enter(1)

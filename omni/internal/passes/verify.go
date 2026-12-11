@@ -93,10 +93,21 @@ var opShapes = map[string]opShape{
 		}
 		return nil
 	}},
-	"try.push":     {1, 1, literalAt(0, "try.push handler block")},
-	"try.pop":      {0, 0, nil},
-	"catch.value":  {0, 0, nil},
-	"global.load":  {1, 1, literalAt(0, "global.load global name")},
+	"try.push":    {1, 1, literalAt(0, "try.push handler block")},
+	"try.pop":     {0, 0, nil},
+	"catch.value": {0, 0, nil},
+	"global.load": {1, 1, literalAt(0, "global.load global name")},
+	"global.addr": {1, 1, literalAt(0, "global.addr global name")},
+	"ptr.load":    {1, 1, valueAt(0, "ptr.load address")},
+	"ptr.store":   {2, 2, valueAt(0, "ptr.store address")},
+	"ptr.add":     {2, 2, valueAt(0, "ptr.add pointer")},
+	"ptr.field": {2, 2, func(inst mir.Instruction) error {
+		if err := valueAt(0, "ptr.field pointer")(inst); err != nil {
+			return err
+		}
+		return literalAt(1, "ptr.field field name")(inst)
+	}},
+	"sizeof":       {1, 1, literalAt(0, "sizeof type")},
 	"global.store": {2, 2, literalAt(0, "global.store global name")},
 	"phi": {2, -1, func(inst mir.Instruction) error {
 		if len(inst.Operands)%2 != 0 {
@@ -109,6 +120,15 @@ var opShapes = map[string]opShape{
 		}
 		return nil
 	}},
+}
+
+func valueAt(i int, what string) func(mir.Instruction) error {
+	return func(inst mir.Instruction) error {
+		if inst.Operands[i].Kind != mir.OperandValue {
+			return fmt.Errorf("%s must be a value", what)
+		}
+		return nil
+	}
 }
 
 func literalAt(i int, what string) func(mir.Instruction) error {
@@ -142,6 +162,9 @@ func Verify(mod *mir.Module) error {
 	seen := make(map[string]bool, len(mod.Functions))
 	for _, fn := range mod.Functions {
 		if err := verifyFunctionIn(fn, globals); err != nil {
+			return err
+		}
+		if err := verifyPointerOps(mod, fn); err != nil {
 			return err
 		}
 		if seen[fn.Name] {
@@ -197,6 +220,9 @@ func verifyGlobals(mod *mir.Module) (map[string]mir.Global, error) {
 }
 
 func validInit(typ, lit string) bool {
+	if strings.HasPrefix(typ, "*") {
+		typ = "long" // an address
+	}
 	if typ == "string" {
 		return len(lit) >= 2 && strings.HasPrefix(lit, `"`) && strings.HasSuffix(lit, `"`)
 	}
@@ -220,8 +246,15 @@ func verifyGlobalAccess(inst mir.Instruction, globals map[string]mir.Global) err
 	if !ok {
 		return fmt.Errorf("%s of undeclared global %q", inst.Op, name)
 	}
-	if inst.Type != g.Type {
-		return fmt.Errorf("%s of global %s with type %s, declared %s", inst.Op, name, inst.Type, g.Type)
+	want := g.Type
+	if inst.Op == "global.addr" {
+		want = "*" + g.Type
+		if !g.Mutable {
+			return fmt.Errorf("global.addr of immutable global %s", name)
+		}
+	}
+	if inst.Type != want {
+		return fmt.Errorf("%s of global %s with type %s, declared %s", inst.Op, name, inst.Type, want)
 	}
 	if inst.Op == "global.store" && !g.Mutable {
 		return fmt.Errorf("global.store to immutable global %s", name)

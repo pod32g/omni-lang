@@ -328,74 +328,6 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 	}
 }
 
-// place lowers the target of a field store. It returns the struct value to
-// update and, when that value is a copy, a function that stores the updated
-// copy back where it came from. Structs are values (ADR-004), so in
-// `a.b.c = v` the `member` read of a.b is a copy: after the field store it
-// is written back into a (and so on outwards), and in `arr[i].b.c = v` the
-// element is written back with index.assign. A variable is updated in place
-// (its register holds the struct), and array elements are shared, so the
-// chain stops there. Every subexpression is evaluated once. Backends with
-// reference structs store the same reference back, which is harmless.
-func (fb *functionBuilder) place(e ast.Expr) (mirValue, func(mirValue), error) {
-	switch x := e.(type) {
-	case *ast.MemberExpr:
-		if ident, ok := x.Target.(*ast.IdentifierExpr); ok {
-			if _, isVar := fb.env[ident.Name]; !isVar {
-				// A module path (math_utils.X), not a struct variable.
-				v, err := fb.lowerExpr(e)
-				return v, nil, err
-			}
-		}
-		parent, parentWriteBack, err := fb.place(x.Target)
-		if err != nil {
-			return mirValue{}, nil, err
-		}
-		v, err := fb.emitMemberRead(parent, x.Member)
-		if err != nil {
-			return mirValue{}, nil, err
-		}
-		if !fb.isStructType(v.Type) {
-			return v, nil, nil
-		}
-		return v, func(updated mirValue) {
-			fb.emitMemberAssign(parent, x.Member, updated)
-			if parentWriteBack != nil {
-				parentWriteBack(parent)
-			}
-		}, nil
-	case *ast.IndexExpr:
-		arr, err := fb.lowerExpr(x.Target)
-		if err != nil {
-			return mirValue{}, nil, err
-		}
-		idx, err := fb.lowerExpr(x.Index)
-		if err != nil {
-			return mirValue{}, nil, err
-		}
-		elem := fb.emitIndex(arr, idx)
-		if !fb.isStructType(elem.Type) {
-			return elem, nil, nil
-		}
-		return elem, func(updated mirValue) {
-			fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-				ID:   fb.fn.NextValue(),
-				Op:   "index.assign",
-				Type: updated.Type,
-				Operands: []mir.Operand{
-					valueOperand(arr.ID, arr.Type),
-					valueOperand(idx.ID, idx.Type),
-					valueOperand(updated.ID, updated.Type),
-				},
-			})
-		}, nil
-	default:
-		// A variable (updated in place) or a temporary.
-		v, err := fb.lowerExpr(e)
-		return v, nil, err
-	}
-}
-
 // emitMemberAssign emits `obj.field = value` with the field's declared type.
 func (fb *functionBuilder) emitMemberAssign(obj mirValue, field string, value mirValue) {
 	fieldType := value.Type // default to the value's type
@@ -450,9 +382,14 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		return rhs, nil
 	case *ast.MemberExpr:
 		// Struct field assignment: obj.field = value
-		// The struct object: its current value and how to store an updated
-		// copy back (structs are values, see place).
-		structValue, writeBack, err := fb.place(target.Target)
+		// The struct object: memory (through a pointer) or a value with a
+		// write-back of the updated copy (structs are values, see
+		// lowerLvalue).
+		parent, err := fb.lowerLvalue(target.Target)
+		if err != nil {
+			return mirValue{}, err
+		}
+		a, inMemory, err := fb.fieldAddr(parent, target.Member)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -461,10 +398,29 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if err != nil {
 			return mirValue{}, err
 		}
-		fb.emitMemberAssign(structValue, target.Member, rhs)
-		if writeBack != nil {
-			writeBack(structValue)
+		switch {
+		case inMemory:
+			fb.emitPtrStore(a, rhs)
+		default:
+			fb.emitMemberAssign(parent.value, target.Member, rhs)
+			if parent.writeBack != nil {
+				parent.writeBack(parent.value)
+			}
 		}
+		return rhs, nil
+	case *ast.UnaryExpr:
+		if target.Op != "*" {
+			return mirValue{}, fmt.Errorf("mir builder: unsupported assignment target %s", target.Op)
+		}
+		p, err := fb.lowerExpr(target.Expr)
+		if err != nil {
+			return mirValue{}, err
+		}
+		rhs, err := fb.lowerExpr(right)
+		if err != nil {
+			return mirValue{}, err
+		}
+		fb.emitPtrStore(p, rhs)
 		return rhs, nil
 	case *ast.IndexExpr:
 		// Array/map element assignment: arr[i] = value
@@ -479,6 +435,11 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		rhs, err := fb.lowerExpr(right)
 		if err != nil {
 			return mirValue{}, err
+		}
+		if _, isPtr := pointee(arrValue.Type); isPtr {
+			// p[i] = v stores through the pointer.
+			fb.emitPtrStore(fb.emitPtrAdd(arrValue, idxValue), rhs)
+			return rhs, nil
 		}
 		assignID := fb.fn.NextValue()
 		fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
@@ -1073,7 +1034,7 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 	// Get the target variable
 	target, ok := stmt.Target.(*ast.IdentifierExpr)
 	if !ok {
-		return fmt.Errorf("mir builder: increment target must be an identifier")
+		return fb.lowerMemoryIncrement(stmt)
 	}
 
 	sym, exists := fb.env[target.Name]
@@ -1093,6 +1054,16 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 
 	if !sym.Mutable {
 		return fmt.Errorf("mir builder: cannot increment immutable variable %q", target.Name)
+	}
+
+	if _, isPtr := pointee(sym.Type); isPtr {
+		next := fb.emitPtrStep(mirValue{ID: sym.Value, Type: sym.Type}, stmt.Op)
+		if global != nil {
+			fb.emitGlobalStore(*global, next)
+			return nil
+		}
+		fb.emitAssign(sym, next)
+		return nil
 	}
 
 	// Create constant 1 (of the variable's integer type, so the add/sub
@@ -1335,11 +1306,12 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 		targetType := fb.mb.typeString(e.Type)
 		pointerType := "*" + targetType
 
-		// Call malloc to allocate memory (size 1 for now - should calculate actual size)
+		// malloc(sizeof(T))
+		size := fb.emitSizeofType(targetType)
 		id := fb.fn.NextValue()
 		operands := []mir.Operand{
 			{Kind: mir.OperandLiteral, Literal: "malloc"},
-			{Kind: mir.OperandLiteral, Literal: "1"}, // Size placeholder
+			valueOperand(size.ID, size.Type),
 		}
 
 		mallocInst := mir.Instruction{
@@ -1452,6 +1424,17 @@ func (fb *functionBuilder) emitBinary(expr *ast.BinaryExpr) (mirValue, error) {
 	right, err := fb.lowerExpr(expr.Right)
 	if err != nil {
 		return mirValue{}, err
+	}
+	if _, isPtr := pointee(left.Type); isPtr && (expr.Op == "+" || expr.Op == "-") {
+		// p + n / p - n advance by whole elements.
+		if expr.Op == "-" {
+			negID := fb.fn.NextValue()
+			fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+				ID: negID, Op: "neg", Type: right.Type, Operands: []mir.Operand{valueOperand(right.ID, right.Type)},
+			})
+			right = mirValue{ID: negID, Type: right.Type}
+		}
+		return fb.emitPtrAdd(left, right), nil
 	}
 	id := fb.fn.NextValue()
 	resultType := left.Type
@@ -1571,9 +1554,18 @@ func (fb *functionBuilder) emitAwait(expr *ast.AwaitExpr) (mirValue, error) {
 }
 
 func (fb *functionBuilder) emitUnary(expr *ast.UnaryExpr) (mirValue, error) {
+	if expr.Op == "&" {
+		return fb.lowerAddressOf(expr.Expr)
+	}
 	operand, err := fb.lowerExpr(expr.Expr)
 	if err != nil {
 		return mirValue{}, err
+	}
+	if expr.Op == "*" {
+		if _, ok := pointee(operand.Type); !ok {
+			return mirValue{}, fmt.Errorf("mir builder: cannot dereference %s", operand.Type)
+		}
+		return fb.emitPtrLoad(operand), nil
 	}
 
 	id := fb.fn.NextValue()
@@ -1605,6 +1597,9 @@ func (fb *functionBuilder) emitUnary(expr *ast.UnaryExpr) (mirValue, error) {
 }
 
 func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
+	if v, ok, err := fb.emitSizeof(expr); ok || err != nil {
+		return v, err
+	}
 	// Handle array method calls like x.len() where x is an array
 	if member, ok := expr.Callee.(*ast.MemberExpr); ok {
 		// Try to lower the target expression to get its type. Unless this
@@ -1944,6 +1939,8 @@ func (fb *functionBuilder) emitMemberAccess(expr *ast.MemberExpr) (mirValue, err
 		// Simple identifier target
 		if sym, exists := fb.env[ident.Name]; exists {
 			targetValue = mirValue{ID: sym.Value, Type: sym.Type}
+		} else if g, isGlobal := fb.mb.globals[ident.Name]; isGlobal {
+			targetValue = fb.emitGlobalLoad(g)
 		} else {
 			// Check if it's a function call context (this will be handled by the caller)
 			// For now, just return a placeholder that indicates this is a qualified function
@@ -1957,6 +1954,14 @@ func (fb *functionBuilder) emitMemberAccess(expr *ast.MemberExpr) (mirValue, err
 		}
 	}
 
+	if fb.isStructPointer(targetValue.Type) {
+		// p.f reads the field through the pointer.
+		a, err := fb.emitPtrField(targetValue, expr.Member)
+		if err != nil {
+			return mirValue{}, err
+		}
+		return fb.emitPtrLoad(a), nil
+	}
 	return fb.emitMemberRead(targetValue, expr.Member)
 }
 
@@ -2061,6 +2066,9 @@ func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error
 	index, err := fb.lowerExpr(expr.Index)
 	if err != nil {
 		return mirValue{}, err
+	}
+	if _, isPtr := pointee(target.Type); isPtr {
+		return fb.emitPtrLoad(fb.emitPtrAdd(target, index)), nil
 	}
 	return fb.emitIndex(target, index), nil
 }

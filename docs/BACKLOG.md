@@ -35,7 +35,7 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | QEMU bare-metal demo (serial, MMIO, allocator, asm↔Omni ABI) | done (`cb6bf00`) | `TestBootInQEMU`, `run.sh` at O0–Os | Multiboot1 + ELF32 rewrap |
 | Global variables (all backends) | done for MIR/VM/freestanding (`12ac09c`); hosted C in progress (semantics stream) | `let`/`var` at top level fail in the MIR builder ("assignment to undefined variable") | needs MIR globals; constant initializers first |
 | Structs as value types with C layout (all backends, then freestanding) | done for user structs (C, VM, freestanding); std handle structs stay references | ADR-004 item 1 | hosted structs are heap linked lists with reference semantics; VM lacks field assignment |
-| Typed pointers + dereference (`*T`, `&x`) | todo | — | would replace most `core.mem` use |
+| Typed pointers + dereference (`*T`, `&x`) | done (hosted C + freestanding; VM rejects) | semantics.md §5b | `&local` deliberately unsupported (locals are registers) |
 | Fixed-width integer types (`i8`..`u64`) | todo | — | only int/long/byte exist |
 | AArch64 bare-metal boot test (QEMU virt) | todo | objects are generated and inspected | — |
 | Cache the compiled runtime object (compile time) | done (0.58 s → 0.18 s at O2) | runtime C is recompiled per program | after semantics stream merges |

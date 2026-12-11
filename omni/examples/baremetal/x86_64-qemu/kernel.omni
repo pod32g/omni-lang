@@ -2,7 +2,8 @@
 //
 // boot.S switches to long mode and calls kmain. Everything below runs with no
 // operating system, no libc and no OmniLang runtime: port I/O goes through
-// tiny assembly routines, memory is accessed with the core.mem intrinsics.
+// tiny assembly routines, device memory is accessed with the core.mem
+// intrinsics and the heap through typed pointers.
 // kmain returns the number of failed self-checks (0 = success).
 
 import core.mem
@@ -114,53 +115,110 @@ func fib(n:int):long {
 // ------------------------------------------------------- bump allocator
 
 // The allocator's cursor lives in static storage (a global); the heap region
-// comes from the linker script (__heap_start .. __heap_end).
-var heap_cursor:long = (long)0
+// comes from the linker script (__heap_start .. __heap_end). Heap memory is
+// accessed through typed pointers: plain loads and stores, unlike the
+// volatile core.mem accesses used for device memory below.
+var heap_cursor:*byte = (*byte)0
 
 func alloc_init() {
-    heap_cursor = heap_base()
+    heap_cursor = (*byte)heap_base()
 }
 
-// Returns the address of size bytes aligned to align (a power of two), or 0
-// when the heap is exhausted.
-func alloc(size:long, align:long):long {
-    let start:long = (heap_cursor + align - (long)1) & ((long)0 - align)
-    let end:long = start + size
-    if end > heap_limit() {
-        return (long)0
+// Returns size bytes aligned to align (a power of two), or null when the
+// heap is exhausted.
+func alloc(size:long, align:long):*byte {
+    let start:long = ((long)heap_cursor + align - (long)1) & ((long)0 - align)
+    if start + size > heap_limit() {
+        return (*byte)0
     }
-    heap_cursor = end
-    return start
+    heap_cursor = (*byte)(start + size)
+    return (*byte)start
+}
+
+// A singly linked list of heap blocks; the list head is a global.
+struct Block {
+    size:long
+    next:*Block
+}
+
+var free_list:*Block = (*Block)0
+
+func push_block(size:long):bool {
+    let b:*Block = (*Block)alloc(sizeof(Block), (long)8)
+    if b == (*Block)0 {
+        return false
+    }
+    b.size = size
+    b.next = free_list
+    free_list = b
+    return true
+}
+
+// Unlinks the first block of at least size bytes from the list at head
+// (a pointer to the link to update); null if there is none.
+func take_block(head:**Block, size:long):*Block {
+    var link:**Block = head
+    while *link != (*Block)0 {
+        let b:*Block = *link
+        if b.size >= size {
+            *link = b.next
+            b.next = (*Block)0
+            return b
+        }
+        link = &b.next
+    }
+    return (*Block)0
+}
+
+func list_total():long {
+    var total:long = (long)0
+    var b:*Block = free_list
+    while b != (*Block)0 {
+        total = total + b.size
+        b = b.next
+    }
+    return total
 }
 
 func allocator_checks():int {
     var failures:int = 0
     alloc_init()
     let n:int = 40
-    let table:long = alloc((long)n * (long)8, (long)16)
-    failures = failures + check("alloc returns 16-byte aligned memory", table != (long)0 && (table & (long)15) == (long)0)
+    let table:*long = (*long)alloc((long)n * sizeof(long), (long)16)
+    failures = failures + check("alloc returns 16-byte aligned memory", table != (*long)0 && ((long)table & (long)15) == (long)0)
 
     // Fill a table of Fibonacci numbers in heap memory, then read it back.
-    mem.store64(table, (long)0)
-    mem.store64(table + (long)8, (long)1)
+    table[0] = (long)0
+    table[1] = (long)1
     var i:int = 2
     while i < n {
-        let a:long = mem.load64(table + (long)(i - 1) * (long)8)
-        let b:long = mem.load64(table + (long)(i - 2) * (long)8)
-        mem.store64(table + (long)i * (long)8, a + b)
+        table[i] = table[i - 1] + table[i - 2]
         i = i + 1
     }
-    let f39:long = mem.load64(table + (long)39 * (long)8)
+    let f39:long = table[39]
     puts("fib(39) from heap table = ")
     put_dec(f39)
     puts("\n")
-    failures = failures + check("heap table matches recursive fib(25)", mem.load64(table + (long)25 * (long)8) == fib(25))
+    failures = failures + check("heap table matches recursive fib(25)", table[25] == fib(25))
     failures = failures + check("fib(39) == 63245986", f39 == (long)63245986)
+    let end:*long = table + n
+    failures = failures + check("pointer arithmetic scales by sizeof(T)", (long)end - (long)table == (long)n * (long)8 && *(end - 1) == f39)
 
-    let small:long = alloc((long)3, (long)1)
-    let aligned:long = alloc((long)8, (long)8)
-    failures = failures + check("allocations do not overlap", small >= table + (long)n * (long)8 && aligned >= small + (long)3 && (aligned & (long)7) == (long)0)
-    failures = failures + check("oversized allocation fails cleanly", alloc((long)0x10000000, (long)8) == (long)0)
+    let small:*byte = alloc((long)3, (long)1)
+    let aligned:*byte = alloc((long)8, (long)8)
+    failures = failures + check("allocations do not overlap", (long)small >= (long)end && (long)aligned >= (long)small + (long)3 && ((long)aligned & (long)7) == (long)0)
+    failures = failures + check("oversized allocation fails cleanly", alloc((long)0x10000000, (long)8) == (*byte)0)
+
+    var k:int = 1
+    while k <= 5 {
+        push_block((long)k * (long)16)
+        k = k + 1
+    }
+    failures = failures + check("linked list of heap structs", list_total() == (long)240 && free_list.size == (long)80)
+    let got:*Block = take_block(&free_list, (long)40)
+    failures = failures + check("unlink through a pointer to the link", got != (*Block)0 && got.size == (long)80 && list_total() == (long)160)
+    let mid:*Block = take_block(&free_list, (long)33)
+    failures = failures + check("unlink from the middle of the list", mid.size == (long)64 && list_total() == (long)96 && take_block(&free_list, (long)100) == (*Block)0)
     return failures
 }
 

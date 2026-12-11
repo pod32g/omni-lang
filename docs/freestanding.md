@@ -51,6 +51,7 @@ byte-loop `memcpy` and `memset`; link a strong definition to replace them.
 | `import core.mem` intrinsics | yes | freestanding only |
 | `float`, `double` | no | no FPU/SSE state is assumed (`-mgeneral-regs-only`) |
 | structs | yes | values with C layout, see below |
+| typed pointers `*T`: `*p`, `p[i]`, `p + n`, `p.f`, `&g`, `&p.f`, `sizeof(T)` | yes | plain (non-volatile) memory access, see below |
 | string operations, arrays (incl. arrays of structs), maps, closures | no | need the runtime; compile-time error |
 | `async`/`await`, `try`/`throw` | no | need a hosted executor / runtime |
 | `import std...` | no | compile-time error |
@@ -117,9 +118,10 @@ func make_pair(x:long):Pair => Pair{a: x, b: x * (long)2}
   functions called from assembly (SysV: a 16-byte struct of two integers is
   passed in two registers and returned in `rax:rdx`; checked by the x86-64
   example kernel and by a host-compiled ABI harness in `tests/freestanding`).
+* Through a pointer `p:*Pair`, `p.a` and `p.a = 1` access the struct in
+  memory (see typed pointers below).
 * Not yet: generic structs, float fields, arrays or maps as fields, arrays of
-  structs, field access through pointers, struct globals. Each is a
-  compile-time error.
+  structs, struct globals. Each is a compile-time error.
 * Field names that are C keywords get a trailing `_` in C (layout is
   unaffected).
 
@@ -140,8 +142,62 @@ let lsr:int = mem.load8(addr)
 | `fence()` | full hardware fence (`__atomic_thread_fence(SEQ_CST)`) |
 
 All loads and stores are volatile, which is correct for MMIO and conservative
-(slower) for ordinary memory. Typed pointers with dereference are future work
-(see `docs/BACKLOG.md`).
+(slower) for ordinary memory. Use typed pointers for ordinary memory.
+
+### Typed pointers
+
+Full rules: `docs/spec/semantics.md` §5b. Summary:
+
+```omni
+struct Block {
+    size:long
+    next:*Block
+}
+var free_list:*Block = (*Block)0          // pointer global, constant address
+
+func push(raw:*byte) {
+    let b:*Block = (*Block)raw              // reinterpret raw memory
+    b.size = sizeof(Block)                  // p.f through the pointer
+    b.next = free_list
+    free_list = b
+}
+
+func pop(head:**Block):*Block {             // &free_list from the caller
+    let b:*Block = *head
+    if b != (*Block)0 {
+        *head = b.next
+    }
+    return b
+}
+
+func sum(xs:*long, n:int):long {
+    var s:long = 0
+    var i:int = 0
+    while i < n {
+        s = s + xs[i]                       // *(xs + i), scaled by 8
+        i = i + 1
+    }
+    return s
+}
+```
+
+* Pointers come from integer addresses (`(*T)addr`, null is `(*T)0`), from
+  `&g` for a mutable global, from `&p[i]` / `&p.f`, and from C (extern
+  results, parameters of functions C calls). `&local` is a compile-time
+  error: locals and parameters are registers and have no address.
+* Pointer accesses are **plain** C loads and stores (`*p` in C). The C
+  compiler may merge, reorder or delete them, which is what you want for RAM
+  and wrong for devices: keep `core.mem` for MMIO and use `mem.barrier()` /
+  `mem.fence()` where ordering with devices matters.
+* Generated C is compiled with `-fno-strict-aliasing`, so the same memory may
+  be read through pointers of different types (a `*byte` view of a `*long`).
+  Null dereferences, misaligned or out-of-bounds accesses are undefined
+  behavior, unchecked, as in C.
+* In C, `*T` is `T*` (`struct omni_s_Block*` for structs), `**T` is `T**`, so
+  pointer parameters and results follow the platform C ABI; the host ABI
+  harness in `tests/freestanding/pointers_test.go` checks this against C.
+* `char`, `float` and `double` pointees are not available freestanding (the
+  types themselves are not).
 
 ## Examples: booting in QEMU
 

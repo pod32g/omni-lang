@@ -1,0 +1,73 @@
+// Pointer forms on the hosted C backend: increments through pointers,
+// (*p).f, pointers held in structs and arrays, pointer globals, **T, and
+// reinterpreting memory as bytes and ints (little-endian hosts).
+// vm-unsupported: pointers are not supported by the VM backend
+
+import std
+
+struct Node {
+    x:int
+    next:*Node
+}
+
+struct Holder {
+    ptr:*Node
+}
+
+var slots:long = 0
+var gp:*Node = (*Node)0
+
+func link(a:*Node, b:*Node) {
+    a.next = b
+    b.next = (*Node)0
+}
+
+func walk(pp:**Node):int {
+    var count:int = 0
+    while *pp != (*Node)0 {
+        count++
+        *pp = (*pp).next
+    }
+    return count
+}
+
+func main():int {
+    let n:*Node = new Node
+    n.x = 1
+    n.next = (*Node)0
+    n.x++
+    (*n).x = (*n).x + 10
+    let h:Holder = Holder{ptr: n}
+    h.ptr.x = h.ptr.x * 2
+    let arr:array<*Node> = [n, n]
+    arr[1].x = arr[0].x + 1
+    let ints:*int = &n.x
+    ints[0]++
+    *ints = *ints - 1
+    std.io.println(n.x)
+    let k:Node = *n
+    k.x = 0
+    std.io.println((*n).x)
+
+    let m:*Node = new Node
+    m.x = 7
+    link(n, m)
+    gp = n
+    std.io.println(walk(&gp))
+    std.io.println(gp == (*Node)0)
+
+    // Two longs viewed as bytes and ints.
+    let s:*long = &slots
+    *s = 0x0102030405060708
+    var b:*byte = (*byte)s
+    std.io.println((int)*b + (int)b[7])
+    b++
+    b++
+    b--
+    std.io.println((int)*b)
+    var w:*int = (*int)s
+    std.io.println(w[0] == 0x05060708 && w[1] == 0x01020304)
+    delete m
+    delete n
+    return 0
+}

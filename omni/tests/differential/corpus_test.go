@@ -76,6 +76,9 @@ var curated = []string{
 // with the details instead of failing, and reports when the issue is gone.
 // `// known-issue(vm): <text>` limits that to the backends whose name starts
 // with "vm"; the other backends must still produce the expected outcome.
+// `// vm-unsupported: <text>` marks a program using a feature the VM rejects
+// by design (pointers): the VM must refuse to run it with an error naming
+// <text>, and the C backends must produce the expected outcome.
 func TestCorpus(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.omni")
 	if err != nil {
@@ -105,6 +108,17 @@ func TestCorpus(t *testing.T) {
 			want := expectedOutcome(t, abs, src)
 			outs, errs := runAll(t, abs)
 			issue, known := directive(src, "known-issue")
+			if unsupported, ok := directive(src, "vm-unsupported"); ok {
+				vmOuts, vmErrs := splitBackends(outs, errs, "vm")
+				for name, o := range vmOuts {
+					if o.Exit == 0 || !strings.Contains(o.Stderr, unsupported) {
+						t.Errorf("[%s] expected the VM to reject the program with %q, got\n%s", name, unsupported, o)
+					}
+				}
+				for name, err := range vmErrs {
+					t.Errorf("[%s] could not run: %v", name, err)
+				}
+			}
 			if scopedIssue, ok := directive(src, "known-issue(vm)"); ok {
 				// Check the VM separately; it may not block the others.
 				vmOuts, vmErrs := splitBackends(outs, errs, "vm")

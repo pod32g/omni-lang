@@ -589,3 +589,83 @@ func f(n:int):int
 		t.Fatalf("handler structure changed:\n%s", got)
 	}
 }
+
+func TestVerifyPointers(t *testing.T) {
+	node := mir.Struct{Name: "Node", Fields: []mir.StructField{{Name: "value", Type: "int"}, {Name: "next", Type: "*Node"}}}
+	parse := func(src string) *mir.Module {
+		mod := parseMIR(t, src)
+		mod.Structs = append(mod.Structs, node)
+		return mod
+	}
+	ok := `
+global var @g:long = 0
+func f(p:*int,n:*Node,k:long):int
+  block entry:
+    %3 = ptr.load.int %0
+    %4 = ptr.add.*int %0, %2
+    ptr.store.int %4, %3
+    %5 = ptr.field.*int %1, value
+    %6 = ptr.field.**Node %1, next
+    %7 = ptr.load.*Node %6
+    %8 = global.addr.*long @g
+    %9 = sizeof.long Node
+    ptr.store.long %8, %9
+    ret %3
+`
+	if err := Verify(parse(ok)); err != nil {
+		t.Fatalf("valid pointer code rejected: %v", err)
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		{"load non-pointer", `%3 = ptr.load.int %2`, "ptr.load of non-pointer"},
+		{"load wrong type", `%3 = ptr.load.long %0`, "ptr.load.long through *int"},
+		{"store wrong value", `ptr.store.int %0, %2`, "ptr.store.int of a long through *int"},
+		{"store with result", `%3 = ptr.store.long %0, %2`, "ptr.store"},
+		{"add wrong result", `%3 = ptr.add.*long %0, %2`, "ptr.add.*long of *int"},
+		{"add pointer offset", `%3 = ptr.add.*int %0, %0`, "offset must be an int or long"},
+		{"field of non-struct", `%3 = ptr.field.*int %0, value`, "does not point to a struct"},
+		{"missing field", `%3 = ptr.field.*int %1, nope`, `no field "nope"`},
+		{"field type", `%3 = ptr.field.*long %1, value`, "with type int"},
+		{"addr of let", `%3 = global.addr.*int @K`, "global.addr of immutable global K"},
+		{"addr type", `%3 = global.addr.*int @g`, "declared *long"},
+		{"sizeof type", `%3 = sizeof.int Node`, "sizeof has type long"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "global var @g:long = 0\nglobal let @K:int = 1\nfunc f(p:*int,n:*Node,k:long):void\n  block entry:\n    " + tc.body + "\n    ret\n"
+			err := Verify(parse(src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestOptimizeKeepsPointerAccesses(t *testing.T) {
+	// Loads and stores are memory accesses: dead loads may fault and stores
+	// are side effects, so neither is removed; unused address arithmetic is.
+	src := `
+func f(p:*int):void
+  block entry:
+    %1 = ptr.load.int %0
+    %2 = const.int 1:int
+    %3 = ptr.add.*int %0, %2
+    %4 = const.int 7:int
+    ptr.store.int %0, %4
+    %5 = sizeof.long int
+    ret
+`
+	mod := parseMIR(t, src)
+	if _, err := Optimize(mod, "O2"); err != nil {
+		t.Fatal(err)
+	}
+	got := formatMIR(mod)
+	for _, want := range []string{"ptr.load.int %0", "ptr.store.int %0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("optimizer removed %q:\n%s", want, got)
+		}
+	}
+	for _, gone := range []string{"ptr.add", "sizeof"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("unused %s kept:\n%s", gone, got)
+		}
+	}
+}

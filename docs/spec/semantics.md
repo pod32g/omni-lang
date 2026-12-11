@@ -136,6 +136,62 @@ string early, and C's greedy `\x` parsing misreads `"\x41B"`.
   declaration order). Structs declared by std modules (several are runtime
   handles, e.g. `Server`, `Context`) keep reference semantics for now.
 
+## 5b. Typed pointers
+
+`*T` is the address of a `T` in memory. Pointers exist for systems
+programming (freestanding kernels, C interop); ordinary programs use values,
+arrays and structs. Pointee types: `int`, `long`, `byte`, `bool`, `char`
+(hosted only), `float`/`double` (hosted only), structs declared by the
+program (C layout, as in §5a) and pointers (`**T`).
+
+* **Sources of pointers.** `(*T)n` converts an `int` or `long` address;
+  `(*T)0` is the null pointer. `&g` is the address of a mutable global
+  `var g` (static storage). `&p[i]`, `&p.f`, `&(*p)` and fields of those
+  (`&p.a.b`) are addresses inside memory reached through a pointer. `new T`
+  allocates `sizeof(T)` uninitialised bytes from the C heap (hosted only;
+  `delete p` frees them). Pointers passed in from C (`extern`, or C calling
+  an OmniLang function) are ordinary pointers.
+* **No address of locals.** Locals and parameters live in registers and
+  have no address: `&x` for a local or parameter is a compile-time error
+  (`cannot take the address of local variable "x"`), as is `&k` for a `let`
+  global and `&` of any other expression.
+* **Access.** `*p` loads a `T`; `*p = v` stores one. `p[i]` is `*(p + i)`
+  (load and store). For a pointer to a struct, `p.f` reads and `p.f = v`
+  writes the field in memory (automatic dereference, as in Go), also through
+  chains: `p.next.value = 1`, `p.inner.x = 2`, `p[i].f = 3`. `*p` of a struct
+  type copies the whole struct (`let s:Node = *p`, `*p = s`). `p.f++`,
+  `p[i]++` and `(*p)++` load, add one and store.
+* **Arithmetic.** `p + n` and `p - n` with `n:int` or `n:long` move by
+  `n * sizeof(T)` bytes; `p++`/`p--` on a pointer variable move by one
+  element. The pointer must be on the left (`n + p` is an error). There is
+  no pointer difference: write `((long)p - (long)q) / sizeof(T)`.
+* **Comparisons.** Only `==` and `!=`, between pointers of the same type.
+  Convert with `(long)p` to order addresses.
+* **Conversions.** `(long)p` gives the address; `(int)p` is an error (it
+  would truncate). Any pointer converts to any other pointer type with a
+  cast; no conversion is implicit.
+* **`sizeof(T)`** is a `long`: the size in bytes of `T` with C layout
+  (`int` 4, `long` 8, `byte` 1, pointers 8 on the 64-bit targets, structs
+  with C padding; `bool` is 1 byte on freestanding targets and 4 on the
+  hosted C backend, `char` 4 bytes). `T` is a type name or `*T`; a user function named
+  `sizeof` takes precedence.
+* **Memory model.** Accesses through pointers are plain C loads and stores:
+  the compiler may combine, reorder or remove them as C allows (`-O2`). They
+  are not volatile and not atomic. Device memory (MMIO) must use the
+  `core.mem` intrinsics, which are volatile (docs/freestanding.md).
+  Dereferencing null, a dangling pointer or misaligned memory, and
+  out-of-bounds pointer arithmetic, are undefined behavior with no runtime
+  check, exactly as in C. Reading memory through a pointer of a different
+  type than it was written with is defined on freestanding targets (compiled
+  with `-fno-strict-aliasing`) and on little-endian hosted targets in
+  practice; prefer `*byte` for byte views.
+* **Backends.** The hosted C backend and freestanding targets support
+  pointers. The VM has no addressable memory: a program that uses pointer
+  operations, `sizeof`, `new`, or pointer-typed globals is rejected before
+  it starts with `vm: pointers are not supported by the VM backend (...)`.
+* **Globals of pointer type** take a constant address initialiser:
+  `var head:*Node = (*Node)0`, `var uart:*int = (*int)0x09000000`.
+
 ## 6. Program termination
 
 * A program's stdout contains only what the program itself prints.
