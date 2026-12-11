@@ -102,3 +102,6 @@ Thumbs.db
 /tests/std/std_web_static_files
 /tests/std/std_web_type_checking
 /tests/std/std_web_validation
+
+# Benchmark reference implementations are sources, not generated C
+!bench/programs/*.c
