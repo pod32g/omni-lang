@@ -867,7 +867,9 @@ func (fb *functionBuilder) lowerWhileStmt(stmt *ast.WhileStmt) error {
 	}
 
 	// Branch to body if condition is true, exit if false
-	headerBlock.Terminator = mir.Terminator{
+	// The condition may have created blocks (short-circuit && / ||), so the
+	// branch goes at the end of the current block, not of the header.
+	fb.block.Terminator = mir.Terminator{
 		Op: "cbr",
 		Operands: []mir.Operand{
 			valueOperand(condValue.ID, condValue.Type),
@@ -1253,6 +1255,9 @@ func literalType(lit *ast.LiteralExpr) string {
 }
 
 func (fb *functionBuilder) emitBinary(expr *ast.BinaryExpr) (mirValue, error) {
+	if isLogical(expr.Op) {
+		return fb.emitShortCircuit(expr)
+	}
 	left, err := fb.lowerExpr(expr.Left)
 	if err != nil {
 		return mirValue{}, err
@@ -1294,6 +1299,60 @@ func (fb *functionBuilder) emitBinary(expr *ast.BinaryExpr) (mirValue, error) {
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: resultType}, nil
+}
+
+// emitShortCircuit lowers `a && b` / `a || b` to control flow so that b is
+// evaluated only when needed:
+//
+//	%l = <a>
+//	%r = const.bool false        (true for ||)
+//	cbr %l, and_rhs_N, and_end_M (|| swaps the targets: or_end_M, or_rhs_N)
+//	and_rhs_N: %v = <b>; assign %r, %v; br and_end_M
+//	and_end_M: ... uses %r
+//
+// %r is a register (§3 of docs/spec/mir.md); its definition dominates the
+// end block.
+func (fb *functionBuilder) emitShortCircuit(expr *ast.BinaryExpr) (mirValue, error) {
+	left, err := fb.lowerExpr(expr.Left)
+	if err != nil {
+		return mirValue{}, err
+	}
+	if fb.block == nil {
+		return mirValue{ID: mir.InvalidValue, Type: "bool"}, nil
+	}
+	isAnd := expr.Op == "&&"
+	prefix, short := "or", "true"
+	if isAnd {
+		prefix, short = "and", "false"
+	}
+	result := fb.fn.NextValue()
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:       result,
+		Op:       "const",
+		Type:     "bool",
+		Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: short, Type: "bool"}},
+	})
+	rhsBlock := fb.newBlock(prefix + "_rhs")
+	endBlock := fb.newBlock(prefix + "_end")
+	onTrue, onFalse := rhsBlock, endBlock
+	if !isAnd {
+		onTrue, onFalse = endBlock, rhsBlock
+	}
+	fb.block.Terminator = mir.Terminator{Op: "cbr", Operands: []mir.Operand{
+		valueOperand(left.ID, left.Type), blockOperand(onTrue), blockOperand(onFalse),
+	}}
+
+	fb.block = rhsBlock
+	right, err := fb.lowerExpr(expr.Right)
+	if err != nil {
+		return mirValue{}, err
+	}
+	if fb.open() {
+		fb.emitAssign(symbol{Value: result, Type: "bool", Mutable: true}, mirValue{ID: right.ID, Type: "bool"})
+		fb.block.Terminator = mir.Terminator{Op: "br", Operands: []mir.Operand{blockOperand(endBlock)}}
+	}
+	fb.block = endBlock
+	return mirValue{ID: result, Type: "bool"}, nil
 }
 
 func (fb *functionBuilder) emitAwait(expr *ast.AwaitExpr) (mirValue, error) {

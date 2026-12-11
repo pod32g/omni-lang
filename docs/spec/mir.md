@@ -51,7 +51,7 @@ literals as `lit:type` (or bare `lit` when untyped), e.g.
 | `cbr` | condition (value, or literal `true`/`false`), then-block, else-block | conditional jump |
 
 Every block has exactly one terminator (the `Terminator` field). `throw` is
-**not** a terminator (see §5.9).
+**not** a terminator (see §5.10).
 
 ## 3. Values, registers and mutable variables
 
@@ -111,7 +111,7 @@ is the instruction's `Type`.
 | `add` `sub` `mul` `div` `mod` | 2 v (or lit) | result type = left operand type |
 | `bitand` `bitor` `bitxor` `lshift` `rshift` | 2 | |
 | `cmp.eq` `cmp.neq` `cmp.lt` `cmp.lte` `cmp.gt` `cmp.gte` | 2 | result `bool` |
-| `and` `or` | 2 | result `bool`; **not short-circuit** — both operands are evaluated before the op |
+| `and` `or` | 2 | non-short-circuit boolean ops on two evaluated operands; **no longer emitted** for `&&`/`||` (see §5), kept for compatibility |
 | `neg` `not` `bitnot` | 1 | unary `-` `!` `~` |
 | `strcat` | 2 | `+` when either side is `string`; also string interpolation |
 | `cast` | 1 | `(T) e`; also the identity copy of §3 rule 3 |
@@ -151,11 +151,25 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    as "outside of loop"). **Limitation:** the length is the operand count of
    an `array.init` in the same block, otherwise the literal `1`; ranging over
    a parameter or a non-literal array iterates once.
-5. **break/continue** end the current block and open a fresh `unreachable_N`
+5. **`&&` / `||`** short-circuit via control flow, with a result register:
+
+   ```
+   %l = <a>
+   %r = const.bool false          ; true for ||
+   cbr %l, and_rhs_N, and_end_M   ; || : cbr %l, or_end_M, or_rhs_N
+   and_rhs_N: %v = <b>; %_ = assign.bool %r, %v; br and_end_M
+   and_end_M: ... reads %r
+   ```
+
+   So `b != 0 && a / b > 1` never divides by zero and `false && f()` never
+   calls `f`. Conditions can therefore span several blocks; statement
+   lowering always puts the branch on the *current* block (the `while`
+   lowering used to hard-code the header block).
+6. **break/continue** end the current block and open a fresh `unreachable_N`
    block for any dead statements that follow (removed at O1+).
-6. **structs/arrays/maps**: reference values created by `*.init`; stores are
+7. **structs/arrays/maps**: reference values created by `*.init`; stores are
    `member.assign` / `index.assign` and never re-bind names.
-7. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique;
+8. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique;
    it used to be per enclosing function, so two functions' lambdas collided)
    whose parameters are the lambda parameters followed by `_captured_<name>`
    parameters (all typed `int` — **Limitation**). The enclosing function gets
@@ -164,15 +178,15 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    builder falls back to appending every non-function variable in scope
    (sorted by name) — **Ambiguity**: the fallback is not meaningful for
    lambdas passed across functions.
-8. **async/await**: an `async` function's `ReturnType` is `Promise<T>`, but its
+9. **async/await**: an `async` function's `ReturnType` is `Promise<T>`, but its
    `ret` carries a `T`; backends wrap it. `await p` is an instruction.
    **Limitation:** `async` functions without an explicit `return` fail to
    build ("missing return").
-9. **try/catch/finally**: lowered as the try block followed by the finally
+10. **try/catch/finally**: lowered as the try block followed by the finally
    block, sequentially. **Catch clauses are dropped**; `throw e` is an
    ordinary instruction and execution continues after it in MIR (backends
    decide what `throw` does at run time).
-10. **imports**: imported/std functions are merged into the module under
+11. **imports**: imported/std functions are merged into the module under
     qualified names. Import merging can append the same declaration several
     times; the builder lowers a name once if the bodies are identical and
     reports an error otherwise.

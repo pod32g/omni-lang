@@ -122,6 +122,8 @@ func TestMIRRegressions(t *testing.T) {
 		// duplicate lambda names / wrong captured arguments
 		{"lambda_names.omni", "2\n10", false},
 		{"lambda_captures.omni", "8\n1200", true},
+		// && and || evaluated both operands (division by zero, extra calls)
+		{"short_circuit.omni", "or ok\nhit\nhit\nfalse\ntrue\ntrue\nfalse\n3\nfalse", false},
 		// the original constant-folding "loop variable" miscompile
 		{"loop_counter_fold.omni", "346", false},
 	}
