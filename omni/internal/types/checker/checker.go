@@ -636,7 +636,7 @@ func (c *Checker) checkLet(decl *ast.LetDecl, mutable bool) {
 				valueType = c.checkExpr(decl.Value)
 			}
 		} else {
-			valueType = c.checkExpr(decl.Value)
+			valueType = c.checkExprExpecting(&decl.Value, expectedType)
 		}
 	}
 
@@ -854,7 +854,7 @@ func (c *Checker) checkBindingStmt(stmt *ast.BindingStmt) {
 				valueType = c.checkExpr(stmt.Value)
 			}
 		} else {
-			valueType = c.checkExpr(stmt.Value)
+			valueType = c.checkExprExpecting(&stmt.Value, declaredType)
 		}
 	}
 	finalType := declaredType
@@ -1018,7 +1018,7 @@ func (c *Checker) handleReturn(ret *ast.ReturnStmt) {
 		return
 	}
 
-	valueType := c.checkExpr(ret.Value)
+	valueType := c.checkExprExpecting(&ret.Value, expected)
 	if expected == typeVoid {
 		c.report(ret.Value.Span(), "function declared void cannot return a value", "remove the expression or change the return type")
 		return
@@ -1450,14 +1450,15 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			typeArgs = append(typeArgs, typeExprToString(arg))
 		}
 		resolvedFields := c.applyStructTypeArguments(structName, fields, typeArgs, e.Span())
-		for _, field := range e.Fields {
+		for i := range e.Fields {
+			field := &e.Fields[i]
 			expectedType, exists := resolvedFields[field.Name]
 			if !exists {
 				c.report(field.Span, fmt.Sprintf("struct %s has no field %q", e.TypeName, field.Name), "use a declared field name")
 				c.checkExpr(field.Expr)
 				continue
 			}
-			actualType := c.checkExpr(field.Expr)
+			actualType := c.checkExprExpecting(&field.Expr, expectedType)
 			if actualType != typeError && !c.typesEqual(expectedType, actualType) {
 				c.report(field.Expr.Span(), fmt.Sprintf("field %s expects %s, got %s", field.Name, expectedType, actualType), "adjust the field expression")
 			}
@@ -1557,8 +1558,22 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 }
 
 func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
-	leftType := c.checkExpr(expr.Left)
-	rightType := c.checkExpr(expr.Right)
+	// An integer literal operand takes the numeric type of the other operand
+	// (x + 1, x > 1000 with x: long), so check the other side first.
+	var leftType, rightType string
+	_, _, leftLit := intLiteralOperand(expr.Left)
+	_, _, rightLit := intLiteralOperand(expr.Right)
+	switch {
+	case leftLit && !rightLit:
+		rightType = c.checkExpr(expr.Right)
+		leftType = c.checkExprExpecting(&expr.Left, rightType)
+	case rightLit && !leftLit:
+		leftType = c.checkExpr(expr.Left)
+		rightType = c.checkExprExpecting(&expr.Right, leftType)
+	default:
+		leftType = c.checkExpr(expr.Left)
+		rightType = c.checkExpr(expr.Right)
+	}
 	if leftType == typeError || rightType == typeError {
 		return typeError
 	}
@@ -1699,7 +1714,7 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 						argType = c.checkExpr(arg)
 					}
 				} else {
-					argType = c.checkExpr(arg)
+					argType = c.checkExprExpecting(&expr.Args[i], expected)
 					// If we got the empty map placeholder, try to infer from expected type
 					if argType == "<empty_map>" && expected != typeInfer {
 						if strings.HasPrefix(expected, "map<") {
@@ -1800,6 +1815,8 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 						// Not a function type or no expected type - check normally
 						argType = c.checkExpr(arg)
 					}
+				} else if i < len(expectedParamTypes) {
+					argType = c.checkExprExpecting(&expr.Args[i], expectedParamTypes[i])
 				} else {
 					argType = c.checkExpr(arg)
 				}
@@ -1847,7 +1864,12 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 					fmt.Sprintf("provide %d argument(s) matching the function signature: %s(%s)", len(sig.Params), qualifiedName, strings.Join(sig.Params, ", ")))
 			}
 			for i, arg := range expr.Args {
-				argType := c.checkExpr(arg)
+				var argType string
+				if i < len(sig.Params) {
+					argType = c.checkExprExpecting(&expr.Args[i], sig.Params[i])
+				} else {
+					argType = c.checkExpr(arg)
+				}
 				if i < len(sig.Params) {
 					expected := sig.Params[i]
 					// Special handling for len() function - accept any array type
@@ -1893,7 +1915,12 @@ func (c *Checker) checkGenericFunctionCall(expr *ast.CallExpr, sig FunctionSigna
 
 	// Check each argument and infer type parameters
 	for i, arg := range expr.Args {
-		argType := c.checkExpr(arg)
+		var argType string
+		if i < len(sig.Params) {
+			argType = c.checkExprExpecting(&expr.Args[i], sig.Params[i])
+		} else {
+			argType = c.checkExpr(arg)
+		}
 		if i < len(sig.Params) {
 			expected := sig.Params[i]
 
@@ -1951,15 +1978,21 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 	if idx, ok := expr.Left.(*ast.IndexExpr); ok {
 		targetType := c.checkExpr(idx.Target)
 		c.checkExpr(idx.Index)
-		rhs := c.checkExpr(expr.Right)
+		elemType := typeInfer
+		if elem, isArray := arrayElementType(targetType); isArray {
+			elemType = elem
+		} else if _, valueType, isMap := mapTypes(targetType); isMap {
+			elemType = valueType
+		}
+		rhs := c.checkExprExpecting(&expr.Right, elemType)
 		if targetType == typeError || rhs == typeError {
 			return typeError
 		}
 		return rhs
 	}
 	if m, ok := expr.Left.(*ast.MemberExpr); ok {
-		c.checkExpr(m)
-		return c.checkExpr(expr.Right)
+		fieldType := c.checkExpr(m)
+		return c.checkExprExpecting(&expr.Right, fieldType)
 	}
 
 	ident, ok := expr.Left.(*ast.IdentifierExpr)
@@ -1980,7 +2013,7 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 		c.report(expr.Left.Span(), fmt.Sprintf("cannot assign to immutable variable %q", ident.Name), "declare it with var if mutation is required")
 	}
 
-	rhsType := c.checkExpr(expr.Right)
+	rhsType := c.checkExprExpecting(&expr.Right, sym.Type)
 	if sym.Type == typeInfer && rhsType != typeError {
 		c.updateSymbolType(ident.Name, rhsType)
 		sym.Type = rhsType
@@ -2584,6 +2617,86 @@ func (c *Checker) aliasIsRecursive(name, underlying string) bool {
 		return false
 	}
 	return refers(underlying)
+}
+
+// literalTarget returns the numeric type an integer literal takes when a
+// value of type expected is wanted, or "" if it keeps its default type int.
+func (c *Checker) literalTarget(expected string) string {
+	if underlying, ok := c.typeAliases[expected]; ok {
+		expected = underlying
+	}
+	switch expected {
+	case "long", "byte", "float", "double":
+		return expected
+	}
+	return ""
+}
+
+// checkExprExpecting type-checks *expr where a value of type expected is
+// wanted. Integer literals (optionally negated) take the expected numeric
+// type (contextual typing), and so do the literal elements of an array
+// literal when an array of such a type is expected.
+func (c *Checker) checkExprExpecting(expr *ast.Expr, expected string) string {
+	if *expr == nil {
+		return typeInfer
+	}
+	if t, ok := c.coerceIntLiteral(expr, expected); ok {
+		return t
+	}
+	if arr, ok := (*expr).(*ast.ArrayLiteralExpr); ok {
+		resolved := expected
+		if underlying, isAlias := c.typeAliases[expected]; isAlias {
+			resolved = underlying
+		}
+		if elem, isArray := arrayElementType(resolved); isArray && c.literalTarget(elem) != "" {
+			for i := range arr.Elements {
+				c.coerceIntLiteral(&arr.Elements[i], elem)
+			}
+		}
+	}
+	return c.checkExpr(*expr)
+}
+
+// coerceIntLiteral gives an integer literal (optionally negated) in *expr the
+// numeric type expected, range-checked for that type. The AST is rewritten so
+// later stages see an explicitly typed value: long/byte/double literals become
+// ast.CastExpr (lowered to a typed constant), float literals a float literal.
+// It reports false, leaving *expr alone, if *expr is not an integer literal
+// or expected is not long, byte, float or double.
+func (c *Checker) coerceIntLiteral(expr *ast.Expr, expected string) (string, bool) {
+	target := c.literalTarget(expected)
+	if target == "" || *expr == nil {
+		return "", false
+	}
+	lit, negative, ok := intLiteralOperand(*expr)
+	if !ok {
+		return "", false
+	}
+	span := (*expr).Span()
+	switch target {
+	case "long", "byte":
+		if _, err := types.IntLiteralValue(lit.Value, target, negative); err != nil {
+			c.report(span, err.Error(), "use a wider integer type or a smaller literal")
+			return typeError, true
+		}
+	default: // float, double
+		magnitude, err := parseIntLiteral(lit)
+		if err != nil || magnitude > math.MaxInt64 {
+			c.report(span, fmt.Sprintf("integer literal %s overflows 64-bit integer", lit.Value), "use a float literal")
+			return typeError, true
+		}
+		if target == "float" {
+			f := &ast.LiteralExpr{SpanInfo: lit.SpanInfo, Kind: ast.LiteralFloat, Value: strconv.FormatUint(magnitude, 10) + ".0"}
+			if negative {
+				(*expr).(*ast.UnaryExpr).Expr = f
+			} else {
+				*expr = f
+			}
+			return "float", true
+		}
+	}
+	*expr = &ast.CastExpr{SpanInfo: span, Type: &ast.TypeExpr{SpanInfo: span, Name: target}, Expr: *expr}
+	return target, true
 }
 
 // isIntLiteral reports whether lit is a decimal, hex or binary integer literal.
