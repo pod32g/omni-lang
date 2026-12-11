@@ -26,6 +26,23 @@ take that type: `var x:long = 0`, `x + 1`. An explicit cast such as
 type it takes is a compile error, never wrapped. An `int` value used where
 `float`/`double` is expected is converted (the checker inserts the cast).
 
+## 1a. Enums
+
+`enum Color { Red Green Blue }` declares a nominal type whose values are its
+members, referenced as `Color.Red`. A value is represented as the member's
+ordinal, an `int` (32-bit) counted from 0 in declaration order; the MIR and
+both backends see plain `int`.
+
+* Values of an enum type are distinct from `int` and from other enums:
+  `let c:Color = 1` and `Color.Red == 0` are compile errors.
+* Only `==` and `!=` (between values of the same enum) are defined.
+* `(int)e` gives the ordinal. There is no conversion from `int` to an enum.
+* Printing an enum value (`std.io.print`/`println`, `"..." + e`, `"${e}"`)
+  produces the member's **name** (`Blue`), not the ordinal. The checker
+  rewrites these uses into a call of a generated function
+  `__enum_name_<Enum>(v:<Enum>):string`.
+* A local variable with the same name as an enum shadows it.
+
 ## 2. Integer arithmetic (`int`, `long`, `byte`)
 
 * `+`, `-`, `*` and unary `-` wrap on overflow (modulo 2^width).

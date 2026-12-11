@@ -92,6 +92,7 @@ func Check(filename, src string, mod *ast.Module) error {
 	c.registerMergedFunctionSignatures(mod)
 	c.checkModule(mod)
 	c.leaveScope()
+	c.addEnumNameFuncs(mod)
 
 	if len(c.diagnostics) == 0 {
 		return nil
@@ -128,6 +129,12 @@ type Checker struct {
 
 	// Expected map type context for map literal type inference
 	expectedMapType string
+
+	// enums maps each enum declared in the module to its members, in order.
+	enums map[string][]string
+	// enumNamesUsed lists enums whose values are converted to strings (see
+	// enumToString).
+	enumNamesUsed map[string]bool
 }
 
 // enterTypeParams enters a new type parameter scope
@@ -339,6 +346,20 @@ func (c *Checker) collectTypeDecls(mod *ast.Module) {
 			}
 		case *ast.EnumDecl:
 			c.knownTypes[d.Name] = struct{}{}
+			if c.enums == nil {
+				c.enums = make(map[string][]string)
+			}
+			members := make([]string, 0, len(d.Variants))
+			seen := make(map[string]bool, len(d.Variants))
+			for _, v := range d.Variants {
+				if seen[v.Name] {
+					c.report(v.Span, fmt.Sprintf("duplicate member %s in enum %s", v.Name, d.Name), "enum member names must be unique")
+					continue
+				}
+				seen[v.Name] = true
+				members = append(members, v.Name)
+			}
+			c.enums[d.Name] = members
 		}
 	}
 }
@@ -1201,6 +1222,9 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		}
 		return typeError
 	case *ast.MemberExpr:
+		if enumType, ok := c.enumMemberRef(e); ok {
+			return enumType
+		}
 		targetType := c.checkExpr(e.Target)
 
 		// Handle array method access (e.g., x.len)
@@ -1548,6 +1572,10 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		if canCastBetweenTypes(exprType, targetType) {
 			return targetType
 		}
+		// (int)e gives an enum value's ordinal.
+		if c.isEnumType(exprType) && isInteger(targetType) {
+			return targetType
+		}
 
 		c.report(e.Span(), fmt.Sprintf("cannot cast %s to %s", exprType, targetType),
 			"use an explicit conversion helper or adjust the expression type")
@@ -1555,16 +1583,50 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.StringInterpolationExpr:
 		// String interpolation always returns string type
 		// Check each part to ensure expressions are valid
-		for _, part := range e.Parts {
+		for i := range e.Parts {
+			part := &e.Parts[i]
 			if !part.IsLiteral {
-				// Check the expression part
-				c.checkExpr(part.Expr)
+				// Check the expression part; enum values print their name.
+				if t := c.checkExpr(part.Expr); c.isEnumType(t) {
+					c.enumToString(&part.Expr, t)
+				}
 			}
 		}
 		return "string"
 	default:
 		return typeInfer
 	}
+}
+
+// enumMemberRef resolves `E.Member` for an enum E declared in the module (and
+// not shadowed by a variable), reporting unknown members. It returns the
+// enum type and true when e names an enum.
+func (c *Checker) enumMemberRef(e *ast.MemberExpr) (string, bool) {
+	ident, ok := e.Target.(*ast.IdentifierExpr)
+	if !ok {
+		return "", false
+	}
+	members, isEnum := c.enums[ident.Name]
+	if !isEnum {
+		return "", false
+	}
+	if _, shadowed := c.lookupSymbol(ident.Name); shadowed {
+		return "", false
+	}
+	for _, m := range members {
+		if m == e.Member {
+			return ident.Name, true
+		}
+	}
+	c.report(e.Span(), fmt.Sprintf("enum %s has no member %q", ident.Name, e.Member),
+		fmt.Sprintf("members of %s: %s", ident.Name, strings.Join(members, ", ")))
+	return typeError, true
+}
+
+// isEnumType reports whether typ is an enum declared in the module.
+func (c *Checker) isEnumType(typ string) bool {
+	_, ok := c.enums[typ]
+	return ok
 }
 
 func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
@@ -1586,6 +1648,24 @@ func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
 	}
 	if leftType == typeError || rightType == typeError {
 		return typeError
+	}
+
+	// "..." + e appends the member's name.
+	if expr.Op == "+" && leftType == "string" && c.isEnumType(rightType) {
+		c.enumToString(&expr.Right, rightType)
+		return "string"
+	}
+	// Enum values only support == and != against the same enum.
+	if c.isEnumType(leftType) || c.isEnumType(rightType) {
+		if expr.Op != "==" && expr.Op != "!=" {
+			c.report(expr.Span(), fmt.Sprintf("operator %s is not defined on enum values", expr.Op),
+				"enum values support only == and !=; use (int)e for the ordinal")
+			return typeError
+		}
+		if leftType != rightType {
+			c.report(expr.Span(), fmt.Sprintf("cannot compare %s with %s", leftType, rightType), "compare values of the same enum")
+		}
+		return "bool"
 	}
 
 	switch expr.Op {
@@ -1744,6 +1824,11 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 					}
 				}
 
+				// std.io.print/println of an enum value prints its name.
+				if c.isEnumType(argType) && (strings.HasSuffix(ident.Name, "io.println") || strings.HasSuffix(ident.Name, "io.print")) {
+					argType = c.enumToString(&expr.Args[i], argType)
+				}
+
 				// Skip type checking if we resolved an empty map to match expected type
 				if argType == "<empty_map>" {
 					// This shouldn't happen here, but if it does, it's an error
@@ -1881,6 +1966,10 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 					argType = c.checkExprExpecting(&expr.Args[i], sig.Params[i])
 				} else {
 					argType = c.checkExpr(arg)
+				}
+				// std.io.print/println of an enum value prints its name.
+				if c.isEnumType(argType) && (strings.HasSuffix(qualifiedName, "io.println") || strings.HasSuffix(qualifiedName, "io.print")) {
+					argType = c.enumToString(&expr.Args[i], argType)
 				}
 				if i < len(sig.Params) {
 					expected := sig.Params[i]

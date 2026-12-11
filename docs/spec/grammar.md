@@ -109,9 +109,9 @@ Notes:
 - Functions cannot be nested and there are no methods.
 - **[checker]** A type alias may not refer to itself directly or through other
   aliases (`type T = int | T`).
-- **[checker]** `Color.Red`-style access to enum variants is not resolved by
-  the checker (it reports an undefined identifier), and the MIR builder cannot
-  lower it yet.
+- Enum members are referenced as `Color.Red` (a member expression on the
+  enum's name). **[checker]** Only `==`/`!=` and `(int)e` are defined on enum
+  values; see semantics.md §1a.
 
 ## Statements
 

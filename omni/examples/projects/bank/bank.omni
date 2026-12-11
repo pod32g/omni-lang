@@ -9,17 +9,7 @@
 // written back into the array explicitly (see adjust).
 import std
 
-// Intended:
-//   enum TxKind { DEPOSIT  WITHDRAW  TRANSFER  INTEREST }
-//   ... if tx.kind == TxKind.DEPOSIT { ... }
-// Workaround: enum members cannot be referenced (`TxKind.DEPOSIT` is
-// "undefined identifier TxKind" on both backends) and `match` does not parse,
-// so kinds are int constants returned by functions (top-level `let`
-// constants also fail in the MIR builder).
-func DEPOSIT():int { return 1 }
-func WITHDRAW():int { return 2 }
-func TRANSFER():int { return 3 }
-func INTEREST():int { return 4 }
+enum TxKind { DEPOSIT  WITHDRAW  TRANSFER  INTEREST }
 
 struct Account {
     id:int
@@ -29,7 +19,7 @@ struct Account {
 }
 
 struct Tx {
-    kind:int
+    kind:TxKind
     from:int
     to:int
     amount:int
@@ -40,11 +30,11 @@ struct Outcome {
     message:string
 }
 
-func kind_name(k:int):string {
-    if k == DEPOSIT() { return "deposit" }
-    if k == WITHDRAW() { return "withdraw" }
-    if k == TRANSFER() { return "transfer" }
-    if k == INTEREST() { return "interest" }
+func kind_name(k:TxKind):string {
+    if k == TxKind.DEPOSIT { return "deposit" }
+    if k == TxKind.WITHDRAW { return "withdraw" }
+    if k == TxKind.TRANSFER { return "transfer" }
+    if k == TxKind.INTEREST { return "interest" }
     return "unknown"
 }
 
@@ -77,25 +67,25 @@ func adjust(accts:array<Account>, i:int, delta:int) {
 }
 
 func apply(accts:array<Account>, tx:Tx):Outcome {
-    if tx.amount <= 0 && tx.kind != INTEREST() {
+    if tx.amount <= 0 && tx.kind != TxKind.INTEREST {
         return rejected("amount must be positive")
     }
     let src:int = find(accts, tx.from)
     if src < 0 {
         return rejected("unknown account " + tx.from)
     }
-    if tx.kind == DEPOSIT() {
+    if tx.kind == TxKind.DEPOSIT {
         adjust(accts, src, tx.amount)
         return accepted("+" + tx.amount)
     }
-    if tx.kind == WITHDRAW() {
+    if tx.kind == TxKind.WITHDRAW {
         if accts[src].balance < tx.amount {
             return rejected("insufficient funds (" + accts[src].balance + " < " + tx.amount + ")")
         }
         adjust(accts, src, 0 - tx.amount)
         return accepted("-" + tx.amount)
     }
-    if tx.kind == TRANSFER() {
+    if tx.kind == TxKind.TRANSFER {
         let dst:int = find(accts, tx.to)
         if dst < 0 {
             return rejected("unknown account " + tx.to)
@@ -110,7 +100,7 @@ func apply(accts:array<Account>, tx:Tx):Outcome {
         adjust(accts, dst, tx.amount)
         return accepted("" + tx.amount + " -> #" + tx.to) // int + string is rejected (the language tour says it works)
     }
-    if tx.kind == INTEREST() {
+    if tx.kind == TxKind.INTEREST {
         // amount is the rate in basis points; interest is minted by the bank
         let interest:int = accts[src].balance * tx.amount / 10000
         adjust(accts, src, interest)
@@ -142,16 +132,16 @@ func main():int {
         Account{id: 103, owner: "carol", balance: 0, tx_count: 0}
     ]
     let txs:array<Tx> = [
-        Tx{kind: DEPOSIT(), from: 103, to: 0, amount: 250},
-        Tx{kind: WITHDRAW(), from: 102, to: 0, amount: 200},
-        Tx{kind: TRANSFER(), from: 101, to: 102, amount: 175},
-        Tx{kind: WITHDRAW(), from: 102, to: 0, amount: 200},
-        Tx{kind: TRANSFER(), from: 103, to: 104, amount: 10},
-        Tx{kind: DEPOSIT(), from: 101, to: 0, amount: -5},
-        Tx{kind: TRANSFER(), from: 101, to: 101, amount: 1},
-        Tx{kind: INTEREST(), from: 101, to: 0, amount: 250},
-        Tx{kind: TRANSFER(), from: 103, to: 101, amount: 250},
-        Tx{kind: WITHDRAW(), from: 103, to: 0, amount: 1}
+        Tx{kind: TxKind.DEPOSIT, from: 103, to: 0, amount: 250},
+        Tx{kind: TxKind.WITHDRAW, from: 102, to: 0, amount: 200},
+        Tx{kind: TxKind.TRANSFER, from: 101, to: 102, amount: 175},
+        Tx{kind: TxKind.WITHDRAW, from: 102, to: 0, amount: 200},
+        Tx{kind: TxKind.TRANSFER, from: 103, to: 104, amount: 10},
+        Tx{kind: TxKind.DEPOSIT, from: 101, to: 0, amount: -5},
+        Tx{kind: TxKind.TRANSFER, from: 101, to: 101, amount: 1},
+        Tx{kind: TxKind.INTEREST, from: 101, to: 0, amount: 250},
+        Tx{kind: TxKind.TRANSFER, from: 103, to: 101, amount: 250},
+        Tx{kind: TxKind.WITHDRAW, from: 103, to: 0, amount: 1}
     ]
 
     let opening:int = total(accts)
@@ -165,11 +155,11 @@ func main():int {
         let r:Outcome = apply(accts, tx)
         let after:int = total(accts)
         if r.ok {
-            if tx.kind == DEPOSIT() {
+            if tx.kind == TxKind.DEPOSIT {
                 deposits = deposits + tx.amount
-            } else if tx.kind == WITHDRAW() {
+            } else if tx.kind == TxKind.WITHDRAW {
                 withdrawals = withdrawals + tx.amount
-            } else if tx.kind == INTEREST() {
+            } else if tx.kind == TxKind.INTEREST {
                 minted = minted + after - before
             }
         } else {
