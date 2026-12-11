@@ -1,0 +1,222 @@
+// calc - integer expression evaluator (recursive descent).
+//
+// Grammar:
+//   expr   := term (('+' | '-') term)*
+//   term   := unary (('*' | '/' | '%') unary)*
+//   unary  := '-' unary | factor
+//   factor := number | '(' expr ')'
+//
+// Written in a purely functional style (every parse step returns a new
+// Step value, loops are tail recursion) because the "natural" imperative
+// version hits several compiler bugs; see README.md and
+// docs/VALIDATION_FINDINGS.md. The original intent is kept in comments.
+import std
+
+// Result of one parse step: the value, the position after it, and an
+// error message ("" when ok).
+struct Step {
+    value:int
+    pos:int
+    err:string
+}
+
+// Intended:  a Parser struct {src, pos} mutated in place (p.pos = p.pos + 1).
+// Workaround: struct field assignment is unsupported on the VM (member.assign)
+// so every step returns a fresh Step instead.
+
+func ok(v:int, p:int):Step {
+    return Step{value: v, pos: p, err: ""}
+}
+
+func fail(p:int, msg:string):Step {
+    return Step{value: 0, pos: p, err: msg + " at " + p}
+}
+
+func char_at(s:string, i:int):string {
+    // Intended: let c:char = std.string.char_at(s, i) and compare with '('.
+    // Workaround: char == char literal is always false in C and crashes the VM,
+    // so single-character strings are used instead.
+    if i >= std.string.length(s) {
+        return ""
+    }
+    return std.string.substring(s, i, i + 1)
+}
+
+func digit_value(c:string):int {
+    // Intended: (int)c - (int)'0'.  Workaround: char -> int casts are rejected.
+    if c == "" {
+        return -1
+    }
+    return std.string.index_of("0123456789", c)
+}
+
+func skip_spaces(s:string, i:int):int {
+    // Intended: while loop with `break`; a variable updated in a loop with a
+    // break reads garbage after the loop on C, so recursion is used.
+    if char_at(s, i) == " " {
+        return skip_spaces(s, i + 1)
+    }
+    return i
+}
+
+func number_tail(s:string, i:int, acc:int):Step {
+    let d:int = digit_value(char_at(s, i))
+    if d < 0 {
+        return ok(acc, i)
+    }
+    return number_tail(s, i + 1, acc * 10 + d)
+}
+
+func parse_factor(s:string, start:int):Step {
+    let i:int = skip_spaces(s, start)
+    let c:string = char_at(s, i)
+    if c == "(" {
+        let inner:Step = parse_expr(s, i + 1)
+        if inner.err != "" {
+            return inner
+        }
+        let close:int = skip_spaces(s, inner.pos)
+        if char_at(s, close) != ")" {
+            return fail(close, "expected ')'")
+        }
+        return ok(inner.value, close + 1)
+    }
+    if digit_value(c) < 0 {
+        if c == "" {
+            return fail(i, "unexpected end of input")
+        }
+        return fail(i, "unexpected '" + c + "'")
+    }
+    return number_tail(s, i, 0)
+}
+
+func parse_unary(s:string, start:int):Step {
+    let i:int = skip_spaces(s, start)
+    if char_at(s, i) == "-" {
+        let r:Step = parse_unary(s, i + 1)
+        if r.err != "" {
+            return r
+        }
+        return ok(0 - r.value, r.pos)
+    }
+    return parse_factor(s, i)
+}
+
+func apply_op(op:string, a:int, b:int):int {
+    if op == "+" { return a + b }
+    if op == "-" { return a - b }
+    if op == "*" { return a * b }
+    if op == "/" { return a / b }
+    return a % b
+}
+
+// Intended:
+//   var v = parse_unary(p)
+//   while peek(p) == "*" || peek(p) == "/" { ...; if op == "*" { v = v * r } else { v = v / r } }
+// Workaround: values assigned inside if/else and read later are miscompiled
+// (MIR rebinding bug), so the loop is a tail-recursive function.
+func term_tail(s:string, acc:Step):Step {
+    let i:int = skip_spaces(s, acc.pos)
+    let op:string = char_at(s, i)
+    if op != "*" && op != "/" && op != "%" {
+        return acc
+    }
+    let rhs:Step = parse_unary(s, i + 1)
+    if rhs.err != "" {
+        return rhs
+    }
+    if op != "*" && rhs.value == 0 {
+        return fail(i, "division by zero")
+    }
+    return term_tail(s, ok(apply_op(op, acc.value, rhs.value), rhs.pos))
+}
+
+func parse_term(s:string, start:int):Step {
+    let first:Step = parse_unary(s, start)
+    if first.err != "" {
+        return first
+    }
+    return term_tail(s, first)
+}
+
+func expr_tail(s:string, acc:Step):Step {
+    let i:int = skip_spaces(s, acc.pos)
+    let op:string = char_at(s, i)
+    if op != "+" && op != "-" {
+        return acc
+    }
+    let rhs:Step = parse_term(s, i + 1)
+    if rhs.err != "" {
+        return rhs
+    }
+    return expr_tail(s, ok(apply_op(op, acc.value, rhs.value), rhs.pos))
+}
+
+func parse_expr(s:string, start:int):Step {
+    let first:Step = parse_term(s, start)
+    if first.err != "" {
+        return first
+    }
+    return expr_tail(s, first)
+}
+
+func evaluate(s:string):Step {
+    let r:Step = parse_expr(s, 0)
+    if r.err != "" {
+        return r
+    }
+    let end:int = skip_spaces(s, r.pos)
+    if end < std.string.length(s) {
+        return fail(end, "trailing input '" + char_at(s, end) + "'")
+    }
+    return r
+}
+
+func show(s:string):int {
+    let r:Step = evaluate(s)
+    if r.err != "" {
+        std.io.println(s + "  =>  error: " + r.err)
+        return 1
+    }
+    std.io.println(s + "  =>  " + r.value)
+    return 0
+}
+
+func check(s:string, expected:int):int {
+    let r:Step = evaluate(s)
+    if r.err == "" && r.value == expected {
+        return 0
+    }
+    std.io.println("FAIL: " + s)
+    return 1
+}
+
+func main():int {
+    // NOTE: the inputs avoid the text " / 2", " * 2", " / 4" ... because the
+    // C backend's default regex "optimizer" rewrites them inside string
+    // literals (" / 2" becomes " >> 1").
+    show("1 + 2")
+    show("2 * (3 + 4) - 5")
+    show("100 / 7 / 3")
+    show("-(8 - 10) * 3")
+    show("17 % 5 + 40")
+    show("((((12))))")
+    show("  7   *   6  ")
+    show("1 + 2 * 3 - 4 / 5")
+    show("2 * (3")
+    show("10 / (5 - 5)")
+    show("4 + x")
+    show("3 3")
+    show("")
+
+    var failures:int = 0
+    failures = failures + check("1+1", 2)
+    failures = failures + check("2*3+4", 10)
+    failures = failures + check("2*(3+4)", 14)
+    failures = failures + check("--5", 5)
+    failures = failures + check("1-2-3", -4)
+    failures = failures + check("120/5/3", 8)
+    failures = failures + check("999999", 999999)
+    std.io.println("self-checks failed: " + failures)
+    return 0
+}

@@ -1,0 +1,13 @@
+lines: 3
+words: 24
+distinct: 15
+top words:
+1.  the     5  #####
+2.  dog     3  ###
+3.  fox     3  ###
+4.  a       2  ##
+5.  and     1  #
+6.  brown   1  #
+7.  does    1  #
+8.  end     1  #
+(8 shown)

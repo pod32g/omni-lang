@@ -1,0 +1,18 @@
+#1  deposit  acct 103 ok      +250
+#2  withdraw acct 102 REJECTED insufficient funds (120 < 200)
+#3  transfer acct 101 ok      175 -> #102
+#4  withdraw acct 102 ok      -200
+#5  transfer acct 103 REJECTED unknown account 104
+#6  deposit  acct 101 REJECTED amount must be positive
+#7  transfer acct 101 REJECTED transfer to same account
+#8  interest acct 101 ok      +8 interest
+#9  transfer acct 103 ok      250 -> #101
+#10 withdraw acct 103 REJECTED insufficient funds (0 < 1)
+
+statements:
+  101 alice  balance 583   (3 tx)
+  102 bob    balance 95    (2 tx)
+  103 carol  balance 0     (2 tx)
+opening 620 + deposits 250 - withdrawals 200 + interest 8 = 678
+closing 678, rejected 5
+balanced: true

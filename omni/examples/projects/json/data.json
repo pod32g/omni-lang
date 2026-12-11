@@ -1,0 +1,3 @@
+{"name": "OmniLang", "version": [0, 5, 1], "stable": false,
+ "maintainers": [{"id": 1, "handle": "pod32g", "langs": ["go", "c"]}, {"id": 2, "handle": "x\"y", "langs": []}],
+ "ratio": -12.5e-3, "meta": {}, "tags": null, "path": "a\\b\/c\u00e9"}
