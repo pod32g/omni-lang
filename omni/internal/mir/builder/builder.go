@@ -307,86 +307,16 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 	}
 }
 
-// lowerContainer lowers the target of a field store (`<container>.f = v`)
-// and returns its value plus a function that writes an updated value back to
-// where it came from. Structs are values (ADR-004): `a[i].f = v` and
-// `a.b.c = v` update a copy (the result of `index`/`member`), so the copy
-// must be stored back with index.assign / member.assign, up to the variable
-// at the root. Every sub-expression is evaluated exactly once. With
-// reference structs the write-back stores the same reference again and is
-// harmless. Only struct values are written back.
-func (fb *functionBuilder) lowerContainer(expr ast.Expr) (mirValue, func(mirValue) error, error) {
-	noStore := func(mirValue) error { return nil }
-	switch e := expr.(type) {
-	case *ast.IdentifierExpr:
-		if _, local := fb.env[e.Name]; !local {
-			if g, isGlobal := fb.mb.globals[e.Name]; isGlobal {
-				value := fb.emitGlobalLoad(g)
-				return value, func(v mirValue) error {
-					if g.Mutable && fb.isStructType(v.Type) {
-						fb.emitGlobalStore(g, v)
-					}
-					return nil
-				}, nil
-			}
-		}
-		// A struct variable is updated in place by member.assign.
-		value, err := fb.lowerExpr(e)
-		return value, noStore, err
-	case *ast.MemberExpr:
-		base, storeBase, err := fb.lowerContainer(e.Target)
-		if err != nil {
-			return mirValue{}, nil, err
-		}
-		fieldType := "int" // fallback when the base type is unknown, as in emitMemberAccess
-		if ft, ok := fb.fieldType(base.Type, e.Member); ok {
-			fieldType = ft
-		}
-		id := fb.fn.NextValue()
-		fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-			ID:   id,
-			Op:   "member",
-			Type: fieldType,
-			Operands: []mir.Operand{
-				valueOperand(base.ID, base.Type),
-				{Kind: mir.OperandLiteral, Literal: e.Member},
-			},
-		})
-		return mirValue{ID: id, Type: fieldType}, func(v mirValue) error {
-			if !fb.isStructType(v.Type) {
-				return nil
-			}
-			fb.emitMemberAssign(base, e.Member, v)
-			return storeBase(base)
-		}, nil
-	case *ast.IndexExpr:
-		// The array/map itself is shared storage, so it is not written back.
-		target, err := fb.lowerExpr(e.Target)
-		if err != nil {
-			return mirValue{}, nil, err
-		}
-		index, err := fb.lowerExpr(e.Index)
-		if err != nil {
-			return mirValue{}, nil, err
-		}
-		elem := fb.emitIndex(target, index)
-		return elem, func(v mirValue) error {
-			if !fb.isStructType(v.Type) {
-				return nil
-			}
-			fb.emitIndexAssign(target, index, v)
-			return nil
-		}, nil
-	default:
-		value, err := fb.lowerExpr(expr)
-		return value, noStore, err
-	}
-}
-
-// emitMemberAssign emits `structValue.field = rhs`.
-func (fb *functionBuilder) emitMemberAssign(structValue mirValue, field string, rhs mirValue) {
+// storeMember emits `structValue.field = rhs` for the lvalue target and, for
+// a nested target `a.b.c`, writes the updated copy of a.b back into a.
+// Structs are values (ADR-004), so the store into the copy produced by
+// `member %a, b` would otherwise be lost; with reference structs (hosted C,
+// VM) the write-back stores the same reference again and is harmless. The
+// write-back re-reads the chain, so it is only done when the chain starts at
+// a variable (re-evaluating a call would repeat its side effects).
+func (fb *functionBuilder) storeMember(target *ast.MemberExpr, structValue, rhs mirValue) error {
 	fieldType := rhs.Type // Default to RHS type
-	if ft, ok := fb.fieldType(structValue.Type, field); ok {
+	if ft, ok := fb.fieldType(structValue.Type, target.Member); ok {
 		fieldType = ft
 	}
 	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
@@ -394,25 +324,37 @@ func (fb *functionBuilder) emitMemberAssign(structValue mirValue, field string, 
 		Op:   "member.assign",
 		Type: fieldType,
 		Operands: []mir.Operand{
-			valueOperand(structValue.ID, structValue.Type), // struct object
-			{Kind: mir.OperandLiteral, Literal: field},     // field name
-			valueOperand(rhs.ID, rhs.Type),                 // value to assign
+			valueOperand(structValue.ID, structValue.Type),     // struct object
+			{Kind: mir.OperandLiteral, Literal: target.Member}, // field name
+			valueOperand(rhs.ID, rhs.Type),                     // value to assign
 		},
 	})
+	inner, nested := target.Target.(*ast.MemberExpr)
+	if !nested || !memberChainOfVariable(inner) {
+		return nil
+	}
+	if _, isStruct := fb.resolveStruct(structValue.Type); !isStruct {
+		return nil
+	}
+	parent, err := fb.lowerExpr(inner.Target)
+	if err != nil {
+		return err
+	}
+	return fb.storeMember(inner, parent, structValue)
 }
 
-// emitIndexAssign emits `target[index] = value`.
-func (fb *functionBuilder) emitIndexAssign(target, index, value mirValue) {
-	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-		ID:   fb.fn.NextValue(),
-		Op:   "index.assign",
-		Type: value.Type,
-		Operands: []mir.Operand{
-			valueOperand(target.ID, target.Type),
-			valueOperand(index.ID, index.Type),
-			valueOperand(value.ID, value.Type),
-		},
-	})
+// memberChainOfVariable reports whether e is v.f1.f2... for a variable v.
+func memberChainOfVariable(e *ast.MemberExpr) bool {
+	for {
+		switch t := e.Target.(type) {
+		case *ast.IdentifierExpr:
+			return true
+		case *ast.MemberExpr:
+			e = t
+		default:
+			return false
+		}
+	}
 }
 
 // lowerAssignment lowers `left = right` and returns the assigned value.
@@ -450,9 +392,9 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		fb.emitAssign(sym, rhs)
 		return rhs, nil
 	case *ast.MemberExpr:
-		// Struct field assignment: obj.field = value, where obj may itself
-		// be a field or element (a.b.c = v, a[i].f = v).
-		structValue, storeBack, err := fb.lowerContainer(target.Target)
+		// Struct field assignment: obj.field = value
+		// Lower the struct object
+		structValue, err := fb.lowerExpr(target.Target)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -461,8 +403,7 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if err != nil {
 			return mirValue{}, err
 		}
-		fb.emitMemberAssign(structValue, target.Member, rhs)
-		if err := storeBack(structValue); err != nil {
+		if err := fb.storeMember(target, structValue, rhs); err != nil {
 			return mirValue{}, err
 		}
 		return rhs, nil
@@ -480,7 +421,17 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if err != nil {
 			return mirValue{}, err
 		}
-		fb.emitIndexAssign(arrValue, idxValue, rhs)
+		assignID := fb.fn.NextValue()
+		fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+			ID:   assignID,
+			Op:   "index.assign",
+			Type: rhs.Type,
+			Operands: []mir.Operand{
+				valueOperand(arrValue.ID, arrValue.Type),
+				valueOperand(idxValue.ID, idxValue.Type),
+				valueOperand(rhs.ID, rhs.Type),
+			},
+		})
 		return rhs, nil
 	default:
 		return mirValue{}, fmt.Errorf("mir builder: unsupported assignment target type %T", left)
@@ -2033,11 +1984,7 @@ func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error
 	if err != nil {
 		return mirValue{}, err
 	}
-	return fb.emitIndex(target, index), nil
-}
 
-// emitIndex emits `target[index]`, typed by the target's element type.
-func (fb *functionBuilder) emitIndex(target, index mirValue) mirValue {
 	id := fb.fn.NextValue()
 
 	// Determine the element type based on the target type
@@ -2069,7 +2016,7 @@ func (fb *functionBuilder) emitIndex(target, index mirValue) mirValue {
 		},
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
-	return mirValue{ID: id, Type: elementType}
+	return mirValue{ID: id, Type: elementType}, nil
 }
 
 func splitGenericArgs(body string) []string {
