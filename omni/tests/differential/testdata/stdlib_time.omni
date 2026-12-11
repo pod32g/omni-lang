@@ -1,0 +1,17 @@
+// std.time: time_from_unix (UTC civil date) and now().
+import std
+
+func show(t:std.time.Time) {
+    std.io.println("" + t.year + "-" + t.month + "-" + t.day + " " + t.hour + ":" + t.minute + ":" + t.second)
+}
+
+func main():int {
+    show(std.time.time_from_unix(0))
+    show(std.time.time_from_unix(951782400))
+    show(std.time.time_from_unix(1700000000))
+    show(std.time.time_from_unix(-1))
+    show(std.time.time_from_unix(2147483647))
+    std.io.println(std.time.now().year >= 2024)
+    std.io.println(std.time.unix_timestamp() > 1700000000)
+    return 0
+}

@@ -1,18 +1,21 @@
 import std.file
+import std.os
 
 func main(): int {
+    // Scratch file next to the test; removed again at the end.
+    std.os.remove("file_io_scratch.txt")
     // Test file existence
-    let exists_result = file.exists("test.txt")
+    let exists_result = file.exists("file_io_scratch.txt")
     std.io.print("File exists: ")
     std.io.println(exists_result)
     
     // Test file size
-    let size_result = file.size("test.txt")
+    let size_result = file.size("file_io_scratch.txt")
     std.io.print("File size: ")
     std.io.println(size_result)
     
     // Test file operations
-    let handle = file.open("test.txt", "w")
+    let handle = file.open("file_io_scratch.txt", "w")
     std.io.print("File open handle: ")
     std.io.println(handle)
     
@@ -26,14 +29,14 @@ func main(): int {
         std.io.println(close_result)
         
         // Now check if file exists and get its size
-        let exists_after = file.exists("test.txt")
+        let exists_after = file.exists("file_io_scratch.txt")
         std.io.print("File exists after write: ")
         std.io.println(exists_after)
         
-        let size_after = file.size("test.txt")
+        let size_after = file.size("file_io_scratch.txt")
         std.io.print("File size after write: ")
         std.io.println(size_after)
     }
-    
+    std.os.remove("file_io_scratch.txt")
     return 0
 }

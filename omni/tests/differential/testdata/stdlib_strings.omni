@@ -1,0 +1,31 @@
+// std.string on both backends (docs/STDLIB.md): OmniLang bodies, runtime
+// encodings, split/join/repeat/replace and string_to_int/float.
+import std
+
+func main():int {
+    std.io.println("[" + std.string.trim_left("  \t hi  ") + "]")
+    std.io.println("[" + std.string.trim_right("  hi \n") + "]")
+    std.io.println("[" + std.string.trim_all(" a b\tc ") + "]")
+    std.io.println(std.string.to_title("hello wORLD  x"))
+    std.io.println(std.string.capitalize("omni"))
+    std.io.println(std.string.reverse("abc"))
+    std.io.println(std.string.equals_ignore_case("AbC", "aBc"))
+    std.io.println(std.string.compare_ignore_case("abc", "ABD"))
+    std.io.println(std.string.count_occurrences("a a aa", "a"))
+    std.io.println(std.string.count_lines("x\ny\n"))
+    std.io.println(std.string.count_words("  one two\tthree "))
+    std.io.println(std.string.encode_base64("foobar!"))
+    std.io.println(std.string.decode_base64("Zm9vYg=="))
+    std.io.println(std.string.encode_url("a b&c/é"))
+    std.io.println(std.string.decode_url("a+b%26c%2"))
+    std.io.println(std.string.escape_html("<a href='x'>&</a>"))
+    std.io.println(std.string.unescape_html("&lt;&amp;lt;&#39;"))
+    std.io.println(std.string.escape_json("q\"\\\n\t"))
+    std.io.println(std.string.escape_shell("it's"))
+    std.io.println(std.string.join(std.string.split("a,b,,c", ","), "|"))
+    std.io.println(std.string.repeat("ab", 3))
+    std.io.println(std.string.replace("aXbXc", "X", "--"))
+    std.io.println(std.string_to_int("-42") + 1)
+    std.io.println(std.string_to_float("2.5e3"))
+    return 0
+}

@@ -1,0 +1,33 @@
+// std.math on both backends. Float results print with the spec's shortest
+// round-trip formatting; the chosen inputs give identical results with the
+// C library and Go's math package.
+import std
+
+func main():int {
+    std.io.println(std.math.abs(-7))
+    std.io.println(std.math.max(3, 9) + std.math.min(3, 9))
+    std.io.println(std.math.gcd(84, 36))
+    std.io.println(std.math.lcm(4, 6))
+    std.io.println(std.math.factorial(10))
+    std.io.println(std.math.is_prime(97))
+    std.io.println(std.math.fibonacci(20))
+    std.io.println(std.math.pow_int(3, 5))
+    std.io.println(std.math.sqrt(2.0))
+    std.io.println(std.math.pow(2.0, 10.0))
+    std.io.println(std.math.floor(-1.5))
+    std.io.println(std.math.ceil(-1.5))
+    std.io.println(std.math.round(2.5))
+    std.io.println(std.math.round(-2.5))
+    std.io.println(std.math.trunc(-2.7))
+    std.io.println(std.math.cbrt(27.0))
+    std.io.println(std.math.log2(8.0))
+    std.io.println(std.math.log10(1000.0))
+    std.io.println(std.math.log(1.0))
+    std.io.println(std.math.exp(0.0))
+    std.io.println(std.math.sin(0.0))
+    std.io.println(std.math.cos(0.0))
+    std.io.println(std.math.atan2(0.0, -1.0))
+    std.io.println(std.math.tanh(0.0))
+    std.io.println(std.math.asin(1.0))
+    return 0
+}

@@ -104,6 +104,7 @@ func find_all(s:string, substr:string):array<int> {
 
 // matches checks if a string matches a regular expression pattern
 // [IMPLEMENTED] Implemented in runtime (POSIX regex)
+// @unimplemented: regular expressions have no implementation yet
 func matches(s:string, pattern:string):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -112,6 +113,7 @@ func matches(s:string, pattern:string):bool {
 
 // find_match returns the first match of a regular expression pattern
 // [IMPLEMENTED] Implemented in runtime (POSIX regex)
+// @unimplemented: regular expressions have no implementation yet
 func find_match(s:string, pattern:string):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -120,6 +122,7 @@ func find_match(s:string, pattern:string):string {
 
 // find_all_matches returns all matches of a regular expression pattern
 // [IMPLEMENTED] Implemented in runtime (POSIX regex, returns comma-separated positions)
+// @unimplemented: regular expressions have no implementation yet
 func find_all_matches(s:string, pattern:string):array<string> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -138,25 +141,41 @@ func trim(s:string):string {
     return ""
 }
 
-// trim_left removes leading whitespace
+// trim_left removes leading ASCII whitespace
 func trim_left(s:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return ""
+    var i:int = 0
+    let n:int = std.string.length(s)
+    while i < n && _is_space(std.string.char_at(s, i)) {
+        i = i + 1
+    }
+    return std.string.substring(s, i, n)
 }
 
 // trim_right removes trailing whitespace
 func trim_right(s:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return ""
+    var n:int = std.string.length(s)
+    while n > 0 && _is_space(std.string.char_at(s, n - 1)) {
+        n = n - 1
+    }
+    return std.string.substring(s, 0, n)
 }
 
-// trim_all removes all whitespace characters
+// trim_all removes every ASCII whitespace character
 func trim_all(s:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return ""
+    var out:string = ""
+    let n:int = std.string.length(s)
+    for i:int = 0; i < n; i++ {
+        if !_is_space(std.string.char_at(s, i)) {
+            out = out + std.string.substring(s, i, i + 1)
+        }
+    }
+    return out
+}
+
+// _is_space reports whether c is an ASCII whitespace character
+// (space, tab, newline, carriage return, vertical tab, form feed).
+func _is_space(c:char):bool {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
 }
 
 // to_upper converts a string to uppercase
@@ -173,25 +192,46 @@ func to_lower(s:string):string {
     return ""
 }
 
-// to_title converts a string to title case
+// to_title upper-cases the first byte of every whitespace-separated word and
+// lower-cases the rest (ASCII only)
 func to_title(s:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return ""
+    var out:string = ""
+    var start:bool = true
+    let n:int = std.string.length(s)
+    for i:int = 0; i < n; i++ {
+        let one:string = std.string.substring(s, i, i + 1)
+        if _is_space(std.string.char_at(s, i)) {
+            out = out + one
+            start = true
+        } else if start {
+            out = out + std.string.to_upper(one)
+            start = false
+        } else {
+            out = out + std.string.to_lower(one)
+        }
+    }
+    return out
 }
 
-// capitalize capitalizes the first character of a string
+// capitalize upper-cases the first byte of a string (ASCII only)
 func capitalize(s:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return ""
+    let n:int = std.string.length(s)
+    if n == 0 {
+        return s
+    }
+    return std.string.to_upper(std.string.substring(s, 0, 1)) + std.string.substring(s, 1, n)
 }
 
-// reverse reverses a string
+// reverse reverses the bytes of a string (multi-byte UTF-8 characters are
+// not preserved)
 func reverse(s:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return ""
+    var out:string = ""
+    var i:int = std.string.length(s)
+    while i > 0 {
+        out = out + std.string.substring(s, i - 1, i)
+        i = i - 1
+    }
+    return out
 }
 
 // ============================================================================
@@ -207,9 +247,7 @@ func equals(a:string, b:string):bool {
 
 // equals_ignore_case checks if two strings are equal ignoring case
 func equals_ignore_case(a:string, b:string):bool {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return false
+    return std.string.to_lower(a) == std.string.to_lower(b)
 }
 
 // compare compares two strings lexicographically
@@ -221,9 +259,7 @@ func compare(a:string, b:string):int {
 
 // compare_ignore_case compares two strings lexicographically ignoring case
 func compare_ignore_case(a:string, b:string):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return 0
+    return std.string.compare(std.string.to_lower(a), std.string.to_lower(b))
 }
 
 // ============================================================================
@@ -355,6 +391,7 @@ func replace_last(s:string, old:string, replacement:string):string {
 
 // replace_regex replaces all matches of a regular expression
 // [IMPLEMENTED] Implemented in runtime (POSIX regex)
+// @unimplemented: regular expressions have no implementation yet
 func replace_regex(s:string, pattern:string, replacement:string):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -376,7 +413,7 @@ func pad_left(s:string, length:int, pad_char:char):string {
     var pad_str:string = ""
     var i:int = 0
     while i < pad_count {
-        pad_str = pad_str + std.string.char_at(string(pad_char), 0)
+        pad_str = pad_str + pad_char
         i = i + 1
     }
     return std.string.concat(pad_str, s)
@@ -393,7 +430,7 @@ func pad_right(s:string, length:int, pad_char:char):string {
     var pad_str:string = ""
     var i:int = 0
     while i < pad_count {
-        pad_str = pad_str + std.string.char_at(string(pad_char), 0)
+        pad_str = pad_str + pad_char
         i = i + 1
     }
     return std.string.concat(s, pad_str)
@@ -413,12 +450,12 @@ func pad_center(s:string, length:int, pad_char:char):string {
     var right_str:string = ""
     var i:int = 0
     while i < left_pad {
-        left_str = left_str + std.string.char_at(string(pad_char), 0)
+        left_str = left_str + pad_char
         i = i + 1
     }
     i = 0
     while i < right_pad {
-        right_str = right_str + std.string.char_at(string(pad_char), 0)
+        right_str = right_str + pad_char
         i = i + 1
     }
     return std.string.concat(left_str, std.string.concat(s, right_str))
@@ -635,25 +672,57 @@ func escape_shell(s:string):string {
 // String Statistics
 // ============================================================================
 
-// count_occurrences counts occurrences of a substring
+// count_occurrences counts non-overlapping occurrences of substr (0 if substr
+// is empty)
 func count_occurrences(s:string, substr:string):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return 0
+    let m:int = std.string.length(substr)
+    if m == 0 {
+        return 0
+    }
+    var count:int = 0
+    var rest:string = s
+    var idx:int = std.string.index_of(rest, substr)
+    while idx >= 0 {
+        count = count + 1
+        rest = std.string.substring(rest, idx + m, std.string.length(rest))
+        idx = std.string.index_of(rest, substr)
+    }
+    return count
 }
 
-// count_lines counts the number of lines in a string
+// count_lines counts lines: 0 for "", otherwise the number of newlines, plus
+// one if the string does not end with a newline
 func count_lines(s:string):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return 0
+    let n:int = std.string.length(s)
+    if n == 0 {
+        return 0
+    }
+    var lines:int = 0
+    for i:int = 0; i < n; i++ {
+        if std.string.char_at(s, i) == '\n' {
+            lines = lines + 1
+        }
+    }
+    if std.string.char_at(s, n - 1) != '\n' {
+        lines = lines + 1
+    }
+    return lines
 }
 
-// count_words counts the number of words in a string
+// count_words counts maximal runs of non-whitespace bytes
 func count_words(s:string):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return 0
+    var words:int = 0
+    var in_word:bool = false
+    let n:int = std.string.length(s)
+    for i:int = 0; i < n; i++ {
+        if _is_space(std.string.char_at(s, i)) {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            words = words + 1
+        }
+    }
+    return words
 }
 
 // count_chars counts the number of characters in a string
@@ -744,7 +813,7 @@ func interpolate(template:string, variables:map<string, string>):string {
             }
             if found {
                 let var_name:string = std.string.substring(template, i + 2, j)
-                let var_value:string = std.collections.get(variables, var_name)
+                let var_value:string = variables[var_name]
                 result = std.string.concat(result, var_value)
                 i = j + 1
             } else {

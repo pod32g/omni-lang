@@ -1,0 +1,45 @@
+// std.array helpers: fresh arrays for append/prepend/insert/remove/slice/
+// concat/reverse, in-place fill/copy, index_of/contains, sorts, and
+// a slice-bounds panic.
+// exit: 101
+import std
+
+func show(label:string, a:array<int>) {
+    var s:string = label + ":"
+    for x in a {
+        s = s + " " + x
+    }
+    std.io.println(s)
+}
+
+func main():int {
+    let a:array<int> = [3, 1, 2]
+    let b:array<int> = std.array.append(a, 9)
+    show("a", a)
+    show("append", b)
+    show("prepend", std.array.prepend(a, 0))
+    show("insert", std.array.insert(a, 1, 7))
+    show("remove", std.array.remove(b, 0))
+    show("slice", std.array.slice(b, 1, 3))
+    show("concat", std.array.concat(a, b))
+    show("reverse", std.array.reverse(a))
+    std.io.println(std.array.index_of(b, 2))
+    std.io.println(std.array.index_of(b, 42))
+    std.io.println(std.array.contains(b, 9))
+    let c:array<int> = [0, 0, 0, 0]
+    std.array.fill(c, 5)
+    std.array.copy(a, c, 2)
+    show("fill+copy", c)
+    let xy:array<string> = ["x", "y"]
+    let w:array<string> = std.array.append(xy, "z")
+    std.io.println(std.array.index_of(w, "z"))
+    std.io.println(std.array.length(w) + len(w))
+    let f0:array<float> = [1.5]
+    let f:array<float> = std.array.append(f0, 2.25)
+    std.io.println(f[0] + f[1])
+    show("sorted", std.algorithms.insertion_sort([5, 2, 9, 1]))
+    show("bubble", std.algorithms.bubble_sort([5, 2, 9, 1]))
+    show("selection", std.algorithms.selection_sort([5, 2, 9, 1]))
+    show("slice-oob", std.array.slice(a, 2, 5))
+    return 0
+}

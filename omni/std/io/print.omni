@@ -27,6 +27,7 @@ func read_line():string {
 // read_line_async reads a line from standard input asynchronously
 // [PARTIAL] Returns a Promise but currently executes synchronously
 // The Promise is immediately resolved with the result.
+// @unimplemented(c): async I/O is only available on the VM
 async func read_line_async():string {
     // INTRINSIC: This function is wired to async I/O during compilation.
     // Currently implemented as synchronous (Promise is immediately resolved).

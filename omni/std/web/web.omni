@@ -89,6 +89,7 @@ func server_create(port:int, options:map<string, any>):Server {
 
 // server_listen starts the server listening on the configured port
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_listen(server:Server):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -97,6 +98,7 @@ func server_listen(server:Server):bool {
 
 // server_listen_tls starts an HTTPS server with TLS
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_listen_tls(server:Server, cert_file:string, key_file:string):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -105,6 +107,7 @@ func server_listen_tls(server:Server, cert_file:string, key_file:string):bool {
 
 // server_close stops the server and cleans up resources
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_close(server:Server) {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -112,6 +115,7 @@ func server_close(server:Server) {
 
 // server_graceful_shutdown gracefully shuts down the server
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_graceful_shutdown(server:Server, timeout:int) {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -225,6 +229,7 @@ func group_post(group:RouteGroup, pattern:string, handler:Handler) {
 }
 
 // group_use adds middleware to a route group
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func group_use(group:RouteGroup, middleware:Middleware) {
     // Add middleware to group (simplified)
 }
@@ -302,6 +307,7 @@ func context_html(ctx:Context, html:string):Context {
 
 // context_file sends a file response
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func context_file(ctx:Context, path:string):Context {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -341,6 +347,7 @@ func context_body(ctx:Context):string {
 
 // context_body_json parses the request body as JSON
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func context_body_json(ctx:Context):any {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -349,6 +356,7 @@ func context_body_json(ctx:Context):any {
 
 // context_body_form parses the request body as form data
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func context_body_form(ctx:Context):map<string, string> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -357,6 +365,7 @@ func context_body_form(ctx:Context):map<string, string> {
 
 // context_files gets uploaded files
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func context_files(ctx:Context):array<UploadedFile> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -364,12 +373,14 @@ func context_files(ctx:Context):array<UploadedFile> {
 }
 
 // context_set_state sets a value in the context state
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func context_set_state(ctx:Context, key:string, value:any):Context {
     // Would need proper map handling for any type
     return ctx
 }
 
 // context_get_state gets a value from the context state
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func context_get_state(ctx:Context, key:string):any {
     // Would need proper map handling for any type
     return nil
@@ -380,16 +391,19 @@ func context_get_state(ctx:Context, key:string):any {
 // ============================================================================
 
 // server_use adds global middleware
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_use(server:Server, middleware:Middleware) {
     // Add middleware to server (simplified)
 }
 
 // server_use_before adds pre-route middleware
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_use_before(server:Server, middleware:Middleware) {
     // Add middleware before routes
 }
 
 // server_use_after adds post-route middleware
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_use_after(server:Server, middleware:Middleware) {
     // Add middleware after routes
 }
@@ -446,6 +460,7 @@ func middleware_multipart_parser(ctx:Context, max_size:int):Middleware {
 }
 
 // middleware_static_impl serves static files
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func middleware_static_impl(ctx:Context):Context {
     // Serve static files (would use omni_file_read_binary)
     return ctx
@@ -476,6 +491,7 @@ func template_load(path:string):string {
 }
 
 // template_cache_enable enables template caching
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func template_cache_enable(enable:bool) {
     // Enable/disable template caching
 }
@@ -486,6 +502,7 @@ func template_cache_enable(enable:bool) {
 
 // server_websocket registers a WebSocket route
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func server_websocket(server:Server, pattern:string, handler:(Context, WebSocket) -> void) {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -493,6 +510,7 @@ func server_websocket(server:Server, pattern:string, handler:(Context, WebSocket
 
 // websocket_send sends a text message
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func websocket_send(ws:WebSocket, data:string) {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -500,6 +518,7 @@ func websocket_send(ws:WebSocket, data:string) {
 
 // websocket_receive receives a text message
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func websocket_receive(ws:WebSocket):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -508,6 +527,7 @@ func websocket_receive(ws:WebSocket):string {
 
 // websocket_close closes the WebSocket connection
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func websocket_close(ws:WebSocket, code:int, reason:string) {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -519,6 +539,7 @@ func websocket_close(ws:WebSocket, code:int, reason:string) {
 
 // validate_string validates a string value
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func validate_string(value:string, pattern:string, min_len:int, max_len:int):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -527,6 +548,7 @@ func validate_string(value:string, pattern:string, min_len:int, max_len:int):boo
 
 // validate_int validates an integer value
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func validate_int(value:string, min:int, max:int):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -535,6 +557,7 @@ func validate_int(value:string, min:int, max:int):bool {
 
 // validate_email validates an email address
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func validate_email(email:string):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -543,6 +566,7 @@ func validate_email(email:string):bool {
 
 // validate_url validates a URL
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func validate_url(url:string):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -551,6 +575,7 @@ func validate_url(url:string):bool {
 
 // sanitize_html sanitizes HTML to prevent XSS
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func sanitize_html(html:string):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -559,6 +584,7 @@ func sanitize_html(html:string):string {
 
 // sanitize_sql escapes SQL to prevent injection
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func sanitize_sql(sql:string):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -577,39 +603,46 @@ func validate_request(ctx:Context, rules:map<string, map<string, any>>):map<stri
 // ============================================================================
 
 // test_client_create creates a test client for the server
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func test_client_create(server:Server):any {
     // Create test client
     return nil
 }
 
 // test_client_get makes a GET request
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func test_client_get(client:any, path:string, headers:map<string, string>):any {
     // Make GET request
     return nil
 }
 
 // test_client_post makes a POST request
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func test_client_post(client:any, path:string, body:string, headers:map<string, string>):any {
     // Make POST request
     return nil
 }
 
 // test_response_status gets the response status code
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func test_response_status(resp:any):int {
     return 0
 }
 
 // test_response_body gets the response body
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func test_response_body(resp:any):string {
     return ""
 }
 
 // test_response_headers gets the response headers
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func test_response_headers(resp:any):map<string, string> {
     return {}
 }
 
 // test_response_json parses the JSON response
+// @unimplemented(vm): the web server runtime is only available in compiled programs
 func test_response_json(resp:any):any {
     return nil
 }

@@ -128,6 +128,12 @@ string early, and C's greedy `\x` parsing misreads `"\x41B"`.
   panics:
   * `panic: integer division by zero`. Raised by `/` and `%` on integer types.
   * `panic: index out of range [i] with length n`. Raised by array indexing.
+  * `panic: slice bounds out of range [lo:hi] with length n`. Raised by
+    `std.array.slice`.
+  * `panic: std.string_to_int: invalid integer "s"` and
+    `panic: std.string_to_float: invalid float "s"`. Raised when the input is
+    not a complete decimal integer in `int` range or a float literal. Leading
+    and trailing spaces are not allowed.
 
 ## 7. Evaluation order
 

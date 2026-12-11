@@ -1,0 +1,24 @@
+// std.collections map<string, int> functions; keys/values in key order.
+import std
+
+func main():int {
+    let m:map<string, int> = {"b": 2, "a": 1}
+    std.collections.set(m, "c", 3)
+    std.io.println(std.collections.size(m))
+    std.io.println(std.collections.get(m, "c") + std.collections.get(m, "zz"))
+    std.io.println(std.collections.has(m, "a"))
+    std.io.println(std.collections.remove(m, "a"))
+    std.io.println(std.collections.remove(m, "a"))
+    let ks:array<string> = std.collections.keys(m)
+    let vs:array<int> = std.collections.values(m)
+    std.io.println(ks[0] + ks[1] + " " + vs[0] + vs[1])
+    let other:map<string, int> = {"c": 30, "d": 4}
+    let merged:map<string, int> = std.collections.merge(m, other)
+    std.io.println(std.collections.size(merged))
+    std.io.println(std.collections.get(merged, "c"))
+    let cp:map<string, int> = std.collections.copy(m)
+    std.collections.clear(m)
+    std.io.println(std.collections.size(m))
+    std.io.println(std.collections.size(cp))
+    return 0
+}

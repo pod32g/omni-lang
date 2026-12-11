@@ -1,0 +1,18 @@
+a: 3 1 2
+append: 3 1 2 9
+prepend: 0 3 1 2
+insert: 3 7 1 2
+remove: 1 2 9
+slice: 1 2
+concat: 3 1 2 3 1 2 9
+reverse: 2 1 3
+2
+-1
+true
+fill+copy: 3 1 5 5
+2
+6
+3.75
+sorted: 1 2 5 9
+bubble: 1 2 5 9
+selection: 1 2 5 9

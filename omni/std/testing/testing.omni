@@ -4,71 +4,85 @@ struct Suite {
     id:int
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func suite():Suite {
     // intrinsic
     return Suite{ id: 0 }
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func expect(state:Suite, name:string, condition:bool, message:string):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func pass(state:Suite, name:string):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func fail(state:Suite, name:string, message:string):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_int(state:Suite, name:string, expected:int, actual:int):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_bool(state:Suite, name:string, expected:bool, actual:bool):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_string(state:Suite, name:string, expected:string, actual:string):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_float(state:Suite, name:string, expected:float, actual:float):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_float_precision(state:Suite, name:string, expected:float, actual:float, precision:int):Suite {
     // intrinsic
     return state
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func total(state:Suite):int {
     // intrinsic
     return 0
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func failures(state:Suite):int {
     // intrinsic
     return 0
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func summary(state:Suite):int {
     // intrinsic
     return 0
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func passed(state:Suite):bool {
     // intrinsic
     return false
 }
 
+// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func exit(state:Suite) {
     // intrinsic
 }
