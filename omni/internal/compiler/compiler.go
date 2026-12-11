@@ -103,8 +103,12 @@ func Compile(cfg Config) error {
 				return fmt.Errorf("vm backend: emit option %q not supported", emit)
 			}
 		case "clift":
-			if emit != "obj" && emit != "exe" && emit != "binary" && emit != "asm" {
-				return fmt.Errorf("clift backend: emit option %q not supported", emit)
+			// The Cranelift backend is experimental and only produces object
+			// files. exe/asm used to silently rebuild the program with the C
+			// backend, so the "Cranelift" executable contained no Cranelift
+			// code at all.
+			if emit != "obj" {
+				return fmt.Errorf("clift backend (experimental): only -emit obj is supported; use -backend c for %s output", emit)
 			}
 		case "c":
 			if emit != "exe" && emit != "asm" && emit != "c" {
