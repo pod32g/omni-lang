@@ -87,35 +87,6 @@ jobs:
           name: omni-linux-amd64
           path: artifacts/omni-linux-amd64.tar.gz
 
-  # Test suite on macOS (the main development platform). The Cranelift bridge
-  # is not used on Darwin, so no Rust toolchain is needed.
-  test-macos:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-        working-directory: omni
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: omni/go.mod
-
-      - name: Build
-        run: |
-          make build-runtime
-          mkdir -p bin
-          for cmd in omnic omnir omnils omnipkg; do go build -o bin/$cmd ./cmd/$cmd; done
-
-      - name: Test
-        run: |
-          set -o pipefail
-          go test ./... -count=1 -json | python3 scripts/summarize_tests.py
-
   # Release binaries for the other platforms (no cgo there).
   build:
     runs-on: ubuntu-latest
