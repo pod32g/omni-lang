@@ -1,188 +1,52 @@
-# Binary Object Generation Analysis
+# Binary generation
 
-## Overview
-This document analyzes OmniLang's binary object generation capabilities across different backends and emission formats.
+> Updated December 2026. An earlier version of this file (an analysis from
+> before the 2026 work) described Windows support, a working Cranelift
+> backend on Linux and missing cross-compilation; those statements are no
+> longer accurate and were removed. See git history for the old text.
 
-## Current Binary Generation Support
+Current references: [`docs/api/c-backend.md`](docs/api/c-backend.md),
+[`docs/platforms.md`](docs/platforms.md),
+[`docs/freestanding.md`](docs/freestanding.md),
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
-### 1. C Backend (Primary) [WORKING]
+## Backends and outputs
 
-#### Supported Emission Formats:
-- **`exe`** - Native executable (default)
-- **`asm`** - Assembly source code
+| Backend | Output (`-emit`) | Status |
+|---|---|---|
+| C (`-backend c`, default), hosted targets | `exe` (default), `c`, `asm` | primary backend; `obj`/`binary` are rejected for hosted targets |
+| C, freestanding (`*-unknown-none`) | `obj` (default) | ELF relocatable object, no libc or runtime |
+| VM (`-backend vm`) | `mir` | MIR text; programs run with `omnir` |
+| Cranelift (`-backend clift`) | `obj` | experimental placeholder (a handful of opcodes, ADR-003); not available on macOS |
 
-#### Binary Generation Process:
-1. **MIR → C Code**: MIR is translated to C source code
-2. **C Compilation**: GCC compiles C code with runtime linking
-3. **Runtime Linking**: Links with `omni_rt.c` (runtime library)
-4. **Platform Support**: Cross-platform (Windows, macOS, Linux)
-5. **Architecture Support**: x86_64, ARM64, and others
+Pipeline: source → AST → type checker → MIR → MIR passes → C → system C
+compiler (or zig/clang for cross targets) + runtime → executable.
 
-#### Features:
-- [YES] **Optimization levels**: O0, O1, O2, O3, Os (size optimization)
-- [YES] **Debug symbols**: `-g` flag support with `-debug` option
-- [YES] **Platform-specific flags**: Automatic OS/arch detection
-- [YES] **Runtime integration**: Automatic linking with runtime library
-- [YES] **Clean compilation**: Temporary files cleaned up
+## Hosted executables
 
-#### Example:
-```bash
-omnic hello.omni                    # → hello (executable)
-omnic -emit asm hello.omni          # → hello.s (assembly)
-omnic -O O3 -debug hello.omni       # → optimized with debug symbols
-```
+* **Size**: a hello world is about 164–180 KB at `-O O0` and about 130 KB
+  at `-O O2`/`Os` on arm64 macOS (it was 7.97 MB before a 7.7 MB table was
+  removed from the data segment).
+* **Dependencies**: the runtime is linked statically into every executable;
+  on macOS the only dynamic dependency is `libSystem`.
+* **Compile time**: about 0.1 s per executable, because the runtime object
+  is compiled once and cached in `os.UserCacheDir()/omni/runtime`
+  (`OMNI_NO_RUNTIME_CACHE=1` disables the cache).
+* **Optimization**: `-O O0` (default) to `O3`, `Os`; passed to the C
+  compiler and to the MIR optimizer.
+* **Debug info**: `-g` passes `-g` to the C compiler.
+* **Static linking**: `-static` on Linux; always on for `*-linux-musl`;
+  rejected on macOS.
+* **Cross-compilation**: `-target x86_64-linux-gnu|aarch64-linux-gnu|
+  x86_64-linux-musl|aarch64-linux-musl|x86_64-apple-darwin` (needs zig, or
+  clang with `OMNI_SYSROOT`); verified by running the binaries in Docker and
+  under Rosetta.
+* **Windows**: not supported (the runtime needs POSIX headers).
+* **Shared libraries**: not supported.
 
-### 2. Cranelift Backend (Experimental) [PARTIAL]
+## Freestanding objects
 
-#### Supported Emission Formats:
-- **`obj`** - Object file (default)
-- **`exe`** - Executable
-- **`binary`** - Raw binary
-- **`asm`** - Assembly source code
-
-#### Current Status:
-- **Linux**: [YES] Working (uses native Cranelift Rust library)
-- **macOS**: [NO] Not available (placeholder implementation)
-- **Windows**: [NO] Not available (placeholder implementation)
-
-#### Implementation:
-- **Linux**: Uses `omni_clift_compile_to_object()` from Rust library
-- **macOS/Windows**: Creates placeholder files with JSON content
-
-#### Example:
-```bash
-omnic -backend clift hello.omni     # → hello.o (object file)
-omnic -backend clift -emit exe hello.omni  # → hello (executable)
-```
-
-### 3. VM Backend [NO BINARY GENERATION]
-
-#### Supported Emission Formats:
-- **`mir`** - MIR intermediate representation only
-
-#### Limitation:
-- VM backend only generates MIR files, not binary objects
-- Designed for interpretation, not compilation
-
-## Binary Generation Architecture
-
-### C Backend Pipeline:
-```
-OmniLang Source → AST → MIR → C Code → GCC → Native Binary
-```
-
-### Cranelift Backend Pipeline:
-```
-OmniLang Source → AST → MIR → JSON → Cranelift → Native Object/Executable
-```
-
-### VM Backend Pipeline:
-```
-OmniLang Source → AST → MIR → MIR File (no binary generation)
-```
-
-## Runtime Integration
-
-### Runtime Library (`omni_rt.c`):
-- **Standard library functions**: I/O, math, string operations
-- **Memory management**: Basic allocation/deallocation
-- **Platform abstraction**: OS-specific implementations
-- **Automatic linking**: Integrated into compilation process
-
-### Runtime Features:
-- [YES] **Cross-platform**: Windows, macOS, Linux support
-- [YES] **Architecture support**: x86_64, ARM64, and others
-- [YES] **Standard library**: Basic I/O and math functions
-- [PARTIAL] **Memory management**: Basic implementation
-- [NO] **Garbage collection**: Not implemented
-
-## Platform Support Matrix
-
-| Platform | C Backend | Cranelift Backend | VM Backend |
-|----------|-----------|-------------------|------------|
-| **Linux** | [YES] Full | [YES] Full | [YES] MIR only |
-| **macOS** | [YES] Full | [NO] Placeholder | [YES] MIR only |
-| **Windows** | [YES] Full | [NO] Placeholder | [YES] MIR only |
-
-## Optimization Support
-
-### C Backend Optimizations:
-- [YES] **GCC optimization levels**: O0, O1, O2, O3, Os
-- [YES] **Debug symbols**: DWARF debug information
-- [YES] **Platform-specific optimizations**: Architecture-specific flags
-- [YES] **Size optimization**: Os flag for smaller binaries
-
-### Cranelift Backend Optimizations:
-- [YES] **Native optimizations**: Built into Cranelift
-- [YES] **Target-specific**: Architecture-specific optimizations
-- [PARTIAL] **Limited control**: Optimization level control not exposed
-
-## Missing Binary Generation Features
-
-### 1. Static Linking [MISSING]
-- **Status**: Not implemented
-- **Impact**: Binaries require runtime library
-- **Fix needed**: Static linking support
-
-### 2. Dynamic Libraries (.so/.dll) [MISSING]
-- **Status**: Not implemented
-- **Impact**: No shared library generation
-- **Fix needed**: Dynamic library support
-
-### 3. Cross-Compilation [MISSING]
-- **Status**: Not implemented
-- **Impact**: Can only compile for current platform
-- **Fix needed**: Cross-compilation support
-
-### 4. Binary Size Optimization [PARTIAL]
-- **Status**: Basic size optimization (Os flag)
-- **Impact**: No advanced size optimization
-- **Fix needed**: Advanced size optimization
-
-### 5. Binary Analysis Tools [MISSING]
-- **Status**: Not implemented
-- **Impact**: No binary analysis capabilities
-- **Fix needed**: Binary analysis tools
-
-## Performance Characteristics
-
-### C Backend:
-- **Compilation speed**: Fast (leverages GCC)
-- **Binary size**: Medium (includes runtime)
-- **Runtime performance**: Good (native code)
-- **Startup time**: Fast
-
-### Cranelift Backend:
-- **Compilation speed**: Medium (Rust compilation)
-- **Binary size**: Small (native code generation)
-- **Runtime performance**: Excellent (optimized native code)
-- **Startup time**: Fast
-
-### VM Backend:
-- **Compilation speed**: Very fast (no binary generation)
-- **Binary size**: N/A (MIR files)
-- **Runtime performance**: Slower (interpreted)
-- **Startup time**: Medium (MIR loading)
-
-## Recommendations
-
-### Immediate Improvements:
-1. **Complete Cranelift backend** - Fix macOS/Windows support
-2. **Add static linking** - Remove runtime dependency
-3. **Improve binary size** - Better size optimization
-
-### Medium-term Goals:
-4. **Add dynamic library support** - .so/.dll generation
-5. **Implement cross-compilation** - Target different platforms
-6. **Add binary analysis tools** - Size analysis, symbol inspection
-
-### Long-term Goals:
-7. **Advanced optimizations** - LTO, PGO, etc.
-8. **Custom runtime** - Optimized runtime library
-9. **Binary packaging** - Distribution packages
-
-## Conclusion
-
-OmniLang has **solid binary generation capabilities** through the C backend, with **good platform support** and **optimization options**. The Cranelift backend shows promise but needs completion for macOS/Windows. The main gaps are in **static linking**, **dynamic libraries**, and **cross-compilation** support.
-
-The C backend provides a **reliable foundation** for binary generation, while the Cranelift backend offers **better performance** when fully implemented. The VM backend is designed for interpretation rather than binary generation.
+`omnic -target x86_64-unknown-none` / `aarch64-unknown-none` (or
+`-freestanding`) produce ELF objects whose only undefined symbols are the
+program's `extern` declarations. Example kernels boot in QEMU on both
+architectures (`omni/examples/baremetal`).

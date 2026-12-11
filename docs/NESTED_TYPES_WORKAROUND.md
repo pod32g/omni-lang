@@ -1,96 +1,52 @@
-# Nested Generic Types - FULLY SUPPORTED! 
+# Nested generic types
 
-##  **COMPLETE SUCCESS!**
+**Status (December 2026): no workaround is needed for nested arrays.** The
+parser splits `>>` into two `>` when it closes nested generics in
+declarations, parameter lists and struct literal type arguments
+([spec/grammar.md](spec/grammar.md#types)), so
+`array<array<int>>` parses as written. Nested **maps** and arrays of maps
+do not work yet (see below); this is a type checker / backend limitation,
+not a parsing one, and type aliases do not help.
 
-OmniLang now has **full support for nested generic types**! The parser correctly handles `>>` tokens in generic contexts.
-
-## What Works Now
-
-```omni
-//  All of these work perfectly now!
-let matrix:array<array<int>> = [[1, 2], [3, 4]]
-let nested_map:map<string, map<string, int>> = {"user": {"age": 25}}
-let complex:array<map<string, array<int>>> = [{"key": [1, 2, 3]}]
-
-//  Even deeply nested structures work
-let cube:array<array<array<int>>> = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
-let deep_map:map<string, map<string, map<string, int>>> = {
-    "level1": {
-        "level2": {
-            "level3": 42
-        }
-    }
-}
-```
-
-## Implementation Details
-
-###  **Parser Enhancement**
-- **Token Transformation**: Implemented `transformTokensForNestedGenerics()` function
-- **Context-Aware Parsing**: Converts `>>` to two `>` tokens in generic contexts
-- **Generic Depth Tracking**: Properly tracks nesting levels
-
-###  **Type System Support**
-- **Nested Type Resolution**: Type checker handles arbitrarily nested types
-- **Type Aliases**: Work perfectly with nested types
-- **Complex Combinations**: Supports arrays of maps, maps of arrays, etc.
-
-###  **MIR Support**
-- **SSA-Based IR**: Naturally handles nested data structures
-- **Type Propagation**: Correctly propagates nested type information
-
-## Type Aliases for Readability
+## What works (both backends)
 
 ```omni
-//  Use type aliases for complex nested types
+import std.io as io
+
 type IntArray = array<int>
 type Matrix = array<IntArray>
-type Cube = array<Matrix>
 
-type UserData = map<string, int>
-type UserDatabase = map<string, UserData>
-
-func main() {
-    let matrix:Matrix = [[1, 2], [3, 4]]
-    let users:UserDatabase = {"alice": {"age": 25, "score": 100}}
+func main():int {
+    let matrix:array<array<int>> = [[1, 2], [3, 4]]
+    io.println(matrix[1][0])
+    let cube:array<array<array<int>>> = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+    io.println(cube[1][1][0])
+    let m2:Matrix = [[5, 6], [7, 8]]
+    io.println(m2[0][1] + len(m2))
+    return 0
 }
 ```
 
-## Examples
+Output:
 
-### Matrices and Multi-dimensional Arrays
-```omni
-let matrix:array<array<int>> = [[1, 2, 3], [4, 5, 6]]
-let cube:array<array<array<int>>> = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+```
+3
+7
+8
 ```
 
-### Nested Maps and Hierarchical Data
-```omni
-let config:map<string, map<string, string>> = {
-    "database": {"host": "localhost", "port": "5432"},
-    "cache": {"size": "100MB", "ttl": "3600"}
-}
-```
+## What does not work yet
 
-### Complex Data Structures
-```omni
-let analytics:array<map<string, array<map<string, int>>>> = [
-    {
-        "users": [
-            {"active": 100, "inactive": 50},
-            {"premium": 25, "free": 75}
-        ]
-    }
-]
-```
+* `map<string, map<string, int>>` with a nested map literal: the VM fails at
+  run time (`map.init: invalid map type ...`) and the C backend generates C
+  that does not compile.
+* `array<map<string, array<int>>>` initialised from a literal is rejected by
+  the type checker (`cannot assign []<map<string, []<int>>> to
+  array<map<string, array<int>>>`).
 
-## Status: COMPLETE 
+* `map<string, S>` with a struct value type works on the VM, but the C
+  backend reports `unsupported map get operation for type: map<string,S>`.
 
--  Parser enhancement to handle `>>` in generic contexts
--  Type system updates for nested type resolution  
--  MIR support for nested data structure operations
--  Runtime support for nested collections
--  Comprehensive testing and examples
-
-**Nested data structures are now fully functional in OmniLang!**
-
+Until these are fixed, use a flat map with composite keys
+(`let ages:map<string,int> = {"alice.age": 25}`), which works on both
+backends. A struct field may itself be a map (`struct User { attrs:map<string,int> }`).
