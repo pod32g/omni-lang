@@ -328,7 +328,7 @@ func TestLogicalOr(t *testing.T) {
 func TestStringOperations(t *testing.T) {
 	testFile := "new_features/test_string_operations_comprehensive.omni"
 
-	expectStdout(t, "vm", testFile, "String length: 13\nConcatenation: Hello, World!\nSubstring (0,5): Hello\nChar at 0: 72\nStarts with 'Hello': true\nEnds with 'World!': true\nContains 'World': true\nIndex of 'World': 7\nLast index of 'l': 10\nTrim result: 'Hello World'\nTo upper: HELLO, WORLD!\nTo lower: hello, world!\nString equals: true\nString compare (Apple vs Banana): -1")
+	expectStdout(t, "vm", testFile, "String length: 13\nConcatenation: Hello, World!\nSubstring (0,5): Hello\nChar at 0: H\nStarts with 'Hello': true\nEnds with 'World!': true\nContains 'World': true\nIndex of 'World': 7\nLast index of 'l': 10\nTrim result: 'Hello World'\nTo upper: HELLO, WORLD!\nTo lower: hello, world!\nString equals: true\nString compare (Apple vs Banana): -1")
 }
 
 func TestMathUtilities(t *testing.T) {

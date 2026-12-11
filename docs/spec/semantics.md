@@ -62,9 +62,14 @@ This applies to `std.io.print`/`println`, string concatenation (`"x=" + v`)
 and string interpolation.
 
 * `int`, `long`, `byte`: decimal.
-* `char`: today this is the decimal code point (`"c=" + 'A'` is `"c=65"`).
-  The existing e2e tests lock this in. Printing the character instead is
-  an open language decision.
+* `char`: the character itself, i.e. the UTF-8 encoding of its code point
+  (`"c=" + 'A'` is `"c=A"`, `println('é')` prints `é`). Invalid code points
+  print as U+FFFD. This is a spec decision. Earlier builds printed the
+  decimal code point, and the e2e expectation changed with the decision.
+  `std.string.char_at(s, i)` returns the byte at index `i` as a code point
+  (0..255), or `'\0'` when `i` is out of range. Chars compare by code point.
+  Converting between char and integers needs `(int)c` / `(char)n`, which
+  the checker does not accept yet.
 * `bool`: `true` / `false`.
 * `float`/`double`: the shortest of `%.15g`, `%.16g`, `%.17g` (C `printf`
   semantics) that parses back to the same value. So `0.1` prints as `0.1`,
@@ -94,15 +99,14 @@ string early, and C's greedy `\x` parsing misreads `"\x41B"`.
 ## 7. Evaluation order
 
 `&&` and `||` must short-circuit: the right operand is evaluated only when
-the left operand does not determine the result. **Known issue:** the MIR
-builder currently evaluates both operands (see
-`omni/tests/differential/testdata/short_circuit.omni`).
+the left operand does not determine the result.
 
 ## 8. Conformance testing
 
 `go test ./tests/differential` (in `omni/`) runs `testdata/*.omni` (with
 `.stdout`/`.stderr` goldens taken from this document) and a curated list of
-existing programs on the VM and on the C backend at -O0 and -O2. It also runs
+existing programs on the VM (MIR -O0 and -O2) and on the C backend (-O0 and
+-O2). It also runs
 seeded random programs whose expected output is computed from this document.
 Environment variables:
 
@@ -110,7 +114,5 @@ Environment variables:
 * `OMNI_DIFF_SEED` (first seed)
 * `OMNI_DIFF_FAILDIR` (where failing programs are written)
 * `OMNI_DIFF_SANITIZE=1` (compile C with `-fsanitize=address,undefined`)
-* `OMNI_DIFF_BRANCH_ASSIGN=1` (also generate assignments inside `if`
-  branches, which hits a known MIR builder issue)
 
 `OMNI_CFLAGS` appends flags to every C compiler invocation made by `omnic`.

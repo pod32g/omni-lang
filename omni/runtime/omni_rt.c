@@ -316,11 +316,12 @@ char* omni_substring(const char* str, int32_t start, int32_t end) {
     return result;
 }
 
-char omni_char_at(const char* str, int32_t index) {
+// Returns the byte at index as a code point (0..255), or 0 when out of range.
+int32_t omni_char_at(const char* str, int32_t index) {
     if (!str || index < 0 || index >= (int32_t)strlen(str)) {
-        return '\0';
+        return 0;
     }
-    return str[index];
+    return (unsigned char)str[index];
 }
 
 int32_t omni_starts_with(const char* str, const char* prefix) {
@@ -544,6 +545,37 @@ char* omni_long_to_string(int64_t value) {
     if (str) {
         snprintf(str, 32, "%lld", (long long)value);
     }
+    return str;
+}
+
+// UTF-8 encoding of a char (Unicode code point); invalid code points become
+// U+FFFD. Mirrors Go's string(rune) used by the VM.
+char* omni_char_to_string(int32_t cp) {
+    char* str = malloc(5);
+    if (!str) {
+        return str;
+    }
+    if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        cp = 0xFFFD;
+    }
+    uint32_t c = (uint32_t)cp;
+    int n = 0;
+    if (c < 0x80) {
+        str[n++] = (char)c;
+    } else if (c < 0x800) {
+        str[n++] = (char)(0xC0 | (c >> 6));
+        str[n++] = (char)(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+        str[n++] = (char)(0xE0 | (c >> 12));
+        str[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+        str[n++] = (char)(0x80 | (c & 0x3F));
+    } else {
+        str[n++] = (char)(0xF0 | (c >> 18));
+        str[n++] = (char)(0x80 | ((c >> 12) & 0x3F));
+        str[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+        str[n++] = (char)(0x80 | (c & 0x3F));
+    }
+    str[n] = '\0';
     return str;
 }
 

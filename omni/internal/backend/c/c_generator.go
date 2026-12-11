@@ -2,6 +2,7 @@ package cbackend
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +46,8 @@ type CGenerator struct {
 	tempStringsToFree []string
 	// Track the value ID that is being returned (to exclude from cleanup)
 	returnedValueID mir.ValueID
+	// Program-defined (non-extern, non-std) functions; see isUserFunction.
+	userFuncs map[string]bool
 	// Values returned by some ret terminator of the current function; array
 	// literals among them must not live on the stack.
 	returnedValues map[mir.ValueID]bool
@@ -152,11 +155,9 @@ func (g *CGenerator) Generate() (string, error) {
 
 // generate produces the complete C code
 func (g *CGenerator) generate() (string, error) {
-	if len(g.module.Globals) > 0 {
-		return "", fmt.Errorf("global variables are not supported by the C backend yet (global %q)", g.module.Globals[0].Name)
-	}
 	g.writeHeader()
 	g.writeStdLibFunctions()
+	g.writeGlobals()
 
 	// Generate function declarations first
 	g.writeFunctionDeclarations()
@@ -509,7 +510,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 						if funcName == "std.io.read_line" || funcName == "io.read_line" {
 							varType = "const char*"
 						} else if funcName == "std.string.char_at" || funcName == "string.char_at" {
-							varType = "char"
+							varType = "int32_t"
 						}
 					}
 				}
@@ -706,7 +707,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 							if len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
 								funcName := inst.Operands[0].Literal
 								if funcName == "std.string.char_at" || funcName == "string.char_at" {
-									varType = "char"
+									varType = "int32_t"
 								}
 							}
 						}
@@ -1020,7 +1021,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					varName, literalValue))
 			case "char":
 				g.output.WriteString(fmt.Sprintf("  %s = %d;\n",
-					varName, charCodePoint(literalValue)))
+					varName, charCodePoint(inst.Operands[0].Literal)))
 			case "string":
 				// String constants are initialized at declaration, so skip assignment here
 				// (This avoids duplicate initialization)
@@ -3624,6 +3625,14 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					varName, left, op, right))
 			}
 		}
+	case "global.load":
+		if len(inst.Operands) >= 1 && inst.ID != mir.InvalidValue {
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), globalName(inst.Operands[0].Literal)))
+		}
+	case "global.store":
+		if len(inst.Operands) >= 2 {
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n", globalName(inst.Operands[0].Literal), g.getOperandValue(inst.Operands[1])))
+		}
 	case "assign":
 		// Handle assignment instructions
 		if len(inst.Operands) >= 2 {
@@ -4200,6 +4209,9 @@ func (g *CGenerator) getOperandValue(op mir.Operand) string {
 			return "1"
 		} else if op.Literal == "false" {
 			return "0"
+		} else if strings.HasPrefix(op.Literal, "'") {
+			// char: its code point (a C char constant can't hold non-ASCII)
+			return strconv.Itoa(charCodePoint(op.Literal))
 		}
 		return op.Literal
 	default:
@@ -4256,7 +4268,12 @@ func (g *CGenerator) convertOperandToString(op mir.Operand) string {
 			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_long_to_string(%s);\n", tempVar, varName))
 			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
 			return tempVar
-		} else if operandType == "int" || operandType == "int32_t" || operandType == "byte" || operandType == "char" {
+		} else if operandType == "char" {
+			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
+			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_char_to_string(%s);\n", tempVar, varName))
+			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
+			return tempVar
+		} else if operandType == "int" || operandType == "int32_t" || operandType == "byte" {
 			// Convert int to string - use unique counter to avoid conflicts
 			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
 			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_int_to_string(%s);\n", tempVar, varName))
@@ -4299,7 +4316,7 @@ func (g *CGenerator) convertOperandToString(op mir.Operand) string {
 			// String literal - return as is
 			return op.Literal
 		} else if op.Type == "char" || strings.HasPrefix(op.Literal, "'") {
-			return fmt.Sprintf("omni_int_to_string(%d)", charCodePoint(op.Literal))
+			return fmt.Sprintf("omni_char_to_string(%d)", charCodePoint(op.Literal))
 		} else if g.isFloatType(op.Type) || strings.Contains(op.Literal, ".") {
 			// Float literal - convert to string
 			return fmt.Sprintf("omni_float_to_string(%s)", op.Literal)
@@ -5376,9 +5393,34 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_assert_false"
 
 	default:
+		if g.isUserFunction(funcName) {
+			return userFunctionPrefix + funcName
+		}
 		// For any other function names with dots, replace dots with underscores
 		return strings.ReplaceAll(funcName, ".", "_")
 	}
+}
+
+// userFunctionPrefix is prepended to the C symbol of every function defined
+// in the program (except main and extern functions) so that user functions
+// such as abs or bsearch cannot collide with libc or the runtime.
+const userFunctionPrefix = "omni_fn_"
+
+// isUserFunction reports whether name is a non-extern function with a body
+// defined by the program itself (stdlib functions have dotted names).
+func (g *CGenerator) isUserFunction(name string) bool {
+	if name == "main" || strings.Contains(name, ".") {
+		return false
+	}
+	if g.userFuncs == nil {
+		g.userFuncs = make(map[string]bool)
+		for _, fn := range g.module.Functions {
+			if !fn.Extern && !strings.Contains(fn.Name, ".") {
+				g.userFuncs[fn.Name] = true
+			}
+		}
+	}
+	return g.userFuncs[name]
 }
 
 // hasRuntimeImplementation checks if a function has an actual runtime implementation
@@ -6405,24 +6447,24 @@ func (g *CGenerator) getMapSetFunction(keyType, valueType string) string {
 	if keyType == "string" {
 		switch valueType {
 		case "int":
-			return "omni_map_set_string_int"
+			return "omni_map_put_string_int"
 		case "string":
-			return "omni_map_set_string_string"
+			return "omni_map_put_string_string"
 		case "float":
-			return "omni_map_set_string_float"
+			return "omni_map_put_string_float"
 		case "bool":
-			return "omni_map_set_string_bool"
+			return "omni_map_put_string_bool"
 		}
 	} else if keyType == "int" {
 		switch valueType {
 		case "int":
-			return "omni_map_set_int_int"
+			return "omni_map_put_int_int"
 		case "string":
-			return "omni_map_set_int_string"
+			return "omni_map_put_int_string"
 		case "float":
-			return "omni_map_set_int_float"
+			return "omni_map_put_int_float"
 		case "bool":
-			return "omni_map_set_int_bool"
+			return "omni_map_put_int_bool"
 		}
 	}
 	return ""
@@ -6590,15 +6632,74 @@ func floatToIntHelper(cType string) string {
 	return ""
 }
 
-// charCodePoint returns the Unicode code point of a char literal such as 'A'.
+// charCodePoint returns the Unicode code point of a char literal such as 'A'
+// or '\n'. Escapes: \n \t \r \\ \' \" \0 \xHH \uHHHH (see the lexer).
 func charCodePoint(lit string) int {
-	if str, err := strconv.Unquote(lit); err == nil {
-		for _, r := range str {
+	body := strings.TrimSuffix(strings.TrimPrefix(lit, "'"), "'")
+	if !strings.HasPrefix(body, "\\") || len(body) < 2 {
+		for _, r := range body {
 			return int(r)
 		}
+		return 0
 	}
-	for _, r := range strings.Trim(lit, "'") {
-		return int(r)
+	switch body[1] {
+	case 'n':
+		return '\n'
+	case 't':
+		return '\t'
+	case 'r':
+		return '\r'
+	case '0':
+		return 0
+	case 'x', 'u':
+		if v, err := strconv.ParseUint(body[2:], 16, 32); err == nil {
+			return int(v)
+		}
 	}
-	return 0
+	return int(body[1])
+}
+
+// globalName is the C symbol of a module-level variable; the omni_g_ prefix is
+// reserved for the compiler (same mapping as internal/backend/cfree).
+func globalName(name string) string { return "omni_g_" + strings.TrimPrefix(name, "@") }
+
+// writeGlobals emits module-level variables as file-local statics with their
+// constant initialisers; `let` globals are const.
+func (g *CGenerator) writeGlobals() {
+	for _, gl := range g.module.Globals {
+		ct := g.mapType(gl.Type)
+		init := "0"
+		switch {
+		case gl.Type == "string" && gl.Init == "":
+			init = `""`
+		case gl.Init == "":
+		case gl.Type == "bool":
+			init = map[bool]string{true: "1", false: "0"}[gl.Init == "true"]
+		case gl.Type == "char":
+			init = strconv.Itoa(charCodePoint(gl.Init))
+		case gl.Type == "long":
+			if v, err := strconv.ParseInt(gl.Init, 10, 64); err == nil {
+				init = fmt.Sprintf("INT64_C(%d)", v)
+				if v == math.MinInt64 {
+					init = "INT64_MIN"
+				}
+			} else {
+				g.errors = append(g.errors, fmt.Sprintf("global %s: invalid long initializer %q", gl.Name, gl.Init))
+			}
+		default: // int, byte, float/double, string literals are valid C as is
+			init = gl.Init
+		}
+		decl := ct + " "
+		if !gl.Mutable {
+			if gl.Type == "string" {
+				decl = ct + " const "
+			} else {
+				decl = "const " + ct + " "
+			}
+		}
+		g.output.WriteString(fmt.Sprintf("static %s%s = %s;\n", decl, globalName(gl.Name), init))
+	}
+	if len(g.module.Globals) > 0 {
+		g.output.WriteString("\n")
+	}
 }

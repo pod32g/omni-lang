@@ -114,8 +114,12 @@ func FormatFloat(f float64) string {
 	return s
 }
 
-// printable converts a value for std.io.print/println; floats use FormatFloat.
+// printable converts a value for std.io.print/println: floats use
+// FormatFloat, chars print as their UTF-8 encoding.
 func printable(res Result) interface{} {
+	if c, ok := res.Value.(int); ok && res.Type == "char" {
+		return string(rune(c))
+	}
 	switch v := res.Value.(type) {
 	case float64:
 		return FormatFloat(v)
@@ -126,15 +130,12 @@ func printable(res Result) interface{} {
 }
 
 // charLiteralValue returns the code point of a char literal such as 'A' or
-// '\n'. Unparseable literals yield their first rune.
+// '\n' (same escapes as string literals).
 func charLiteralValue(lit string) int {
-	if s, err := strconv.Unquote(lit); err == nil {
-		for _, r := range s {
-			return int(r)
-		}
+	if len(lit) >= 2 && lit[0] == '\'' && lit[len(lit)-1] == '\'' {
+		lit = lit[1 : len(lit)-1]
 	}
-	trimmed := strings.Trim(lit, "'")
-	for _, r := range trimmed {
+	for _, r := range decodeStringLiteral("\"" + lit + "\"") {
 		return int(r)
 	}
 	return 0

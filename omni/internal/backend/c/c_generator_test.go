@@ -1804,7 +1804,7 @@ func TestCGenerator(t *testing.T) {
 		}
 
 		result := generator.output.String()
-		if !strings.Contains(result, "int32_t test") {
+		if !strings.Contains(result, "int32_t omni_fn_test") {
 			t.Error("Expected function signature in output")
 		}
 	})
@@ -3813,7 +3813,7 @@ func TestCGenerator(t *testing.T) {
 		}
 
 		// Should have function signature
-		if !strings.Contains(result, "int32_t complex") {
+		if !strings.Contains(result, "int32_t omni_fn_complex") {
 			t.Error("Expected function signature in generated code")
 		}
 	})

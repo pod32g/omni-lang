@@ -231,8 +231,7 @@ ignored, so any use failed with "assignment to undefined variable").
   `static [const] T omni_g_<name> = <init>;` (strings as
   `static const char* [const]`); the `omni_g_` prefix is reserved, so globals
   cannot clash with function symbols, and they are not exported. The hosted C
-  backend does not implement globals yet and fails with "global variables are
-  not supported by the C backend yet". JSON output gains an optional
+  backend (`internal/backend/c`) uses the same mapping. JSON output gains an optional
   `globals` array.
 
 ## 6. Types

@@ -473,6 +473,7 @@ func init() {
 		"struct.init":     execStructInit,
 		"array.init":      execArrayInit,
 		"index":           execIndex,
+		"index.assign":    execIndexAssign,
 		"assign":          execAssign,
 		"map.init":        execMapInit,
 		"member":          execMember,
@@ -1028,6 +1029,72 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 	}
 
 	return Result{}, fmt.Errorf("index: target type %s does not support indexing", target.Type)
+}
+
+// execIndexAssign handles `target[index] = value` for maps and arrays. Arrays
+// and maps are shared by reference, so the update is visible through every
+// value referring to them (as in the C backend).
+func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
+	if len(inst.Operands) != 3 {
+		return Result{}, fmt.Errorf("index.assign: expected 3 operands, got %d", len(inst.Operands))
+	}
+	target := operandValue(fr, inst.Operands[0])
+	index := operandValue(fr, inst.Operands[1])
+	value := operandValue(fr, inst.Operands[2])
+
+	if m, ok := target.Value.(map[interface{}]interface{}); ok {
+		m[index.Value] = value.Value
+		return value, nil
+	}
+	i, err := toInt(index)
+	if err != nil {
+		return Result{}, fmt.Errorf("index.assign: index must be int, got %s", index.Type)
+	}
+	length := -1
+	switch arr := target.Value.(type) {
+	case []int:
+		length = len(arr)
+		if i >= 0 && i < length {
+			v, err := toInt(value)
+			if err != nil {
+				return Result{}, err
+			}
+			arr[i] = v
+		}
+	case []float64:
+		length = len(arr)
+		if i >= 0 && i < length {
+			v, err := toFloat(value)
+			if err != nil {
+				return Result{}, err
+			}
+			arr[i] = v
+		}
+	case []string:
+		length = len(arr)
+		if i >= 0 && i < length {
+			v, err := toString(value)
+			if err != nil {
+				return Result{}, err
+			}
+			arr[i] = v
+		}
+	case []bool:
+		length = len(arr)
+		if i >= 0 && i < length {
+			v, err := toBool(value)
+			if err != nil {
+				return Result{}, err
+			}
+			arr[i] = v
+		}
+	default:
+		return Result{}, fmt.Errorf("index.assign: unsupported target type %s (%T)", target.Type, target.Value)
+	}
+	if i < 0 || i >= length {
+		return Result{}, fmt.Errorf("index.assign: array index %d out of bounds [0, %d)", i, length)
+	}
+	return value, nil
 }
 
 // execMapInit handles map initialization
@@ -1901,7 +1968,7 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 				str := s.Value.(string)
 				index := idx.Value.(int)
 				if index < 0 || index >= len(str) {
-					return Result{Type: "char", Value: int(' ')}, true
+					return Result{Type: "char", Value: 0}, true
 				}
 				return Result{Type: "char", Value: int(str[index])}, true
 			}
@@ -2882,6 +2949,9 @@ func toFloat(value Result) (float64, error) {
 }
 
 func toString(value Result) (string, error) {
+	if c, ok := value.Value.(int); ok && value.Type == "char" {
+		return string(rune(c)), nil
+	}
 	switch v := value.Value.(type) {
 	case string:
 		return v, nil
