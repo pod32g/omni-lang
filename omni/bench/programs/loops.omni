@@ -1,0 +1,17 @@
+import std
+
+// Nested counted loops with arithmetic and calls: 3000 x 3000 iterations.
+func mix(a:int, b:int):int {
+    return (a * 31 + b * 17) % 1009
+}
+
+func main():int {
+    var acc:int = 0
+    for i:int = 0; i < 3000; i++ {
+        for j:int = 0; j < 3000; j++ {
+            acc = (acc + mix(i, j)) % 1000003
+        }
+    }
+    std.io.println(acc)
+    return 0
+}
