@@ -108,3 +108,50 @@ func TestContextualLiteralRewritesAST(t *testing.T) {
 		t.Errorf("let i = 7: untyped literal must stay an int literal, got %T", value(4))
 	}
 }
+
+// Implicit int -> float widening of non-literal values is made explicit with a
+// cast so the MIR converts the value.
+func TestIntToFloatWideningIsExplicit(t *testing.T) {
+	src := `func half(x: float): float { return x / 2.0 }
+func asf(n: int): float { return n }
+func main(): int {
+  let i = 7
+  let f: float = i
+  var g: float = 0.5
+  g = i
+  let h = half(i)
+  return 0
+}
+`
+	mod, err := parser.Parse("w.omni", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checker.Check("w.omni", src, mod); err != nil {
+		t.Fatal(err)
+	}
+	isFloatCastOfI := func(e ast.Expr) bool {
+		c, ok := e.(*ast.CastExpr)
+		if !ok || c.Type.Name != "float" {
+			return false
+		}
+		id, ok := c.Expr.(*ast.IdentifierExpr)
+		return ok && id.Name == "i"
+	}
+	ret := mod.Decls[1].(*ast.FuncDecl).Body.Statements[0].(*ast.ReturnStmt)
+	if c, ok := ret.Value.(*ast.CastExpr); !ok || c.Type.Name != "float" {
+		t.Errorf("return n: expected cast to float, got %T", ret.Value)
+	}
+	body := mod.Decls[2].(*ast.FuncDecl).Body.Statements
+	if v := body[1].(*ast.BindingStmt).Value; !isFloatCastOfI(v) {
+		t.Errorf("let f: float = i: got %T", v)
+	}
+	assign := body[3].(*ast.ExprStmt).Expr.(*ast.AssignmentExpr)
+	if !isFloatCastOfI(assign.Right) {
+		t.Errorf("g = i: got %T", assign.Right)
+	}
+	call := body[4].(*ast.BindingStmt).Value.(*ast.CallExpr)
+	if !isFloatCastOfI(call.Args[0]) {
+		t.Errorf("half(i): got %T", call.Args[0])
+	}
+}

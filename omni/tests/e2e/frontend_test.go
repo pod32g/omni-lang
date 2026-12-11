@@ -13,11 +13,11 @@ func TestFrontendRegressions(t *testing.T) {
 	cases := []struct {
 		file   string
 		want   string
-		vmOnly bool // the hosted C backend has no long/byte constants yet
+		vmOnly bool
 	}{
 		{"paren_cast.omni", "12\n16\n-5\n7\n5", false},
 		{"contextual_float.omni", "4", false},
-		{"contextual_long.omni", "11\n4\n1", true},
+		{"contextual_long.omni", "11\n4\n1", false},
 		{"interpolation.omni", "x=1 b=2 end\n12|é 1ü", false},
 	}
 	for _, tc := range cases {

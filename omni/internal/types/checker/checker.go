@@ -667,6 +667,8 @@ func (c *Checker) checkLet(decl *ast.LetDecl, mutable bool) {
 		} else if !c.isAssignable(valueType, finalType) {
 			c.report(decl.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, finalType),
 				fmt.Sprintf("convert the expression to %s or change the variable type to %s", finalType, valueType))
+		} else {
+			c.widenIntToFloat(&decl.Value, valueType, finalType)
 		}
 	}
 
@@ -863,6 +865,8 @@ func (c *Checker) checkBindingStmt(stmt *ast.BindingStmt) {
 	} else if valueType != typeInfer && valueType != typeError && !c.isAssignable(valueType, declaredType) {
 		c.report(stmt.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, declaredType),
 			fmt.Sprintf("convert the expression to %s or change the variable type to %s", declaredType, valueType))
+	} else {
+		c.widenIntToFloat(&stmt.Value, valueType, declaredType)
 	}
 	c.declare(stmt.Name, finalType, stmt.Mutable, stmt.Span())
 }
@@ -1031,6 +1035,8 @@ func (c *Checker) handleReturn(ret *ast.ReturnStmt) {
 	}
 	if valueType != typeError && !c.isAssignable(valueType, expected) {
 		c.report(ret.Value.Span(), fmt.Sprintf("cannot return %s from function returning %s", valueType, expected), "return an expression with the correct type")
+	} else {
+		c.widenIntToFloat(&ret.Value, valueType, expected)
 	}
 }
 
@@ -1742,6 +1748,8 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 				} else if expected != typeInfer && argType != typeError && !c.isAssignable(argType, expected) {
 					c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
 						fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
+				} else {
+					c.widenIntToFloat(&expr.Args[i], argType, expected)
 				}
 			}
 
@@ -1887,6 +1895,8 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 						if !c.isAssignable(argType, resolvedExpected) {
 							c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
 								fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
+						} else {
+							c.widenIntToFloat(&expr.Args[i], argType, resolvedExpected)
 						}
 					}
 				}
@@ -2021,6 +2031,8 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 	if rhsType != typeError && sym.Type != typeInfer && !c.isAssignable(rhsType, sym.Type) {
 		c.report(expr.Right.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", rhsType, sym.Type),
 			fmt.Sprintf("convert the expression to %s or change the variable type to %s", sym.Type, rhsType))
+	} else {
+		c.widenIntToFloat(&expr.Right, rhsType, sym.Type)
 	}
 	return sym.Type
 }
@@ -2697,6 +2709,32 @@ func (c *Checker) coerceIntLiteral(expr *ast.Expr, expected string) (string, boo
 	}
 	*expr = &ast.CastExpr{SpanInfo: span, Type: &ast.TypeExpr{SpanInfo: span, Name: target}, Expr: *expr}
 	return target, true
+}
+
+// widenIntToFloat makes the implicit int -> float/double widening accepted by
+// isAssignable explicit: *expr (of type from) is wrapped in a cast to to, so
+// the MIR carries a real conversion (the C backend otherwise computed f / 2.0
+// in integer arithmetic). It does nothing for any other pair of types.
+func (c *Checker) widenIntToFloat(expr *ast.Expr, from, to string) {
+	if *expr == nil {
+		return
+	}
+	if underlying, ok := c.typeAliases[to]; ok {
+		to = underlying
+	}
+	if underlying, ok := c.typeAliases[from]; ok {
+		from = underlying
+	}
+	if to != "float" && to != "double" {
+		return
+	}
+	switch from {
+	case "int", "int32", "int32_t", "int64", "int64_t":
+	default:
+		return
+	}
+	span := (*expr).Span()
+	*expr = &ast.CastExpr{SpanInfo: span, Type: &ast.TypeExpr{SpanInfo: span, Name: to}, Expr: *expr}
 }
 
 // isIntLiteral reports whether lit is a decimal, hex or binary integer literal.
