@@ -24,6 +24,15 @@ func parseMIR(t *testing.T, src string) *mir.Module {
 		}
 		fail := func(msg string) { t.Fatalf("parseMIR line %d %q: %s", lineNo+1, line, msg) }
 		switch {
+		case strings.HasPrefix(line, "global "):
+			// global var @name:type = init   (init "<zero>" for none)
+			f := strings.Fields(line)
+			nt := strings.SplitN(strings.TrimPrefix(f[2], "@"), ":", 2)
+			init := strings.Join(f[4:], " ")
+			if init == "<zero>" {
+				init = ""
+			}
+			mod.Globals = append(mod.Globals, mir.Global{Name: nt[0], Type: nt[1], Mutable: f[1] == "var", Init: init})
 		case strings.HasPrefix(line, "func "):
 			open := strings.Index(line, "(")
 			closeIdx := strings.LastIndex(line, "):")
@@ -92,6 +101,9 @@ func splitOpType(head string) (string, string) {
 }
 
 func parseOperand(t *testing.T, s string) mir.Operand {
+	if strings.HasPrefix(s, "@") {
+		return mir.Operand{Kind: mir.OperandLiteral, Literal: s[1:]}
+	}
 	if strings.HasPrefix(s, "%") {
 		n, err := strconv.Atoi(s[1:])
 		if err != nil {

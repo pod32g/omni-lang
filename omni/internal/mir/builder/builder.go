@@ -22,6 +22,9 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 	}
 	mb.collectFunctionSignatures(mod)
 	mb.collectStructDefinitions(mod)
+	if err := mb.collectGlobals(mod); err != nil {
+		return nil, err
+	}
 
 	built := make(map[string]*ast.FuncDecl)
 	for _, decl := range mod.Decls {
@@ -56,6 +59,7 @@ type moduleBuilder struct {
 	signatures   map[string]FunctionSignature
 	lambdas      []*mir.Function              // Collect lambda functions
 	lambdaCount  int                          // Counter for module-unique lambda names
+	globals      map[string]mir.Global        // module-level let/var by name
 	structFields map[string]map[string]string // struct type name -> field name -> field type
 }
 
@@ -291,6 +295,17 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 	case *ast.IdentifierExpr:
 		// Simple variable assignment: x = value
 		sym, exists := fb.env[target.Name]
+		if g, isGlobal := fb.mb.globals[target.Name]; !exists && isGlobal {
+			if !g.Mutable {
+				return mirValue{}, fmt.Errorf("mir builder: cannot assign to immutable global %q", target.Name)
+			}
+			rhs, err := fb.lowerExpr(right)
+			if err != nil {
+				return mirValue{}, err
+			}
+			fb.emitGlobalStore(g, rhs)
+			return rhs, nil
+		}
 		if !exists {
 			return mirValue{}, fmt.Errorf("mir builder: assignment to undefined variable %q", target.Name)
 		}
@@ -545,39 +560,34 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	// Create array length variable
 	lengthID := fb.fn.NextValue()
 
-	// Get the actual array length from the iterable
-	// For now, we'll use a hardcoded approach based on the array initialization
-	// TODO: Implement proper array length detection from MIR by analyzing the array initialization
-	var arrayLength string
-	if strings.HasPrefix(iterableValue.Type, "array<") || strings.HasPrefix(iterableValue.Type, "[]<") {
-		// Count the number of elements in the array literal
-		// This is a temporary solution - we should analyze the MIR to get the actual length
-		if len(fb.block.Instructions) > 0 {
-			// Look for the array initialization instruction
-			for i := len(fb.block.Instructions) - 1; i >= 0; i-- {
-				inst := fb.block.Instructions[i]
-				if inst.ID == iterableValue.ID && inst.Op == "array.init" {
-					// Count the operands (all operands are array elements)
-					arrayLength = fmt.Sprintf("%d", len(inst.Operands))
-					break
-				}
+	// The length is a constant when the iterable is an array literal built in
+	// this block; otherwise it is read at run time with the `len` builtin
+	// (the VM knows every array's length; the hosted C backend only knows
+	// lengths of arrays it saw being created, see docs/spec/mir.md).
+	var lengthInst mir.Instruction
+	isArray := strings.HasPrefix(iterableValue.Type, "array<") || strings.HasPrefix(iterableValue.Type, "[]<")
+	literalLength := ""
+	if isArray {
+		for i := len(fb.block.Instructions) - 1; i >= 0; i-- {
+			inst := fb.block.Instructions[i]
+			if inst.ID == iterableValue.ID && inst.Op == "array.init" {
+				literalLength = fmt.Sprintf("%d", len(inst.Operands))
+				break
 			}
 		}
-		if arrayLength == "" {
-			arrayLength = "1" // Fallback - assume at least 1 element
-		}
-	} else {
-		// Fallback for other array types
-		arrayLength = "1"
 	}
-
-	lengthInst := mir.Instruction{
-		ID:   lengthID,
-		Op:   "const",
-		Type: "int",
-		Operands: []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: arrayLength, Type: "int"},
-		},
+	switch {
+	case literalLength != "":
+		lengthInst = mir.Instruction{ID: lengthID, Op: "const", Type: "int",
+			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: literalLength, Type: "int"}}}
+	case isArray:
+		lengthInst = mir.Instruction{ID: lengthID, Op: "call", Type: "int",
+			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "len"}, valueOperand(iterableValue.ID, iterableValue.Type)}}
+	default:
+		// Ranging over non-array values (maps, strings) is not implemented;
+		// historically this iterates once.
+		lengthInst = mir.Instruction{ID: lengthID, Op: "const", Type: "int",
+			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "1", Type: "int"}}}
 	}
 	fb.block.Instructions = append(fb.block.Instructions, lengthInst)
 	fb.env["__array_length"] = symbol{Value: lengthID, Type: "int", Mutable: false}
@@ -867,7 +877,9 @@ func (fb *functionBuilder) lowerWhileStmt(stmt *ast.WhileStmt) error {
 	}
 
 	// Branch to body if condition is true, exit if false
-	headerBlock.Terminator = mir.Terminator{
+	// The condition may have created blocks (short-circuit && / ||), so the
+	// branch goes at the end of the current block, not of the header.
+	fb.block.Terminator = mir.Terminator{
 		Op: "cbr",
 		Operands: []mir.Operand{
 			valueOperand(condValue.ID, condValue.Type),
@@ -940,6 +952,16 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 	}
 
 	sym, exists := fb.env[target.Name]
+	var global *mir.Global
+	if g, isGlobal := fb.mb.globals[target.Name]; !exists && isGlobal {
+		if !g.Mutable {
+			return fmt.Errorf("mir builder: cannot increment immutable global %q", target.Name)
+		}
+		// Increment a global through a load / add / store sequence.
+		global = &g
+		loaded := fb.emitGlobalLoad(g)
+		sym, exists = symbol{Value: loaded.ID, Type: g.Type, Mutable: true}, true
+	}
 	if !exists {
 		return fmt.Errorf("mir builder: increment of undefined variable %q", target.Name)
 	}
@@ -948,14 +970,19 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 		return fmt.Errorf("mir builder: cannot increment immutable variable %q", target.Name)
 	}
 
-	// Create constant 1
+	// Create constant 1 (of the variable's integer type, so the add/sub
+	// operands agree; non-integer types keep the historical int constant).
+	oneType := "int"
+	if sym.Type == "long" || sym.Type == "byte" {
+		oneType = sym.Type
+	}
 	const1 := fb.fn.NextValue()
 	constInst := mir.Instruction{
 		ID:   const1,
 		Op:   "const",
-		Type: "int",
+		Type: oneType,
 		Operands: []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
+			{Kind: mir.OperandLiteral, Literal: "1", Type: oneType},
 		},
 	}
 	fb.block.Instructions = append(fb.block.Instructions, constInst)
@@ -978,14 +1005,41 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 		Type: sym.Type,
 		Operands: []mir.Operand{
 			valueOperand(sym.Value, sym.Type),
-			valueOperand(const1, "int"),
+			valueOperand(const1, oneType),
 		},
 	}
 	fb.block.Instructions = append(fb.block.Instructions, incInst)
 
+	if global != nil {
+		fb.emitGlobalStore(*global, mirValue{ID: id, Type: sym.Type})
+		return nil
+	}
 	// Overwrite the variable's register (the variable keeps its register).
 	fb.emitAssign(sym, mirValue{ID: id, Type: sym.Type})
 	return nil
+}
+
+func (fb *functionBuilder) emitGlobalLoad(g mir.Global) mirValue {
+	id := fb.fn.NextValue()
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:       id,
+		Op:       "global.load",
+		Type:     g.Type,
+		Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: g.Name}},
+	})
+	return mirValue{ID: id, Type: g.Type}
+}
+
+func (fb *functionBuilder) emitGlobalStore(g mir.Global, value mirValue) {
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:   mir.InvalidValue,
+		Op:   "global.store",
+		Type: g.Type,
+		Operands: []mir.Operand{
+			{Kind: mir.OperandLiteral, Literal: g.Name},
+			valueOperand(value.ID, value.Type),
+		},
+	})
 }
 
 // emitAssign overwrites the register of a mutable variable with value. The
@@ -1062,6 +1116,9 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 	case *ast.IdentifierExpr:
 		sym, ok := fb.env[e.Name]
 		if !ok {
+			if g, isGlobal := fb.mb.globals[e.Name]; isGlobal {
+				return fb.emitGlobalLoad(g), nil
+			}
 			// Check if this is a function reference
 			// First try the exact name
 			if sig, exists := fb.sigs[e.Name]; exists {
@@ -1253,6 +1310,9 @@ func literalType(lit *ast.LiteralExpr) string {
 }
 
 func (fb *functionBuilder) emitBinary(expr *ast.BinaryExpr) (mirValue, error) {
+	if isLogical(expr.Op) {
+		return fb.emitShortCircuit(expr)
+	}
 	left, err := fb.lowerExpr(expr.Left)
 	if err != nil {
 		return mirValue{}, err
@@ -1294,6 +1354,60 @@ func (fb *functionBuilder) emitBinary(expr *ast.BinaryExpr) (mirValue, error) {
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: resultType}, nil
+}
+
+// emitShortCircuit lowers `a && b` / `a || b` to control flow so that b is
+// evaluated only when needed:
+//
+//	%l = <a>
+//	%r = const.bool false        (true for ||)
+//	cbr %l, and_rhs_N, and_end_M (|| swaps the targets: or_end_M, or_rhs_N)
+//	and_rhs_N: %v = <b>; assign %r, %v; br and_end_M
+//	and_end_M: ... uses %r
+//
+// %r is a register (§3 of docs/spec/mir.md); its definition dominates the
+// end block.
+func (fb *functionBuilder) emitShortCircuit(expr *ast.BinaryExpr) (mirValue, error) {
+	left, err := fb.lowerExpr(expr.Left)
+	if err != nil {
+		return mirValue{}, err
+	}
+	if fb.block == nil {
+		return mirValue{ID: mir.InvalidValue, Type: "bool"}, nil
+	}
+	isAnd := expr.Op == "&&"
+	prefix, short := "or", "true"
+	if isAnd {
+		prefix, short = "and", "false"
+	}
+	result := fb.fn.NextValue()
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:       result,
+		Op:       "const",
+		Type:     "bool",
+		Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: short, Type: "bool"}},
+	})
+	rhsBlock := fb.newBlock(prefix + "_rhs")
+	endBlock := fb.newBlock(prefix + "_end")
+	onTrue, onFalse := rhsBlock, endBlock
+	if !isAnd {
+		onTrue, onFalse = endBlock, rhsBlock
+	}
+	fb.block.Terminator = mir.Terminator{Op: "cbr", Operands: []mir.Operand{
+		valueOperand(left.ID, left.Type), blockOperand(onTrue), blockOperand(onFalse),
+	}}
+
+	fb.block = rhsBlock
+	right, err := fb.lowerExpr(expr.Right)
+	if err != nil {
+		return mirValue{}, err
+	}
+	if fb.open() {
+		fb.emitAssign(symbol{Value: result, Type: "bool", Mutable: true}, mirValue{ID: right.ID, Type: "bool"})
+		fb.block.Terminator = mir.Terminator{Op: "br", Operands: []mir.Operand{blockOperand(endBlock)}}
+	}
+	fb.block = endBlock
+	return mirValue{ID: result, Type: "bool"}, nil
 }
 
 func (fb *functionBuilder) emitAwait(expr *ast.AwaitExpr) (mirValue, error) {

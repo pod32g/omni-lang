@@ -13,7 +13,8 @@ passes `internal/passes/{constfold,cfgopt,passes}.go`.
 ## 1. Data model
 
 ```
-Module      { Functions []*Function }
+Module      { Globals []Global; Functions []*Function }
+Global      { Name, Type string; Mutable bool; Init string }
 Function    { Name, ReturnType string; Params []Param; Blocks []*BasicBlock; Extern bool }
 Param       { Name, Type string; ID ValueID }
 BasicBlock  { Name string; Instructions []Instruction; Terminator Terminator }
@@ -38,7 +39,9 @@ Operand     { Kind (Value|Literal); Value ValueID; Literal, Type string }
 * `Extern` functions (C-ABI declarations) have no blocks and are skipped by all
   passes; calls to them are ordinary side-effecting calls.
 
-Textual form (printer): `%id = op.type operands`, value operands as `%n`,
+Textual form (printer): globals first, as
+`global var @counter:int = 0` (`let` for immutable, `<zero>` when Init is
+empty); then `%id = op.type operands`, value operands as `%n`,
 literals as `lit:type` (or bare `lit` when untyped), e.g.
 `%3 = cmp.lt.bool %2, %0`, `ret %16`, `cbr %7, then_3, merge_4`.
 
@@ -51,7 +54,7 @@ literals as `lit:type` (or bare `lit` when untyped), e.g.
 | `cbr` | condition (value, or literal `true`/`false`), then-block, else-block | conditional jump |
 
 Every block has exactly one terminator (the `Terminator` field). `throw` is
-**not** a terminator (see §5.9).
+**not** a terminator (see §5.10).
 
 ## 3. Values, registers and mutable variables
 
@@ -111,7 +114,7 @@ is the instruction's `Type`.
 | `add` `sub` `mul` `div` `mod` | 2 v (or lit) | result type = left operand type |
 | `bitand` `bitor` `bitxor` `lshift` `rshift` | 2 | |
 | `cmp.eq` `cmp.neq` `cmp.lt` `cmp.lte` `cmp.gt` `cmp.gte` | 2 | result `bool` |
-| `and` `or` | 2 | result `bool`; **not short-circuit** — both operands are evaluated before the op |
+| `and` `or` | 2 | non-short-circuit boolean ops on two evaluated operands; **no longer emitted** for `&&`/`||` (see §5), kept for compatibility |
 | `neg` `not` `bitnot` | 1 | unary `-` `!` `~` |
 | `strcat` | 2 | `+` when either side is `string`; also string interpolation |
 | `cast` | 1 | `(T) e`; also the identity copy of §3 rule 3 |
@@ -127,6 +130,8 @@ is the instruction's `Type`.
 | `index` | v array/map, v index/key | |
 | `index.assign` | v array/map, v index, v value | in-place element store |
 | `await` | v promise | result type = `T` of `Promise<T>` |
+| `global.load` | lit global name | reads a module global; printed `global.load.int @name`; type = the global's type |
+| `global.store` | lit global name, v value | writes a `var` global; no result (`ID` = invalid); printed `global.store.int @name, %v` |
 | `throw` | v value | not a terminator |
 
 Accepted by the verifier and backends but never emitted by the builder: `phi`,
@@ -148,14 +153,35 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    constant, `range_loop_header` (`cmp.lt %i, len`), `range_loop_body`
    (`%x = index arr, %i`), `range_loop_latch` (`assign %i, %i+1`),
    `range_loop_exit`. `continue` → latch, `break` → exit (previously rejected
-   as "outside of loop"). **Limitation:** the length is the operand count of
-   an `array.init` in the same block, otherwise the literal `1`; ranging over
-   a parameter or a non-literal array iterates once.
-5. **break/continue** end the current block and open a fresh `unreachable_N`
+   as "outside of loop"). The length is a `const` (the operand count) when
+   the iterable is an `array.init` in the same block, otherwise
+   `%len = call.int len, %arr` (it used to be the literal `1`, so ranging over
+   a parameter iterated once). The VM knows every array's length. **Limitation
+   (hosted C):** arrays are bare pointers (ADR-004), so `len` is only known
+   for arrays whose `array.init` the generator saw in the same function; for
+   a parameter it emits a warning and `omni_len` yields -1, so the loop runs
+   zero times. Fixing this needs ADR-004 item 2 (fat arrays carrying their
+   length) or an explicit length parameter. Ranging over non-array values
+   (maps, strings) is not implemented and still iterates once.
+5. **`&&` / `||`** short-circuit via control flow, with a result register:
+
+   ```
+   %l = <a>
+   %r = const.bool false          ; true for ||
+   cbr %l, and_rhs_N, and_end_M   ; || : cbr %l, or_end_M, or_rhs_N
+   and_rhs_N: %v = <b>; %_ = assign.bool %r, %v; br and_end_M
+   and_end_M: ... reads %r
+   ```
+
+   So `b != 0 && a / b > 1` never divides by zero and `false && f()` never
+   calls `f`. Conditions can therefore span several blocks; statement
+   lowering always puts the branch on the *current* block (the `while`
+   lowering used to hard-code the header block).
+6. **break/continue** end the current block and open a fresh `unreachable_N`
    block for any dead statements that follow (removed at O1+).
-6. **structs/arrays/maps**: reference values created by `*.init`; stores are
+7. **structs/arrays/maps**: reference values created by `*.init`; stores are
    `member.assign` / `index.assign` and never re-bind names.
-7. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique;
+8. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique;
    it used to be per enclosing function, so two functions' lambdas collided)
    whose parameters are the lambda parameters followed by `_captured_<name>`
    parameters (all typed `int` — **Limitation**). The enclosing function gets
@@ -164,18 +190,50 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    builder falls back to appending every non-function variable in scope
    (sorted by name) — **Ambiguity**: the fallback is not meaningful for
    lambdas passed across functions.
-8. **async/await**: an `async` function's `ReturnType` is `Promise<T>`, but its
+9. **async/await**: an `async` function's `ReturnType` is `Promise<T>`, but its
    `ret` carries a `T`; backends wrap it. `await p` is an instruction.
    **Limitation:** `async` functions without an explicit `return` fail to
    build ("missing return").
-9. **try/catch/finally**: lowered as the try block followed by the finally
+10. **try/catch/finally**: lowered as the try block followed by the finally
    block, sequentially. **Catch clauses are dropped**; `throw e` is an
    ordinary instruction and execution continues after it in MIR (backends
    decide what `throw` does at run time).
-10. **imports**: imported/std functions are merged into the module under
+11. **imports**: imported/std functions are merged into the module under
     qualified names. Import merging can append the same declaration several
     times; the builder lowers a name once if the bodies are identical and
     reports an error otherwise.
+
+## 5a. Global variables
+
+Top-level `let` / `var` declarations become `Module.Globals` (they used to be
+ignored, so any use failed with "assignment to undefined variable").
+
+* **Initialisers must be constant expressions**, checked by the builder with a
+  positioned error ("initializer of global let X: must be a constant
+  expression ..."): an int/long/byte, bool, float/double or string literal;
+  unary minus on a numeric literal; a cast of one of those to a numeric type
+  (`(long)-7`, `(float)3`). An integer literal may initialise a float global.
+  `Init` holds the value as a const literal of the global's type (integers in
+  decimal, e.g. `0x10` → `16`, `(float)3` → `3.0`). Allowed types: int, long,
+  byte, bool, float, double, string. Because initialisers are constants there
+  is no initialisation order or static-constructor code.
+* **Access**: an identifier not bound in the function's scope that names a
+  global lowers to `global.load`; assignment and `++`/`--` lower to
+  load/compute/`global.store`. Locals and parameters shadow globals. Storing
+  to a `let` global is rejected by the checker ("cannot assign to immutable
+  variable") and again by the builder and verifier.
+* **Optimisation**: loads and stores are treated as side-effecting. They are
+  never folded, propagated or removed (another function may have stored to the
+  global, and calls are opaque).
+* **Backends**: the VM keeps one global store per `Execute` (shared by async
+  goroutines, mutex-protected), initialised from `Init` or the type's zero
+  value. The freestanding emitter (`internal/backend/cfree`) emits
+  `static [const] T omni_g_<name> = <init>;` (strings as
+  `static const char* [const]`); the `omni_g_` prefix is reserved, so globals
+  cannot clash with function symbols, and they are not exported. The hosted C
+  backend does not implement globals yet and fails with "global variables are
+  not supported by the C backend yet". JSON output gains an optional
+  `globals` array.
 
 ## 6. Types
 
@@ -205,7 +263,10 @@ For each non-extern function:
    definition comes after it, otherwise the defining block dominates the
    using block (dominators: Cooper–Harvey–Kennedy iterative algorithm over
    reverse post-order). Uses in unreachable blocks only need to be defined;
-8. phis come first in their block, have `(value, block)` pairs, list each
+8. globals have unique names, a type and an initialiser that parses as a
+   literal of that type; `global.load`/`global.store` name an existing global,
+   carry its exact type, and stores only target `var` globals;
+9. phis come first in their block, have `(value, block)` pairs, list each
    predecessor exactly once and nothing else, and each incoming value
    dominates the end of its predecessor.
 

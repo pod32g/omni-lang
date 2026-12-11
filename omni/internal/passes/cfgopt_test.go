@@ -1,6 +1,7 @@
 package passes
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/omni-lang/omni/internal/mir"
@@ -248,5 +249,33 @@ func main():int
 	}
 	if len(mod.Functions[1].Blocks) != 0 {
 		t.Fatal("extern function gained blocks")
+	}
+}
+
+// Global loads are never folded or propagated (another function may store
+// to the global) and global stores are never removed.
+func TestOptimizeKeepsGlobalAccesses(t *testing.T) {
+	src := `
+global let @K:int = 5
+global var @n:int = 0
+
+func f():int
+  block entry:
+    %0 = global.load.int @K
+    %1 = global.load.int @n
+    %2 = add.int %0, 1:int
+    global.store.int @n, %2
+    %3 = global.load.int @n
+    ret %3
+`
+	mod := parseMIR(t, src)
+	if _, err := Optimize(mod, "O2"); err != nil {
+		t.Fatal(err)
+	}
+	got := normalize(formatMIR(mod))
+	for _, want := range []string{"%0 = global.load.int @K", "%2 = add.int %0, 1:int", "global.store.int @n, %2", "%3 = global.load.int @n", "global let @K:int = 5"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q after O2:\n%s", want, got)
+		}
 	}
 }

@@ -11,6 +11,20 @@ import (
 // Format renders the MIR module as a deterministic textual representation.
 func Format(mod *mir.Module) string {
 	var buf bytes.Buffer
+	for _, g := range mod.Globals {
+		kind := "let"
+		if g.Mutable {
+			kind = "var"
+		}
+		init := g.Init
+		if init == "" {
+			init = "<zero>"
+		}
+		buf.WriteString(fmt.Sprintf("global %s @%s:%s = %s\n", kind, g.Name, g.Type, init))
+	}
+	if len(mod.Globals) > 0 && len(mod.Functions) > 0 {
+		buf.WriteByte('\n')
+	}
 	for i, fn := range mod.Functions {
 		if i > 0 {
 			buf.WriteByte('\n')
@@ -60,6 +74,9 @@ func formatInstruction(inst mir.Instruction) string {
 		ops := make([]string, len(inst.Operands))
 		for i, o := range inst.Operands {
 			ops[i] = formatOperand(o)
+		}
+		if strings.HasPrefix(inst.Op, "global.") && inst.Operands[0].Kind == mir.OperandLiteral {
+			ops[0] = "@" + inst.Operands[0].Literal
 		}
 		parts = append(parts, strings.Join(ops, ", "))
 	}

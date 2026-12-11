@@ -334,3 +334,68 @@ func bootKernel(t *testing.T, cfg bootConfig, clang, lld, objcopy, qemu string) 
 		t.Fatalf("serial output mismatch\n--- got ---\n%s\n--- want ---\n%s", out, want)
 	}
 }
+
+// Module-level variables become file-local statics with constant
+// initialisers under a reserved C name, so they cannot clash with functions.
+func TestGlobals(t *testing.T) {
+	requireClang(t)
+	src := `
+let LIMIT:int = 5
+let BANNER:string = "hi"
+var counter:int = 0
+var wide:long = (long)-3
+var ready:bool = false
+
+func counter_fn():int => counter
+
+func kmain():int {
+    var i:int = 0
+    while i < LIMIT && !ready {
+        counter = counter + 1
+        i++
+    }
+    ready = true
+    wide++
+    return counter_fn()
+}
+`
+	out, err := compileObj(t, src, "x86_64-unknown-none", "c")
+	if err != nil {
+		t.Fatalf("emit c: %v", err)
+	}
+	c, _ := os.ReadFile(out)
+	for _, want := range []string{
+		"static const int32_t omni_g_LIMIT = INT32_C(5);",
+		`static const char* const omni_g_BANNER = "hi";`,
+		"static int32_t omni_g_counter = INT32_C(0);",
+		"static int64_t omni_g_wide = INT64_C(-3);",
+		"static bool omni_g_ready = false;",
+		"omni_g_counter = omni_v",
+	} {
+		if !bytes.Contains(c, []byte(want)) {
+			t.Errorf("generated C lacks %q:\n%s", want, c)
+		}
+	}
+	for _, opt := range []string{"O0", "O2"} {
+		dir := t.TempDir()
+		in := filepath.Join(dir, "g.omni")
+		os.WriteFile(in, []byte(src), 0o644)
+		obj := filepath.Join(dir, "g.o")
+		if err := compiler.Compile(compiler.Config{InputPath: in, OutputPath: obj, Backend: "c", Emit: "obj", OptLevel: opt, Target: "x86_64-unknown-none"}); err != nil {
+			t.Fatalf("%s: compile: %v", opt, err)
+		}
+		info := inspect(t, obj)
+		if len(info.undefined) != 0 || !info.defined["kmain"] || !info.defined["counter_fn"] {
+			t.Errorf("%s: undefined %v, defined %v", opt, info.undefined, info.defined)
+		}
+		for sym := range info.defined {
+			if strings.HasPrefix(sym, "omni_g_") {
+				t.Errorf("%s: global %s must not be exported", opt, sym)
+			}
+		}
+	}
+	// Floats stay unsupported on freestanding targets, globals included.
+	if _, err := compileObj(t, "let F:float = 1.5\nfunc f():int => 1", "x86_64-unknown-none", "c"); err == nil || !strings.Contains(err.Error(), "global F has floating-point type") {
+		t.Errorf("float global: got %v", err)
+	}
+}

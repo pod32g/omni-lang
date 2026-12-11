@@ -501,6 +501,8 @@ func init() {
 		"closure.capture": execClosureCapture,
 		"closure.bind":    execClosureBind,
 		"await":           execAwait,
+		"global.load":     execGlobal,
+		"global.store":    execGlobal,
 	}
 }
 
@@ -539,7 +541,11 @@ func Execute(mod *mir.Module, entry string) (res Result, err error) {
 	if !ok {
 		return Result{}, fmt.Errorf("vm: entry function %q not found", entry)
 	}
-	value, execErr := execFunction(funcs, fn, nil)
+	globals, err := newGlobalStore(mod.Globals)
+	if err != nil {
+		return Result{}, err
+	}
+	value, execErr := execFunction(funcs, fn, nil, globals)
 	if execErr != nil {
 		return Result{}, execErr
 	}
@@ -547,14 +553,74 @@ func Execute(mod *mir.Module, entry string) (res Result, err error) {
 }
 
 type frame struct {
-	values map[mir.ValueID]Result
+	values  map[mir.ValueID]Result
+	globals *globalStore
 }
 
-func execFunction(funcs map[string]*mir.Function, fn *mir.Function, args []Result) (Result, error) {
+// globalStore holds module-level variables (mir.Module.Globals). It is shared
+// by all frames of one Execute call, including async goroutines.
+type globalStore struct {
+	mu   sync.Mutex
+	vals map[string]Result
+}
+
+func newGlobalStore(globals []mir.Global) (*globalStore, error) {
+	st := &globalStore{vals: make(map[string]Result, len(globals))}
+	for _, g := range globals {
+		var v Result
+		if g.Init == "" {
+			v = zeroValue(g.Type)
+		} else {
+			var err error
+			if v, err = literalResult(mir.Operand{Kind: mir.OperandLiteral, Literal: g.Init, Type: g.Type}); err != nil {
+				return nil, fmt.Errorf("vm: global %s: %w", g.Name, err)
+			}
+		}
+		st.vals[g.Name] = v
+	}
+	return st, nil
+}
+
+func zeroValue(typ string) Result {
+	switch typ {
+	case "int", "long", "byte":
+		return Result{Type: typ, Value: 0}
+	case "float", "double":
+		return Result{Type: typ, Value: 0.0}
+	case "bool":
+		return Result{Type: typ, Value: false}
+	case "string":
+		return Result{Type: typ, Value: ""}
+	}
+	return Result{Type: typ}
+}
+
+// execGlobal handles global.load and global.store.
+func execGlobal(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
+	if fr.globals == nil || len(inst.Operands) == 0 {
+		return Result{}, fmt.Errorf("%s: no globals", inst.Op)
+	}
+	name := inst.Operands[0].Literal
+	fr.globals.mu.Lock()
+	defer fr.globals.mu.Unlock()
+	cur, ok := fr.globals.vals[name]
+	if !ok {
+		return Result{}, fmt.Errorf("%s: unknown global %q", inst.Op, name)
+	}
+	if inst.Op == "global.load" {
+		return cur, nil
+	}
+	v := operandValue(fr, inst.Operands[1])
+	v.Type = cur.Type
+	fr.globals.vals[name] = v
+	return Result{Type: "void"}, nil
+}
+
+func execFunction(funcs map[string]*mir.Function, fn *mir.Function, args []Result, globals *globalStore) (Result, error) {
 	if fn.Extern {
 		return Result{}, fmt.Errorf("vm: cannot call extern function %s: extern (C ABI) functions are only available with the C backend", fn.Name)
 	}
-	fr := &frame{values: make(map[mir.ValueID]Result)}
+	fr := &frame{values: make(map[mir.ValueID]Result), globals: globals}
 	if len(args) != 0 && len(args) != len(fn.Params) {
 		return Result{}, fmt.Errorf("vm: function %s expects %d arguments, got %d", fn.Name, len(fn.Params), len(args))
 	}
@@ -1316,7 +1382,7 @@ func execCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 
 		// Execute function asynchronously
 		go func() {
-			result, err := execFunction(funcs, fn, args)
+			result, err := execFunction(funcs, fn, args, fr.globals)
 			if err != nil {
 				rejectPromise(promiseID, err)
 			} else {
@@ -1332,7 +1398,7 @@ func execCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 	}
 
 	// Synchronous execution for non-async functions
-	return execFunction(funcs, fn, args)
+	return execFunction(funcs, fn, args, fr.globals)
 }
 
 // recordCoverage records a function call for coverage tracking
@@ -3291,7 +3357,7 @@ func execFuncCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instructio
 		}
 
 		// Call the function with all arguments
-		return execFunction(funcs, fn, args)
+		return execFunction(funcs, fn, args, fr.globals)
 	} else {
 		// This is a simple function reference
 		funcName, ok := funcValue.Value.(string)
@@ -3312,7 +3378,7 @@ func execFuncCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instructio
 		}
 
 		// Call the function
-		return execFunction(funcs, fn, args)
+		return execFunction(funcs, fn, args, fr.globals)
 	}
 }
 

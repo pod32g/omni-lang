@@ -1,0 +1,21 @@
+import std
+func sum(xs:array<int>):int {
+    var s:int = 0
+    for x in xs {
+        s = s + x
+    }
+    return s
+}
+func main():int {
+    let a:array<int> = [1, 2, 3, 4]
+    var total:int = 0
+    if a[0] == 1 {
+        for x in a {
+            total = total + x
+        }
+    }
+    std.io.println(total)
+    std.io.println(sum(a))
+    std.io.println(sum([10, 20]))
+    return 0
+}

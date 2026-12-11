@@ -104,23 +104,23 @@ func fib(n:int):long {
 
 // ------------------------------------------------------- bump allocator
 
-// The allocator keeps its cursor in the first 8 bytes of the heap region
-// provided by the linker script (__heap_start .. __heap_end).
+// The allocator's cursor lives in static storage (a global); the heap region
+// comes from the linker script (__heap_start .. __heap_end).
+var heap_cursor:long = (long)0
+
 func alloc_init() {
-    let base:long = heap_base()
-    mem.store64(base, base + (long)64)
+    heap_cursor = heap_base()
 }
 
 // Returns the address of size bytes aligned to align (a power of two), or 0
 // when the heap is exhausted.
 func alloc(size:long, align:long):long {
-    let base:long = heap_base()
-    let start:long = (mem.load64(base) + align - (long)1) & ((long)0 - align)
+    let start:long = (heap_cursor + align - (long)1) & ((long)0 - align)
     let end:long = start + size
     if end > heap_limit() {
         return (long)0
     }
-    mem.store64(base, end)
+    heap_cursor = end
     return start
 }
 

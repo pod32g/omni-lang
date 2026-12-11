@@ -51,7 +51,7 @@ exactly the `extern` functions the program calls (verified by
 | string operations, arrays, maps, structs, closures | no | need the runtime; compile-time error |
 | `async`/`await`, `try`/`throw` | no | need a hosted executor / runtime |
 | `import std...` | no | compile-time error |
-| globals (top-level `var`) | no | not implemented yet |
+| globals (top-level `let`/`var`) | yes | `static` storage (`omni_g_<name>`, not exported); constant initializers only |
 
 Each unsupported construct produces a diagnostic naming the function and the
 feature, e.g. `function f: arrays require the OmniLang runtime and are not

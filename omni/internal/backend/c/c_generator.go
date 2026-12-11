@@ -152,6 +152,9 @@ func (g *CGenerator) Generate() (string, error) {
 
 // generate produces the complete C code
 func (g *CGenerator) generate() (string, error) {
+	if len(g.module.Globals) > 0 {
+		return "", fmt.Errorf("global variables are not supported by the C backend yet (global %q)", g.module.Globals[0].Name)
+	}
 	g.writeHeader()
 	g.writeStdLibFunctions()
 
