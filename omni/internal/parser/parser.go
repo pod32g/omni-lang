@@ -173,9 +173,10 @@ func Parse(filename, input string) (*ast.Module, error) {
 	// Transform >> tokens to two > tokens in generic contexts
 	transformedTokens := transformTokensForNestedGenerics(tokens)
 	p := &Parser{
-		filename: filename,
-		tokens:   transformedTokens,
-		lines:    splitLines(input),
+		filename:      filename,
+		tokens:        transformedTokens,
+		lines:         splitLines(input),
+		declaredTypes: collectDeclaredTypes(transformedTokens),
 	}
 	mod, err := p.parseModule()
 	if err != nil {
@@ -202,6 +203,12 @@ type Parser struct {
 	// its expression text, so it gets its own small limit to keep parsing
 	// time linear in the input size.
 	interpDepth int
+	// noStructLit is set while parsing an if/while/for header, where `{`
+	// after an identifier starts the body, not a struct literal (as in Go).
+	// Parentheses, brackets and braces reset it.
+	noStructLit bool
+	// declaredTypes holds top-level struct/enum/type alias names (see isCast).
+	declaredTypes map[string]bool
 }
 
 const (
@@ -545,6 +552,9 @@ func (p *Parser) parseFuncDecl() (ast.Decl, error) {
 func (p *Parser) parseBlock() (*ast.BlockStmt, error) {
 	p.enter(nestingCost)
 	defer p.leave(nestingCost)
+	savedNoStructLit := p.noStructLit
+	p.noStructLit = false
+	defer func() { p.noStructLit = savedNoStructLit }()
 	lbrace := p.expect(lexer.TokenLBrace)
 	stmts := []ast.Stmt{}
 	for p.peekKind() != lexer.TokenRBrace && p.peekKind() != lexer.TokenEOF {
@@ -639,7 +649,7 @@ func (p *Parser) parseReturnStmt() (ast.Stmt, error) {
 
 func (p *Parser) parseIfStmt() (ast.Stmt, error) {
 	tok := p.advance()
-	cond, err := p.parseExpr()
+	cond, err := p.parseHeaderExpr()
 	if err != nil {
 		return nil, err
 	}
@@ -674,7 +684,7 @@ func (p *Parser) parseIfStmt() (ast.Stmt, error) {
 
 func (p *Parser) parseWhileStmt() (ast.Stmt, error) {
 	tok := p.advance()
-	cond, err := p.parseExpr()
+	cond, err := p.parseHeaderExpr()
 	if err != nil {
 		return nil, err
 	}
@@ -698,6 +708,11 @@ func (p *Parser) parseContinueStmt() (ast.Stmt, error) {
 
 func (p *Parser) parseForStmt() (ast.Stmt, error) {
 	tok := p.advance()
+	// The whole header (iterable, or init; cond; post) is a header context;
+	// parseBlock resets the flag for the body.
+	savedNoStructLit := p.noStructLit
+	p.noStructLit = true
+	defer func() { p.noStructLit = savedNoStructLit }()
 	// detect range form: for ident in expr
 	if p.peekKind() == lexer.TokenIdentifier && p.peekKindN(1) == lexer.TokenIn {
 		targetTok := p.advance()
@@ -830,6 +845,24 @@ func (p *Parser) parseBindingStmt(mutable bool) (ast.Stmt, error) {
 }
 
 // Expression parsing -------------------------------------------------------
+
+// parseHeaderExpr parses the condition/iterable of an if, while or for
+// statement, where struct literals must be parenthesized.
+func (p *Parser) parseHeaderExpr() (ast.Expr, error) {
+	saved := p.noStructLit
+	p.noStructLit = true
+	defer func() { p.noStructLit = saved }()
+	return p.parseExpr()
+}
+
+// parseNestedExpr parses an expression enclosed in (), [] or {}, where struct
+// literals are allowed again.
+func (p *Parser) parseNestedExpr() (ast.Expr, error) {
+	saved := p.noStructLit
+	p.noStructLit = false
+	defer func() { p.noStructLit = saved }()
+	return p.parseExpr()
+}
 
 func (p *Parser) parseExpr() (ast.Expr, error) {
 	p.enter(nestingCost)
@@ -1110,11 +1143,12 @@ func (p *Parser) parseUnary() (ast.Expr, error) {
 		savedPos := p.pos
 		p.advance() // consume '('
 		switch p.peekKind() {
-		case lexer.TokenIdentifier, lexer.TokenLBracket, lexer.TokenStar, lexer.TokenLParen:
+		case lexer.TokenIdentifier, lexer.TokenLBracket, lexer.TokenStar, lexer.TokenLParen, lexer.TokenOptional:
 			// Might be a type cast — try it with panic recovery so a bad guess
 			// falls back to expression parsing.
 			typeExpr, err := p.tryParseTypeExpr()
-			if err == nil && p.match(lexer.TokenRParen) {
+			if err == nil && p.peekKind() == lexer.TokenRParen && p.isCast(typeExpr, p.peekKindN(1)) {
+				p.advance() // consume ')'
 				p.enter(nestingCost)
 				defer p.leave(nestingCost)
 				expr, err := p.parseUnary()
@@ -1138,6 +1172,53 @@ func (p *Parser) parseUnary() (ast.Expr, error) {
 	return p.parsePostfix()
 }
 
+// primitiveTypeNames are built-in type names; `(int) x` etc. is always a cast.
+var primitiveTypeNames = map[string]bool{
+	"int": true, "long": true, "byte": true, "float": true, "double": true,
+	"bool": true, "char": true, "string": true, "void": true, "any": true,
+	"int32": true, "int64": true, "uint8": true,
+}
+
+// isCast decides whether `( typ )` followed by a token of kind next is a cast
+// `(T) operand` or a parenthesized expression. It is a cast when typ can only
+// be a type (a primitive or declared type name, pointer, array, generic,
+// optional or function type), or when typ is a plain (possibly dotted) name
+// and next can only start an operand: an identifier, a literal or `(`.
+// Anything else, in particular a binary operator, `[`, `.`, `{` or `)`, makes
+// it a parenthesized expression: (a) * 2, (a) - 1, if (x) { ... }.
+func (p *Parser) isCast(typ *ast.TypeExpr, next lexer.Kind) bool {
+	switch {
+	case typ.IsUnion:
+		return false // `(a | b)` is a bitwise or
+	case typ.IsFunction, typ.IsOptional, len(typ.Args) > 0, strings.HasPrefix(typ.Name, "*"), typ.Name == "[]":
+		return true
+	case primitiveTypeNames[typ.Name] || p.declaredTypes[typ.Name]:
+		return true
+	}
+	switch next {
+	case lexer.TokenIdentifier, lexer.TokenIntLiteral, lexer.TokenFloatLiteral, lexer.TokenStringLiteral,
+		lexer.TokenStringInterpolation, lexer.TokenCharLiteral, lexer.TokenHexLiteral, lexer.TokenBinaryLiteral,
+		lexer.TokenTrue, lexer.TokenFalse, lexer.TokenNullLiteral, lexer.TokenLParen:
+		return true
+	}
+	return false
+}
+
+// collectDeclaredTypes returns the names declared by top-level
+// `struct`/`enum`/`type` declarations, so `(Name) -x` can be read as a cast.
+func collectDeclaredTypes(tokens []lexer.Token) map[string]bool {
+	names := map[string]bool{}
+	for i := 0; i+1 < len(tokens); i++ {
+		switch tokens[i].Kind {
+		case lexer.TokenStruct, lexer.TokenEnum, lexer.TokenType:
+			if tokens[i+1].Kind == lexer.TokenIdentifier {
+				names[tokens[i+1].Lexeme] = true
+			}
+		}
+	}
+	return names
+}
+
 func (p *Parser) parsePostfix() (ast.Expr, error) {
 	expr, err := p.parsePrimary()
 	if err != nil {
@@ -1158,7 +1239,7 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 				return nil, err
 			}
 		case lexer.TokenLess:
-			if !p.isStructLiteralTarget(expr) {
+			if p.noStructLit || !p.isStructLiteralTarget(expr) {
 				return expr, nil
 			}
 			if !p.genericsBelongToStructLiteral() {
@@ -1170,7 +1251,7 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 			}
 			p.pendingStructTypeArgs = append(p.pendingStructTypeArgs, args)
 		case lexer.TokenLBrace:
-			if !p.isStructLiteralContext(expr) {
+			if p.noStructLit || !p.isStructLiteralContext(expr) {
 				return expr, nil
 			}
 			expr, err = p.parseStructLiteral(expr)
@@ -1179,7 +1260,7 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 			}
 		case lexer.TokenLBracket:
 			p.advance()
-			index, err := p.parseExpr()
+			index, err := p.parseNestedExpr()
 			if err != nil {
 				return nil, err
 			}
@@ -1210,7 +1291,7 @@ func (p *Parser) finishCall(callee ast.Expr) (ast.Expr, error) {
 	args := []ast.Expr{}
 	if p.peekKind() != lexer.TokenRParen {
 		for {
-			arg, err := p.parseExpr()
+			arg, err := p.parseNestedExpr()
 			if err != nil {
 				return nil, err
 			}
@@ -1258,7 +1339,7 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 	case lexer.TokenBinaryLiteral:
 		return &ast.LiteralExpr{SpanInfo: tok.Span, Kind: ast.LiteralBinary, Value: tok.Lexeme}, nil
 	case lexer.TokenLParen:
-		expr, err := p.parseExpr()
+		expr, err := p.parseNestedExpr()
 		if err != nil {
 			return nil, err
 		}
@@ -1271,7 +1352,7 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 		elems := []ast.Expr{}
 		if !p.match(lexer.TokenRBracket) {
 			for {
-				expr, err := p.parseExpr()
+				expr, err := p.parseNestedExpr()
 				if err != nil {
 					return nil, err
 				}
@@ -1347,7 +1428,7 @@ func (p *Parser) parseStructLiteral(base ast.Expr) (ast.Expr, error) {
 		for {
 			nameTok := p.expect(lexer.TokenIdentifier)
 			p.expect(lexer.TokenColon)
-			value, err := p.parseExpr()
+			value, err := p.parseNestedExpr()
 			if err != nil {
 				return nil, err
 			}
@@ -1436,12 +1517,12 @@ func (p *Parser) parseMapLiteral(lbrace lexer.Token) (ast.Expr, error) {
 	entries := []ast.MapEntry{}
 	if p.peekKind() != lexer.TokenRBrace {
 		for {
-			key, err := p.parseExpr()
+			key, err := p.parseNestedExpr()
 			if err != nil {
 				return nil, err
 			}
 			p.expect(lexer.TokenColon)
-			value, err := p.parseExpr()
+			value, err := p.parseNestedExpr()
 			if err != nil {
 				return nil, err
 			}
@@ -2332,11 +2413,12 @@ func (p *Parser) parseStringInterpolation(tok lexer.Token) (ast.Expr, error) {
 			// Apply the same transformTokensForNestedGenerics transform
 			tempTokens := transformTokensForNestedGenerics(rawTokens)
 			tempParser := &Parser{
-				filename:    p.filename, // Use original filename, not "interpolation"
-				tokens:      tempTokens,
-				lines:       p.lines, // Use original lines for context
-				depth:       p.depth, // Nested interpolations count towards the nesting limit
-				interpDepth: p.interpDepth + 1,
+				filename:      p.filename, // Use original filename, not "interpolation"
+				tokens:        tempTokens,
+				lines:         p.lines, // Use original lines for context
+				depth:         p.depth, // Nested interpolations count towards the nesting limit
+				interpDepth:   p.interpDepth + 1,
+				declaredTypes: p.declaredTypes,
 			}
 			// Adjust token spans to point to original file location
 			for j := range tempParser.tokens {
