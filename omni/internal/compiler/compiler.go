@@ -92,34 +92,13 @@ func Compile(cfg Config) error {
 		return fmt.Errorf("read input %s: %w", cfg.InputPath, err)
 	}
 
-	mod, err := parser.Parse(cfg.InputPath, string(src))
+	mirMod, err := runFrontendSafe(cfg.InputPath, string(src), func(mod *ast.Module) error {
+		// Merge locally imported modules' functions into the main module so the VM can resolve them
+		return MergeImportedModules(mod, filepath.Dir(cfg.InputPath), cfg.DebugModules, backend)
+	})
 	if err != nil {
 		return err
 	}
-
-	// Merge locally imported modules' functions into the main module so the VM can resolve them
-	if err := MergeImportedModules(mod, filepath.Dir(cfg.InputPath), cfg.DebugModules, backend); err != nil {
-		return err
-	}
-
-	if err := checker.Check(cfg.InputPath, string(src), mod); err != nil {
-		return err
-	}
-
-	mirMod, err := builder.BuildModule(mod)
-	if err != nil {
-		return err
-	}
-
-	// Run MIR passes (constant folding disabled temporarily due to loop variable issues)
-	if err := passes.Verify(mirMod); err != nil {
-		return err
-	}
-	// TODO: Re-enable constant folding with proper handling of mutable variables
-	// pipeline := passes.NewPipeline("default")
-	// if _, err := pipeline.Run(*mirMod); err != nil {
-	// 	return err
-	// }
 
 	if cfg.Dump == "mir" {
 		fmt.Println(printer.Format(mirMod))
@@ -136,6 +115,55 @@ func Compile(cfg Config) error {
 	default:
 		return fmt.Errorf("unsupported backend: %s", backend)
 	}
+}
+
+// runFrontend runs parse -> import merge -> type check -> MIR build -> verify.
+// mergeImports may be nil to skip import merging.
+func runFrontend(path, src string, mergeImports func(*ast.Module) error) (*mir.Module, error) {
+	mod, err := parser.Parse(path, src)
+	if err != nil {
+		return nil, err
+	}
+
+	if mergeImports != nil {
+		if err := mergeImports(mod); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := checker.Check(path, src, mod); err != nil {
+		return nil, err
+	}
+
+	mirMod, err := builder.BuildModule(mod)
+	if err != nil {
+		return nil, err
+	}
+
+	// Run MIR passes (constant folding disabled temporarily due to loop variable issues)
+	if err := passes.Verify(mirMod); err != nil {
+		return nil, err
+	}
+	// TODO: Re-enable constant folding with proper handling of mutable variables
+	// pipeline := passes.NewPipeline("default")
+	// if _, err := pipeline.Run(*mirMod); err != nil {
+	// 	return err
+	// }
+	return mirMod, nil
+}
+
+// runFrontendSafe is runFrontend with a last line of defense: an unexpected
+// panic in the frontend is reported as an internal compiler error instead of
+// crashing the process. Known crash causes are fixed at their source; this
+// only guards against ones not found yet.
+func runFrontendSafe(path, src string, mergeImports func(*ast.Module) error) (mirMod *mir.Module, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			mirMod = nil
+			err = fmt.Errorf("%s: internal compiler error: %v\nplease report this bug at https://github.com/pod32g/omni-lang/issues", path, r)
+		}
+	}()
+	return runFrontend(path, src, mergeImports)
 }
 
 // MergeImportedModules loads imported local modules and appends their function declarations
