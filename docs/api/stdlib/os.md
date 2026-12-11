@@ -1,6 +1,6 @@
 # std.os - Operating System Helpers
 
-The `std.os` module surfaces process-level functionality such as exiting, reading environment variables, working with files, and (newly) reading command-line arguments.
+The `std.os` module surfaces process-level functionality such as exiting, reading environment variables, working with files, and reading command-line arguments. Per-backend status: [`docs/STDLIB.md`](../../STDLIB.md#stdos); the `*_async` variants exist only on the VM. The examples work on both backends (`omnir prog.omni args...` passes arguments to the program).
 
 ## Process & CLI helpers
 
@@ -18,11 +18,11 @@ The `std.os` module surfaces process-level functionality such as exiting, readin
 import std
 
 func main():int {
-    if std.os.args_count() == 0 {
+    let args = std.os.args()
+    if len(args) == 0 {
         std.io.println("usage: greet <name>")
         std.os.exit(1)
     }
-    let args = std.os.args()
     std.io.println("hello " + args[0])
     return 0
 }
@@ -40,10 +40,10 @@ func main():int {
 import std
 
 func main():int {
-    let token = std.os.getenv("TOKEN")
+    var token = std.os.getenv("OMNI_DOC_TOKEN")
     if token == "" {
-        std.os.setenv("TOKEN", "dev-token")
-        token = std.os.getenv("TOKEN")
+        std.os.setenv("OMNI_DOC_TOKEN", "dev-token")
+        token = std.os.getenv("OMNI_DOC_TOKEN")
     }
     std.io.println("TOKEN=" + token)
     return 0
@@ -59,7 +59,7 @@ The remaining helpers proxy through to the VM/runtime for common file operations
 - `remove`, `rename`, `copy`
 - `read_file`, `write_file`, `append_file`
 
-These are already exercised by `omni/tests/std/std_os_comprehensive.omni` and reflect the VM parity work. For more examples, see the test case or the quick reference OS section.
+They are exercised by `omni/tests/std/std_os_comprehensive.omni`.
 
 
 Use the helpers to mix flag parsing with positional fallbacks:
@@ -68,11 +68,11 @@ Use the helpers to mix flag parsing with positional fallbacks:
 import std
 
 func main():int {
-    let name = std.os.get_flag("name", "world")
+    var name = std.os.get_flag("name", "world")
     let loud = std.os.has_flag("loud")
-    let firstArg = std.os.positional_arg(0, "")
-    if firstArg != "" {
-        name = firstArg
+    let first = std.os.positional_arg(0, "")
+    if first != "" {
+        name = first
     }
     if loud {
         std.io.println("HELLO, " + name + "!")
@@ -83,4 +83,6 @@ func main():int {
 }
 ```
 
-`get_flag` accepts both `--name=value` and `--name value` forms. Bare flags without values (e.g. `--loud`) evaluate to `true`. `positional_arg` skips entries that begin with `--` (and the value immediately following a bare `--flag`).
+`get_flag` accepts both `--name=value` and `--name value` forms. `positional_arg` skips entries that begin with `--`. On the VM it also skips the word right after a bare `--flag` (`--loud Cy` has no positional argument); compiled programs treat that word as positional, so put positional arguments before bare flags.
+
+Known difference: in compiled programs `args_count()` currently also counts the program name (it is one more than `len(args())`); on the VM it equals `len(args())`. Use `len(std.os.args())`.

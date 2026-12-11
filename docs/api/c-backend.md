@@ -1,295 +1,126 @@
-# C Backend Documentation
+# C Backend
 
-The OmniLang C backend provides native code generation by translating MIR (Mid-level Intermediate Representation) to C code, which is then compiled to native executables.
-
-## Overview
-
-The C backend offers several advantages:
-- **Native Performance**: Compiled executables run at native speed
-- **Debug Support**: Full debug symbol generation with source mapping
-- **Cross-Platform**: Supports multiple platforms and architectures
-- **Optimization**: Multiple optimization levels available
-- **Standalone**: Generated executables don't require runtime dependencies
+The C backend (`omnic -backend c`, the default) translates MIR to C, compiles
+it with the system C compiler together with the OmniLang runtime
+(`omni/runtime/omni_rt.c`), and links an executable. Its observable behavior
+is defined by [`docs/spec/semantics.md`](../spec/semantics.md); the
+differential tests (`omni/tests/differential`) check it against the VM.
 
 ## Usage
 
-### Basic Compilation
-
 ```bash
-# Compile to native executable
-omnic -backend c -emit exe program.omni
-
-# With optimization
-omnic -backend c -emit exe -opt-level O2 program.omni
-
-# With debug information
-omnic -backend c -emit exe -debug program.omni
+omnic program.omni -o program          # executable (default: -backend c -emit exe)
+omnic -O O2 program.omni -o program    # optimization level O0 (default), O1, O2, O3 or Os
+omnic -g program.omni -o program       # debug symbols (-g passed to the C compiler)
+omnic -emit c program.omni -o program.c    # write the generated C only
+omnic -emit asm program.omni -o program.s  # assembly of the generated C (also keeps program.c)
+omnic -target x86_64-linux-musl program.omni -o program   # cross-compile (needs zig)
 ```
 
-### Output Options
+`-O` sets both the MIR optimization level and the C compiler's `-O` flag.
+`OMNI_CFLAGS` appends flags to every C compiler invocation. With `-g`, a
+`.map` file is also written next to the executable, but it contains no
+mappings yet.
 
-- `exe`: Generate native executable (default)
-- `asm`: Generate assembly code
+Targets, toolchains and static linking are described in
+[`docs/platforms.md`](../platforms.md); freestanding (`*-unknown-none`)
+targets in [`docs/freestanding.md`](../freestanding.md).
 
-### Optimization Levels
+## Runtime object cache
 
-- `O0` / `0`: No optimization
-- `O1` / `1`: Basic optimization
-- `O2` / `2`: Standard optimization (default)
-- `O3` / `3`: Aggressive optimization
-- `Os` / `s`: Size optimization
+The runtime is compiled once per (runtime source, C compiler and version,
+target, flags) and cached as an object file in `os.UserCacheDir()/omni/runtime`
+(`~/Library/Caches/omni/runtime` on macOS, `~/.cache/omni/runtime` on Linux).
+Later builds only compile the generated C, so a hello world builds in about
+0.1 s. Set `OMNI_NO_RUNTIME_CACHE=1` to compile the runtime every time.
 
-## Debug Information
+The executables link the runtime statically; on the host they depend only on
+the C library (and libm). A hello world is about 180 KB at `-O O0` and about
+130 KB at `-O O2` on arm64 macOS.
 
-When using the `-debug` flag, the C backend generates comprehensive debug information:
+## Generated code
 
-### Debug Symbols
-- Function names and signatures
-- Variable names and types
-- Source location mapping
-- Stack trace support
+* **Names.** User functions become `omni_fn_<name>`; `main` becomes
+  `omni_main`, called from a generated C `main` that also records the
+  command-line arguments. Structs become
+  `omni_s_<Name>`. Runtime functions use the `omni_` prefix.
+* **Types.**
 
-### Source Maps
-A `.map` file is generated alongside the executable containing:
-- Source file references
-- Line number mappings
-- Function boundaries
-- Variable scopes
+  | OmniLang | C |
+  |---|---|
+  | `int` | `int32_t` |
+  | `long` | `int64_t` |
+  | `byte` | `uint8_t` |
+  | `char` | `int32_t` (code point) |
+  | `float`, `double` | `double` |
+  | `bool` | `int32_t` |
+  | `string` | `const char*` (NUL-terminated) |
+  | `array<T>`, `[]T` | `omni_slice_t` (`{data, len, cap}`, passed by value) |
+  | `map<K,V>` | `omni_map_t*` |
+  | program struct `S` | `omni_s_S` (C struct, by value) |
+  | `*T` | `T*` |
 
-### Example Debug Output
+* **Structs** declared by the program are C structs with fields in
+  declaration order, passed and returned by value. Structs declared by std
+  modules keep reference semantics for now.
+* **Arrays** are fat slices: copying an array copies the header and shares
+  the elements. Indexing is bounds-checked (`panic: index out of range`).
+* **Integer arithmetic** goes through helpers in `omni_rt.h`
+  (`omni_add_i32`, `omni_div_i64`, ...) that wrap on overflow and panic on
+  division by zero, with no C undefined behavior.
+* **Exceptions** use `setjmp`/`longjmp` (`omni_try_push`, `omni_throw`).
 
-```c
-// Generated C code with debug information
-#line 1 "program.omni"
-int32_t omni_main() {
-    // Debug: const instruction (ID: v1, Type: int)
-    int32_t v1 = 42;
-    // Debug: add instruction (ID: v2, Type: int)
-    int32_t v2 = v1 + 10;
-    return v2;
-}
-```
+For example,
 
-## Generated Code Structure
-
-### Runtime Integration
-All generated C code includes the OmniLang runtime:
-
-```c
-#include "omni_rt.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-```
-
-### Function Generation
-- Functions are translated with proper C signatures
-- Parameter types are mapped to C equivalents
-- Return types are preserved
-- Variable names are preserved when debug info is enabled
-
-### Type Mapping
-
-| OmniLang Type | C Type | Notes |
-|---------------|--------|-------|
-| `int` | `int32_t` | 32-bit signed integer |
-| `string` | `const char*` | Null-terminated string |
-| `bool` | `int32_t` | 0 for false, 1 for true |
-| `float` | `double` | Double precision float |
-
-## Platform Support
-
-### Supported Platforms
-- **macOS**: Darwin (x86_64, ARM64)
-- **Linux**: GNU/Linux (x86_64, ARM64)
-- **Windows**: Windows (x86_64, ARM64)
-
-### Architecture Support
-- x86_64 (AMD64)
-- ARM64 (AArch64)
-
-### Platform-Specific Features
-- Automatic platform detection
-- Architecture-specific optimizations
-- Platform-specific runtime linking
-
-## Error Handling
-
-### Common Issues
-
-1. **Missing Runtime Files**
-   ```
-   Error: runtime directory not found
-   ```
-   **Solution**: Ensure runtime files are in the correct location relative to the compiler binary.
-
-2. **GCC Not Found**
-   ```
-   Error: c compilation failed
-   ```
-   **Solution**: Install GCC or Clang compiler.
-
-3. **Debug Symbols Not Working**
-   ```
-   Error: debug symbols not found
-   ```
-   **Solution**: Use `-debug` flag and ensure source file path is correct.
-
-### Debugging Tips
-
-1. **Use Debug Mode**: Always use `-debug` for development
-2. **Check Source Maps**: Verify `.map` files are generated correctly
-3. **Test Optimizations**: Try different optimization levels
-4. **Platform Testing**: Test on target platforms
-
-## Performance Considerations
-
-### Optimization Impact
-
-| Level | Compile Time | Binary Size | Runtime Speed |
-|-------|--------------|-------------|---------------|
-| O0 | Fastest | Largest | Slowest |
-| O1 | Fast | Large | Moderate |
-| O2 | Moderate | Medium | Good |
-| O3 | Slow | Medium | Best |
-| Os | Moderate | Smallest | Good |
-
-### Best Practices
-
-1. **Development**: Use `-debug -opt-level O0` for fastest compilation
-2. **Testing**: Use `-opt-level O1` for reasonable performance
-3. **Release**: Use `-opt-level O2` or `O3` for best performance
-4. **Embedded**: Use `-opt-level Os` for smallest binary size
-
-## Integration with Build Systems
-
-### Makefile Integration
-
-```makefile
-%.exe: %.omni
-	omnic -backend c -emit exe -opt-level O2 $< -o $@
-
-debug: %.exe
-	omnic -backend c -emit exe -debug $< -o $@
-```
-
-### CMake Integration
-
-```cmake
-add_custom_command(
-    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}
-    COMMAND omnic -backend c -emit exe -opt-level O2 ${SOURCE_FILE} -o $@
-    DEPENDS ${SOURCE_FILE}
-)
-```
-
-## Advanced Features
-
-### Custom Runtime Linking
-The C backend automatically links with the OmniLang runtime, but you can customize this:
-
-```bash
-# Generate C code only
-omnic -backend c -emit asm program.omni
-
-# Then compile manually with custom flags
-gcc -O2 program.c runtime/omni_rt.c -o program
-```
-
-### Source Map Integration
-Source maps can be used with debuggers and profiling tools:
-
-```bash
-# Generate with source map
-omnic -backend c -emit exe -debug program.omni
-
-# Use with gdb
-gdb program
-(gdb) source program.map
-```
-
-## Troubleshooting
-
-### Verbose Output
-Add debug output to see what the compiler is doing:
-
-```bash
-omnic -backend c -emit exe -debug -verbose program.omni
-```
-
-### Intermediate Files
-Keep intermediate C files for inspection:
-
-```bash
-# The compiler generates .c files temporarily
-# You can modify the compiler to keep them for debugging
-```
-
-### Runtime Issues
-If the generated executable doesn't run:
-
-1. Check that all runtime dependencies are available
-2. Verify platform compatibility
-3. Test with a simple program first
-4. Check system libraries
-
-## Future Enhancements
-
-Planned improvements to the C backend:
-
-- **DWARF Debug Info**: Full DWARF debug information generation
-- **Link-Time Optimization**: LTO support for better optimization
-- **Custom Memory Management**: Optional garbage collection
-- **SIMD Support**: Vector instruction generation
-- **Profile-Guided Optimization**: PGO support
-
-## Examples
-
-### Simple Program
 ```omni
-func main() {
-    let x = 42
-    let y = x + 8
-    return y
-}
-```
+import std.io as io
 
-Generated C:
-```c
-int32_t omni_main() {
-    int32_t x = 42;
-    int32_t y = x + 8;
-    return y;
+struct Point {
+    x:int
+    y:int
 }
-```
 
-### With Debug Information
-```omni
-func fibonacci(n: int) -> int {
-    if n <= 1 {
-        return n
+func scale(p:Point, k:int):Point {
+    return Point{x: p.x * k, y: p.y * k}
+}
+
+func sum(xs:array<int>):int {
+    var total = 0
+    for x in xs {
+        total = total + x
     }
-    return fibonacci(n - 1) + fibonacci(n - 2)
+    return total
 }
 
-func main() {
-    let result = fibonacci(10)
-    return result
+func main():int {
+    let p = scale(Point{x: 1, y: 2}, 3)
+    io.println("p = " + p.x + "," + p.y)
+    io.println("sum = " + sum([1, 2, 3, 4]))
+    return 0
 }
 ```
 
-Generated C (with debug):
+prints `p = 3,6` and `sum = 10` (on both backends). `omnic -emit c` produces,
+among other things:
+
 ```c
-#line 1 "fibonacci.omni"
-// Debug: Function fibonacci (Return: int, Params: 1)
-int32_t fibonacci(int32_t n) {
-    // Debug: const instruction (ID: v1, Type: int)
-    int32_t v1 = 1;
-    // Debug: cmp instruction (ID: v2, Type: bool)
-    int32_t v2 = n <= v1;
-    if (v2) {
-        return n;
-    }
-    // ... more generated code
-}
+struct omni_s_Point {
+  int32_t x;
+  int32_t y;
+};
+omni_s_Point omni_fn_scale(omni_s_Point p, int32_t k);
+int32_t omni_fn_sum(omni_slice_t xs);
+int32_t omni_main();
 ```
+
+## Limitations
+
+* Some std functions are only available on one backend; see
+  [`docs/STDLIB.md`](../STDLIB.md). The runtime is built without libcurl, so
+  the `std.network` HTTP client is not available in compiled programs.
+* Until reference counting lands, the runtime deliberately does not free
+  most strings, array buffers and maps ([`docs/MEMORY.md`](../MEMORY.md),
+  ADR-004).
+* Windows is not supported (the runtime needs POSIX headers).
+* String literals: `\0` ends the string early, and `"\x41B"` is misread by
+  C's greedy `\x` parsing (semantics.md §5).

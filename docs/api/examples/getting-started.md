@@ -1,6 +1,8 @@
 # Getting Started Examples
 
 This document provides simple examples to help you get started with OmniLang.
+Every example runs with the shown output on both the VM (`omnir file.omni`)
+and the C backend (`omnic file.omni -o prog && ./prog`).
 
 ## Hello World
 
@@ -18,7 +20,8 @@ func main():int {
 
 **Run with:**
 ```bash
-./bin/omnir hello_world.omni
+./bin/omnir hello_world.omni                         # VM
+./bin/omnic hello_world.omni -o hello && ./hello     # native executable
 ```
 
 **Expected output:**
@@ -28,7 +31,7 @@ Hello, World!
 
 ## Logging Basics
 
-Structured logging is available through `std.log` and uses the same `simple-logger` instance as the compiler and runner:
+Leveled logging to stderr is available through `std.log` (see [std.log](../stdlib/log.md)):
 
 ```omni
 // logging.omni
@@ -48,7 +51,7 @@ func main():int {
 }
 ```
 
-**Tip:** Set `LOG_LEVEL=debug` or `LOG_FORMAT=json` before running `omnir` to change the output without modifying your code.
+**Tip:** On the VM, `LOG_FORMAT=json omnir logging.omni` prints JSON log lines.
 
 ## Variables and Types
 
@@ -111,10 +114,8 @@ func add(a:int, b:int):int {
     return a + b
 }
 
-// Function with type inference
-func multiply(a:int, b:int) {
-    return a * b
-}
+// Expression-bodied function
+func multiply(a:int, b:int):int => a * b
 
 // Function with no parameters
 func get_answer():int {
@@ -284,33 +285,31 @@ import std.math as math
 
 func main():int {
     io.println("=== Math Examples ===")
-    
+
     let a:int = 15
     let b:int = 25
-    
+
     // Basic operations
-    io.println("a = " + math.toString(a))
-    io.println("b = " + math.toString(b))
-    io.println("a + b = " + math.toString(a + b))
-    io.println("a - b = " + math.toString(a - b))
-    io.println("a * b = " + math.toString(a * b))
-    io.println("a / b = " + math.toString(a / b))
-    
+    io.println("a + b = " + (a + b))
+    io.println("a - b = " + (a - b))
+    io.println("a * b = " + (a * b))
+    io.println("a / b = " + (a / b))
+
     // Math functions
-    io.println("max(a, b) = " + math.toString(math.max(a, b)))
-    io.println("min(a, b) = " + math.toString(math.min(a, b)))
-    io.println("abs(-a) = " + math.toString(math.abs(-a)))
-    io.println("sqrt(64) = " + math.toString(math.sqrt(64)))
-    
+    io.println("max(a, b) = " + math.max(a, b))
+    io.println("min(a, b) = " + math.min(a, b))
+    io.println("abs(-a) = " + math.abs(-a))
+    io.println("sqrt(64) = " + math.sqrt(64.0))
+
     // Prime checking
     let numbers:array<int> = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     io.println("Prime numbers:")
     for num in numbers {
         if math.is_prime(num) {
-            io.println(math.toString(num) + " is prime")
+            io.println("${num} is prime")
         }
     }
-    
+
     return 0
 }
 ```
@@ -318,8 +317,6 @@ func main():int {
 **Expected output:**
 ```
 === Math Examples ===
-a = 15
-b = 25
 a + b = 40
 a - b = -10
 a * b = 375
@@ -338,39 +335,36 @@ Prime numbers:
 
 ## Next Steps
 
-Now that you understand the basics, you can explore:
-
-- [Language Features](language-features.md) - More advanced language features
-- [Standard Library](stdlib-examples.md) - Comprehensive standard library usage
-- [Advanced Examples](advanced.md) - Complex examples and patterns
+- [Language Reference](../language-reference.md)
+- [Standard library inventory](../../STDLIB.md) and the [std pages](../stdlib/)
+- Runnable programs in `omni/examples/` and `omni/tests/differential/testdata/`
 
 ## Common Issues
 
 ### Type Errors
-Make sure variable types match their usage:
+`+` converts a non-string value on the right of a string, but not on the left:
 ```omni
 let x:int = 42
 let y:string = "hello"
-// let result = x + y  // Error: cannot add int and string
-let result = math.toString(x) + y  // OK: convert int to string first
+// let result = x + y         // Error: string concatenation requires a string on the left-hand side
+let result = "${x}" + y      // OK
 ```
 
 ### Function Return Types
-Functions without explicit return types are inferred as `void`:
+A function without a return type returns `void`:
 ```omni
-func add(a:int, b:int) {  // Inferred as void
-    return a + b  // Error: void function cannot return value
+func add(a:int, b:int) {      // void
+    return a + b              // Error: function declared void cannot return a value
 }
 
-func add(a:int, b:int):int {  // Explicit return type
-    return a + b  // OK
+func add2(a:int, b:int):int { // explicit return type
+    return a + b              // OK
 }
 ```
 
-### String Concatenation
-Use the `+` operator for string concatenation:
+### Immutable Bindings
+`let` bindings cannot be reassigned; use `var`:
 ```omni
-let name:string = "Alice"
-let age:int = 30
-let message:string = "Hello " + name + ", you are " + age + " years old"
+var count = 0
+count = count + 1
 ```

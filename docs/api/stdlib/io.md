@@ -1,15 +1,17 @@
 # std.io - Input/Output Functions
 
 The `std.io` module provides functions for input and output operations.
+Per-backend status of every function: [`docs/STDLIB.md`](../../STDLIB.md#stdio).
+All examples on this page give the same output on `omnir` and `omnic`.
 
 ## Functions
 
-### print(value: string | int | float | double | bool): void
+### print(value: string | int | long | byte | char | float | double | bool): void
 
 Prints a primitive value to standard output without a newline. Non-string values are automatically converted.
 
 **Parameters:**
-- `value` (string \| int \| float \| double \| bool): The value to print
+- `value`: The value to print, converted as described in [semantics.md §5](../../spec/semantics.md#5-conversion-to-string)
 
 **Example:**
 ```omni
@@ -27,12 +29,12 @@ func main():int {
 }
 ```
 
-### println(value: string | int | float | double | bool): void
+### println(value: string | int | long | byte | char | float | double | bool): void
 
 Prints a primitive value to standard output with a newline. Non-string values are automatically converted.
 
 **Parameters:**
-- `value` (string \| int \| float \| double \| bool): The value to print
+- `value`: The value to print, converted as described in [semantics.md §5](../../spec/semantics.md#5-conversion-to-string)
 
 **Example:**
 ```omni
@@ -133,5 +135,6 @@ func main():int {
 
 - All output functions write to standard output (stdout)
 - The `print` functions do not add a newline, while `println` functions do
-- String concatenation with the `+` operator automatically converts numbers to strings
-- The module is automatically available when imported as `std.io` or with an alias
+- String concatenation with the `+` operator converts a non-string right operand to a string (`"n=" + 5`); a non-string left operand is a type error
+- `read_line_async` exists only on the VM (see `docs/STDLIB.md`)
+- Import the module as `import std.io` (use `std.io.println`) or `import std.io as io`
