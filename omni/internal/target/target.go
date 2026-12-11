@@ -12,20 +12,31 @@ import (
 // code.
 type Target struct {
 	Arch string // "x86_64" or "aarch64"
-	OS   string // "none" (freestanding), "darwin", "linux", "windows", ...
+	OS   string // "none" (freestanding), "darwin", "linux", "windows"
+	// Env is the C library / ABI: "gnu" or "musl" on Linux, "gnu" (MinGW)
+	// on Windows, "" on Darwin and freestanding targets.
+	Env string
 }
 
 // Freestanding reports whether the target has no operating system: no libc, no
 // OmniLang runtime, no implicit entry point.
 func (t Target) Freestanding() bool { return t.OS == "none" }
 
-// Triple renders the canonical OmniLang triple, e.g. "x86_64-unknown-none".
+// Triple renders the canonical OmniLang triple, e.g. "x86_64-unknown-none"
+// or "aarch64-unknown-linux-musl".
 func (t Target) Triple() string {
 	vendor := "unknown"
-	if t.OS == "darwin" {
+	switch t.OS {
+	case "darwin":
 		vendor = "apple"
+	case "windows":
+		vendor = "pc"
 	}
-	return t.Arch + "-" + vendor + "-" + t.OS
+	s := t.Arch + "-" + vendor + "-" + t.OS
+	if t.Env != "" {
+		s += "-" + t.Env
+	}
+	return s
 }
 
 // ClangTriple is the triple passed to clang's -target option.
@@ -36,11 +47,23 @@ func (t Target) ClangTriple() string {
 	return t.Triple()
 }
 
+// ZigTriple is the triple passed to `zig cc -target`.
+func (t Target) ZigTriple() string {
+	switch t.OS {
+	case "none":
+		return t.Arch + "-freestanding-none"
+	case "darwin":
+		return t.Arch + "-macos"
+	}
+	return t.Arch + "-" + t.OS + "-" + t.Env
+}
+
 func (t Target) String() string { return t.Triple() }
 
-// Host returns the target describing the machine running the compiler.
+// Host returns the target describing the machine running the compiler. A
+// Linux host is assumed to use glibc.
 func Host() Target {
-	return Target{Arch: normalizeArch(runtime.GOARCH), OS: runtime.GOOS}
+	return Target{Arch: normalizeArch(runtime.GOARCH), OS: runtime.GOOS, Env: defaultEnv(runtime.GOOS)}
 }
 
 // IsHost reports whether t matches the compiler host.
@@ -56,10 +79,21 @@ func normalizeArch(a string) string {
 	return a
 }
 
-var supportedFreestandingArchs = map[string]bool{"x86_64": true, "aarch64": true}
+func defaultEnv(osName string) string {
+	switch osName {
+	case "linux", "windows":
+		return "gnu"
+	}
+	return ""
+}
 
-// Parse accepts "<arch>-<vendor>-<os>[-<env>]", "<arch>-<os>" or "<arch>-elf"
-// (an alias for freestanding). An empty string selects the host.
+var supportedFreestandingArchs = map[string]bool{"x86_64": true, "aarch64": true}
+var supportedHostedArchs = map[string]bool{"x86_64": true, "aarch64": true}
+
+// Parse accepts "<arch>-[<vendor>-]<os>[-<env>]" (e.g. x86_64-linux-gnu,
+// aarch64-unknown-linux-musl, x86_64-unknown-none) or "<arch>-elf" (an alias
+// for freestanding). An empty string selects the host. The env defaults to
+// gnu on Linux and Windows.
 func Parse(s string) (Target, error) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "" || s == "native" || s == "host" {
@@ -67,30 +101,44 @@ func Parse(s string) (Target, error) {
 	}
 	parts := strings.Split(s, "-")
 	arch := normalizeArch(parts[0])
-	if arch == "" {
-		return Target{}, fmt.Errorf("invalid target %q", s)
+	if arch == "" || len(parts) < 2 {
+		return Target{}, fmt.Errorf("invalid target %q: expected <arch>-<os>[-<env>], e.g. x86_64-linux-gnu or x86_64-unknown-none", s)
 	}
-	var osName string
-	switch len(parts) {
-	case 1:
-		return Target{}, fmt.Errorf("invalid target %q: expected <arch>-<os>, e.g. x86_64-unknown-none", s)
-	case 2:
-		osName = parts[1]
-	default:
-		osName = parts[2]
+	var osName, env string
+	for _, p := range parts[1:] {
+		switch p {
+		case "unknown", "pc", "apple":
+			// vendor
+		case "none", "elf", "freestanding":
+			osName = "none"
+		case "macos", "macosx", "darwin":
+			osName = "darwin"
+		case "linux", "windows":
+			osName = p
+		case "gnu", "musl":
+			env = p
+		default:
+			return Target{}, fmt.Errorf("unsupported target component %q in %q (OS: none, linux, darwin, windows; env: gnu, musl)", p, s)
+		}
 	}
-	switch osName {
-	case "none", "elf", "freestanding":
-		osName = "none"
-	case "macos", "macosx", "darwin":
-		osName = "darwin"
-	case "linux", "windows":
-	default:
-		return Target{}, fmt.Errorf("unsupported target OS %q in %q (supported: none, linux, darwin, windows)", osName, s)
+	if osName == "" {
+		return Target{}, fmt.Errorf("invalid target %q: missing OS (none, linux, darwin, windows)", s)
 	}
-	t := Target{Arch: arch, OS: osName}
-	if t.Freestanding() && !supportedFreestandingArchs[arch] {
+	if env == "" {
+		env = defaultEnv(osName)
+	}
+	t := Target{Arch: arch, OS: osName, Env: env}
+	switch {
+	case t.Freestanding() && env != "":
+		return Target{}, fmt.Errorf("invalid target %q: freestanding targets have no C library (%s)", s, env)
+	case t.Freestanding() && !supportedFreestandingArchs[arch]:
 		return Target{}, fmt.Errorf("unsupported freestanding architecture %q (supported: x86_64, aarch64)", arch)
+	case !t.Freestanding() && !supportedHostedArchs[arch]:
+		return Target{}, fmt.Errorf("unsupported architecture %q (supported: x86_64, aarch64)", arch)
+	case osName == "darwin" && env != "":
+		return Target{}, fmt.Errorf("invalid target %q: darwin has no %s environment", s, env)
+	case osName == "windows" && env != "gnu":
+		return Target{}, fmt.Errorf("invalid target %q: only windows-gnu (MinGW) is supported", s)
 	}
 	return t, nil
 }

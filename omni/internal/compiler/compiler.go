@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -35,6 +34,8 @@ type Config struct {
 	Dump         string
 	DebugInfo    bool
 	DebugModules bool
+	// Static links the executable statically (the default for musl targets).
+	Static bool
 	// Verbose echoes the C compiler's output even when it succeeds.
 	Verbose bool
 	// Target is the target triple (empty = host). See internal/target.
@@ -67,13 +68,12 @@ func Compile(cfg Config) error {
 		}
 		tgt = target.Target{Arch: tgt.Arch, OS: "none"}
 	}
-	if !tgt.Freestanding() && !tgt.IsHost() {
-		return fmt.Errorf("target %s: cross-compiling hosted programs is not supported yet (host is %s); supported targets are the host and freestanding <arch>-unknown-none", tgt, target.Host())
-	}
-
 	backend := cfg.Backend
 	if backend == "" {
 		backend = "c"
+	}
+	if !tgt.Freestanding() && !tgt.IsHost() && backend != "c" {
+		return fmt.Errorf("target %s: cross-compilation is only supported by the c backend (got -backend %s)", tgt, backend)
 	}
 	if backend != "vm" && backend != "clift" && backend != "c" {
 		return fmt.Errorf("unsupported backend: %s", backend)
@@ -166,7 +166,7 @@ func Compile(cfg Config) error {
 		logging.Logger().InfoFields("Using Cranelift backend", logging.String("emit", emit))
 		return compileCraneliftBackend(cfg, emit, mirMod)
 	case "c":
-		return compileCBackend(cfg, emit, mirMod)
+		return compileCBackend(cfg, tgt, emit, mirMod)
 	default:
 		return fmt.Errorf("unsupported backend: %s", backend)
 	}
@@ -664,8 +664,15 @@ func compileVM(cfg Config, emit string, mod *mir.Module) error {
 	return nil
 }
 
-// compileCBackend compiles MIR using the C backend
-func compileCBackend(cfg Config, emit string, mod *mir.Module) error {
+// compileCBackend compiles MIR using the C backend for the hosted target tgt.
+func compileCBackend(cfg Config, tgt target.Target, emit string, mod *mir.Module) error {
+	var tc hostedToolchain
+	if emit != "c" {
+		var err error
+		if tc, err = resolveHostedToolchain(tgt, cfg.Static, cfg.Verbose); err != nil {
+			return err
+		}
+	}
 	output := cfg.OutputPath
 	if output == "" {
 		output = defaultOutputPath(cfg.InputPath, emit)
@@ -683,21 +690,21 @@ func compileCBackend(cfg Config, emit string, mod *mir.Module) error {
 		return os.WriteFile(output, []byte(cCode), 0o644)
 	case "exe":
 		if cfg.DebugInfo {
-			return compileCToExecutableWithDebug(mod, output, cfg.OptLevel, cfg.InputPath, cfg.Verbose)
+			return compileCToExecutableWithDebug(mod, output, cfg.OptLevel, cfg.InputPath, tc)
 		} else if cfg.OptLevel != "O0" {
-			return compileCToExecutableWithOpt(mod, output, cfg.OptLevel, cfg.Verbose)
+			return compileCToExecutableWithOpt(mod, output, cfg.OptLevel, tc)
 		} else {
-			return compileCToExecutable(mod, output, cfg.Verbose)
+			return compileCToExecutable(mod, output, tc)
 		}
 	case "asm":
-		return compileToAssembly(mod, output, cfg.Verbose)
+		return compileToAssembly(mod, output, tc)
 	default:
 		return fmt.Errorf("c backend: emit option %q not supported", emit)
 	}
 }
 
 // compileCToExecutable compiles MIR to executable using C backend
-func compileCToExecutable(mod *mir.Module, outputPath string, verbose bool) error {
+func compileCToExecutable(mod *mir.Module, outputPath string, tc hostedToolchain) error {
 	// Generate C code
 	cCode, err := cbackend.GenerateC(mod)
 	if err != nil {
@@ -711,7 +718,7 @@ func compileCToExecutable(mod *mir.Module, outputPath string, verbose bool) erro
 	}
 
 	// Compile C code to executable
-	if err := compileCWrapper(cPath, outputPath, verbose); err != nil {
+	if err := compileCWrapper(cPath, outputPath, tc); err != nil {
 		return fmt.Errorf("failed to compile C code: %w", err)
 	}
 
@@ -722,7 +729,7 @@ func compileCToExecutable(mod *mir.Module, outputPath string, verbose bool) erro
 }
 
 // compileCToExecutableWithOpt compiles MIR to optimized executable using C backend
-func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel string, verbose bool) error {
+func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel string, tc hostedToolchain) error {
 	// Generate optimized C code
 	cCode, err := cbackend.GenerateCOptimized(mod, optLevel)
 	if err != nil {
@@ -736,7 +743,7 @@ func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel st
 	}
 
 	// Compile C code to executable with optimization
-	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel, verbose); err != nil {
+	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel, tc); err != nil {
 		return fmt.Errorf("failed to compile optimized C code: %w", err)
 	}
 
@@ -747,7 +754,7 @@ func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel st
 }
 
 // compileCToExecutableWithDebug compiles MIR to debug executable using C backend
-func compileCToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel string, sourceFile string, verbose bool) error {
+func compileCToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel string, sourceFile string, tc hostedToolchain) error {
 	// Generate C code with debug information
 	gen := cbackend.NewCGeneratorWithDebug(mod, optLevel, true, sourceFile)
 	cCode, err := gen.Generate()
@@ -775,7 +782,7 @@ func compileCToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel 
 	}
 
 	// Compile C code to executable with debug symbols
-	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel, verbose); err != nil {
+	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel, tc); err != nil {
 		return fmt.Errorf("failed to compile C code with debug: %w", err)
 	}
 
@@ -807,7 +814,7 @@ func compileCraneliftBackend(cfg Config, emit string, mod *mir.Module) error {
 		}
 		return compileToExecutable(mod, output)
 	case "asm":
-		return compileToAssembly(mod, output, false)
+		return compileToAssembly(mod, output, hostToolchain(false))
 	default:
 		return fmt.Errorf("unsupported emit format: %s", emit)
 	}
@@ -824,7 +831,7 @@ func compileToObjectWithOpt(mod *mir.Module, outputPath string, optLevel string)
 }
 
 func compileToExecutable(mod *mir.Module, outputPath string) error {
-	const verbose = false
+	tc := hostToolchain(false)
 	// First compile to object file
 	objPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".o"
 	if err := compileToObject(mod, objPath); err != nil {
@@ -838,7 +845,7 @@ func compileToExecutable(mod *mir.Module, outputPath string) error {
 	}
 
 	// Compile the C wrapper with the runtime
-	if err := compileCWrapper(cPath, outputPath, verbose); err != nil {
+	if err := compileCWrapper(cPath, outputPath, tc); err != nil {
 		return fmt.Errorf("failed to compile C wrapper: %w", err)
 	}
 
@@ -850,7 +857,7 @@ func compileToExecutable(mod *mir.Module, outputPath string) error {
 }
 
 func compileToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel string) error {
-	const verbose = false
+	tc := hostToolchain(false)
 	// First compile to object file with optimization
 	objPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".o"
 	if err := compileToObjectWithOpt(mod, objPath, optLevel); err != nil {
@@ -864,7 +871,7 @@ func compileToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel str
 	}
 
 	// Compile the C wrapper with the runtime
-	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel, verbose); err != nil {
+	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel, tc); err != nil {
 		return fmt.Errorf("failed to compile C wrapper: %w", err)
 	}
 
@@ -876,7 +883,7 @@ func compileToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel str
 }
 
 func compileToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel string, sourceFile string) error {
-	const verbose = false
+	tc := hostToolchain(false)
 	// First compile to object file
 	objPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".o"
 	if err := compileToObject(mod, objPath); err != nil {
@@ -890,7 +897,7 @@ func compileToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel s
 	}
 
 	// Compile the C wrapper with the runtime and debug symbols
-	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel, verbose); err != nil {
+	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel, tc); err != nil {
 		return fmt.Errorf("failed to compile C wrapper: %w", err)
 	}
 
@@ -901,7 +908,7 @@ func compileToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel s
 	return nil
 }
 
-func compileToAssembly(mod *mir.Module, outputPath string, verbose bool) error {
+func compileToAssembly(mod *mir.Module, outputPath string, tc hostedToolchain) error {
 	// First generate C code
 	cPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".c"
 	if err := generateCWrapper(mod, cPath); err != nil {
@@ -909,7 +916,7 @@ func compileToAssembly(mod *mir.Module, outputPath string, verbose bool) error {
 	}
 
 	// Compile C to assembly
-	if err := compileCToAssembly(cPath, outputPath, verbose); err != nil {
+	if err := compileCToAssembly(cPath, outputPath, tc); err != nil {
 		return fmt.Errorf("failed to compile C to assembly: %w", err)
 	}
 
@@ -919,15 +926,12 @@ func compileToAssembly(mod *mir.Module, outputPath string, verbose bool) error {
 	return nil
 }
 
-func compileCToAssembly(cPath, asmPath string, verbose bool) error {
+func compileCToAssembly(cPath, asmPath string, tc hostedToolchain) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
 		return fmt.Errorf("runtime directory not found")
 	}
-
-	// Determine target platform
-	targetOS, targetArch := getTargetPlatform()
 
 	// First compile the runtime to assembly
 	runtimeAsmPath := strings.TrimSuffix(asmPath, filepath.Ext(asmPath)) + "_rt.s"
@@ -941,23 +945,9 @@ func compileCToAssembly(cPath, asmPath string, verbose bool) error {
 		"-Wextra",
 	}
 
-	// Add platform-specific flags
-	if targetOS == "windows" {
-		runtimeArgs = append(runtimeArgs, "-DWINDOWS")
-	} else if targetOS == "darwin" {
-		runtimeArgs = append(runtimeArgs, "-DDARWIN")
-	} else if targetOS == "linux" {
-		runtimeArgs = append(runtimeArgs, "-DLINUX")
-	}
+	runtimeArgs = append(runtimeArgs, tc.platformDefines()...)
 
-	// Add architecture-specific flags
-	if targetArch == "amd64" || targetArch == "x86_64" {
-		runtimeArgs = append(runtimeArgs, "-DARCH_X86_64")
-	} else if targetArch == "arm64" || targetArch == "aarch64" {
-		runtimeArgs = append(runtimeArgs, "-DARCH_ARM64")
-	}
-
-	if err := runCC(runtimeArgs, verbose); err != nil {
+	if err := tc.run(runtimeArgs); err != nil {
 		return fmt.Errorf("runtime assembly compilation failed: %w", err)
 	}
 
@@ -972,23 +962,9 @@ func compileCToAssembly(cPath, asmPath string, verbose bool) error {
 		"-Wextra",
 	}
 
-	// Add platform-specific flags
-	if targetOS == "windows" {
-		mainArgs = append(mainArgs, "-DWINDOWS")
-	} else if targetOS == "darwin" {
-		mainArgs = append(mainArgs, "-DDARWIN")
-	} else if targetOS == "linux" {
-		mainArgs = append(mainArgs, "-DLINUX")
-	}
+	mainArgs = append(mainArgs, tc.platformDefines()...)
 
-	// Add architecture-specific flags
-	if targetArch == "amd64" || targetArch == "x86_64" {
-		mainArgs = append(mainArgs, "-DARCH_X86_64")
-	} else if targetArch == "arm64" || targetArch == "aarch64" {
-		mainArgs = append(mainArgs, "-DARCH_ARM64")
-	}
-
-	if err := runCC(mainArgs, verbose); err != nil {
+	if err := tc.run(mainArgs); err != nil {
 		return fmt.Errorf("main assembly compilation failed: %w", err)
 	}
 
@@ -998,15 +974,12 @@ func compileCToAssembly(cPath, asmPath string, verbose bool) error {
 	return nil
 }
 
-func compileCWrapperWithOpt(cPath, outputPath string, optLevel string, verbose bool) error {
+func compileCWrapperWithOpt(cPath, outputPath string, optLevel string, tc hostedToolchain) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
 		return fmt.Errorf("runtime directory not found")
 	}
-
-	// Determine target platform
-	targetOS, targetArch := getTargetPlatform()
 
 	// Compile with platform-specific flags and optimization
 	args := []string{
@@ -1036,38 +1009,21 @@ func compileCWrapperWithOpt(cPath, outputPath string, optLevel string, verbose b
 		args = append(args, "-O2")
 	}
 
-	// Add platform-specific flags
-	if targetOS == "windows" {
-		args = append(args, "-DWINDOWS")
-	} else if targetOS == "darwin" {
-		args = append(args, "-DDARWIN")
-	} else if targetOS == "linux" {
-		args = append(args, "-DLINUX")
-	}
+	args = append(args, tc.platformDefines()...)
 
-	// Add architecture-specific flags
-	if targetArch == "amd64" || targetArch == "x86_64" {
-		args = append(args, "-DARCH_X86_64")
-	} else if targetArch == "arm64" || targetArch == "aarch64" {
-		args = append(args, "-DARCH_ARM64")
-	}
-
-	if err := runCC(args, verbose); err != nil {
+	if err := tc.run(args); err != nil {
 		return fmt.Errorf("c compilation failed: %w", err)
 	}
 
 	return nil
 }
 
-func compileCWrapperWithDebug(cPath, outputPath string, optLevel string, verbose bool) error {
+func compileCWrapperWithDebug(cPath, outputPath string, optLevel string, tc hostedToolchain) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
 		return fmt.Errorf("runtime directory not found")
 	}
-
-	// Determine target platform
-	targetOS, targetArch := getTargetPlatform()
 
 	// Compile with platform-specific flags, optimization, and debug symbols
 	args := []string{
@@ -1098,23 +1054,9 @@ func compileCWrapperWithDebug(cPath, outputPath string, optLevel string, verbose
 		args = append(args, "-O2")
 	}
 
-	// Add platform-specific flags
-	if targetOS == "windows" {
-		args = append(args, "-DWINDOWS")
-	} else if targetOS == "darwin" {
-		args = append(args, "-DDARWIN")
-	} else if targetOS == "linux" {
-		args = append(args, "-DLINUX")
-	}
+	args = append(args, tc.platformDefines()...)
 
-	// Add architecture-specific flags
-	if targetArch == "amd64" || targetArch == "x86_64" {
-		args = append(args, "-DARCH_X86_64")
-	} else if targetArch == "arm64" || targetArch == "aarch64" {
-		args = append(args, "-DARCH_ARM64")
-	}
-
-	if err := runCC(args, verbose); err != nil {
+	if err := tc.run(args); err != nil {
 		return fmt.Errorf("c compilation with debug failed: %w", err)
 	}
 
@@ -1163,15 +1105,12 @@ func generateCWrapperWithDebug(mod *mir.Module, cPath string, optLevel string, d
 	return nil
 }
 
-func compileCWrapper(cPath, outputPath string, verbose bool) error {
+func compileCWrapper(cPath, outputPath string, tc hostedToolchain) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
 		return fmt.Errorf("runtime directory not found")
 	}
-
-	// Determine target platform
-	targetOS, targetArch := getTargetPlatform()
 
 	// Compile with platform-specific flags
 	args := []string{
@@ -1185,65 +1124,13 @@ func compileCWrapper(cPath, outputPath string, verbose bool) error {
 		"-lm",
 	}
 
-	// Add platform-specific flags
-	if targetOS == "windows" {
-		args = append(args, "-DWINDOWS")
-	} else if targetOS == "darwin" {
-		args = append(args, "-DDARWIN")
-	} else if targetOS == "linux" {
-		args = append(args, "-DLINUX")
-	}
+	args = append(args, tc.platformDefines()...)
 
-	// Add architecture-specific flags
-	if targetArch == "amd64" || targetArch == "x86_64" {
-		args = append(args, "-DARCH_X86_64")
-	} else if targetArch == "arm64" || targetArch == "aarch64" {
-		args = append(args, "-DARCH_ARM64")
-	}
-
-	if err := runCC(args, verbose); err != nil {
+	if err := tc.run(args); err != nil {
 		return fmt.Errorf("c compilation failed: %w", err)
 	}
 
 	return nil
-}
-
-func getTargetPlatform() (string, string) {
-	// Get current platform information
-	os := runtime.GOOS
-	arch := runtime.GOARCH
-
-	// Map Go platform names to standard names
-	osMap := map[string]string{
-		"windows": "windows",
-		"darwin":  "darwin",
-		"linux":   "linux",
-		"freebsd": "freebsd",
-		"openbsd": "openbsd",
-		"netbsd":  "netbsd",
-	}
-
-	archMap := map[string]string{
-		"amd64":   "x86_64",
-		"arm64":   "aarch64",
-		"386":     "x86",
-		"arm":     "arm",
-		"ppc64":   "ppc64",
-		"ppc64le": "ppc64le",
-		"s390x":   "s390x",
-	}
-
-	targetOS := osMap[os]
-	if targetOS == "" {
-		targetOS = os
-	}
-
-	targetArch := archMap[arch]
-	if targetArch == "" {
-		targetArch = arch
-	}
-
-	return targetOS, targetArch
 }
 
 func findRuntimeDir() string {
@@ -1379,27 +1266,14 @@ func defaultOutputPath(input, emit string) string {
 	}
 }
 
-// runCC invokes the C compiler. Extra flags from the OMNI_CFLAGS environment
-// variable are appended (e.g. OMNI_CFLAGS="-fsanitize=address,undefined").
-// The compiler's output is captured and only shown when compilation fails or
-// verbose is set.
-func runCC(args []string, verbose bool) error {
-	args = append(args, strings.Fields(os.Getenv("OMNI_CFLAGS"))...)
-	args = withCachedRuntime(args, verbose)
-	out, err := exec.Command("gcc", args...).CombinedOutput()
-	if err != nil || verbose {
-		os.Stderr.Write(out)
-	}
-	return err
-}
-
 // withCachedRuntime replaces the runtime source (omni_rt.c) in a C compiler
 // invocation by an object file compiled once with the same flags and cached
 // in os.UserCacheDir()/omni/runtime. The cache key hashes omni_rt.c,
-// omni_rt.h, the C compiler's version and the compile flags (including
-// OMNI_CFLAGS), so a changed runtime, compiler or flag set gets a new object.
-// On any error, or with OMNI_NO_RUNTIME_CACHE=1, args are returned unchanged.
-func withCachedRuntime(args []string, verbose bool) []string {
+// omni_rt.h, the C compiler driver (cc, which includes the cross target) and
+// its version, and the compile flags (including OMNI_CFLAGS), so a changed
+// runtime, compiler, target or flag set gets a new object. On any error, or
+// with OMNI_NO_RUNTIME_CACHE=1, args are returned unchanged.
+func withCachedRuntime(cc []string, args []string, verbose bool) []string {
 	if os.Getenv("OMNI_NO_RUNTIME_CACHE") == "1" {
 		return args
 	}
@@ -1439,7 +1313,7 @@ func withCachedRuntime(args []string, verbose bool) []string {
 		return args
 	}
 	h := sha256.New()
-	for _, part := range [][]byte{rtSource, rtHeader, []byte(ccVersion()), []byte(strings.Join(keyFlags, "\x00"))} {
+	for _, part := range [][]byte{rtSource, rtHeader, []byte(strings.Join(cc, "\x00")), []byte(ccVersion(cc)), []byte(strings.Join(keyFlags, "\x00"))} {
 		fmt.Fprintf(h, "%d:", len(part))
 		h.Write(part)
 	}
@@ -1450,8 +1324,8 @@ func withCachedRuntime(args []string, verbose bool) []string {
 			return args
 		}
 		tmp := fmt.Sprintf("%s.%d.tmp", obj, os.Getpid())
-		ccArgs := append([]string{"-c", "-o", tmp, args[src]}, flags...)
-		out, err := exec.Command("gcc", ccArgs...).CombinedOutput()
+		ccArgs := append(append(append([]string(nil), cc[1:]...), "-c", "-o", tmp, args[src]), flags...)
+		out, err := exec.Command(cc[0], ccArgs...).CombinedOutput()
 		if verbose {
 			os.Stderr.Write(out)
 		}
@@ -1470,17 +1344,17 @@ func withCachedRuntime(args []string, verbose bool) []string {
 	return out
 }
 
-var (
-	ccVersionOnce sync.Once
-	ccVersionText string
-)
+var ccVersions sync.Map // driver argv -> version text
 
-// ccVersion identifies the C compiler for the runtime cache key.
-func ccVersion() string {
-	ccVersionOnce.Do(func() {
-		path, _ := exec.LookPath("gcc")
-		out, _ := exec.Command("gcc", "--version").CombinedOutput()
-		ccVersionText = path + "\n" + string(out)
-	})
-	return ccVersionText
+// ccVersion identifies the C compiler driver cc for the runtime cache key.
+func ccVersion(cc []string) string {
+	key := strings.Join(cc, "\x00")
+	if v, ok := ccVersions.Load(key); ok {
+		return v.(string)
+	}
+	path, _ := exec.LookPath(cc[0])
+	out, _ := exec.Command(cc[0], append(append([]string(nil), cc[1:]...), "--version")...).CombinedOutput()
+	v := path + "\n" + string(out)
+	ccVersions.Store(key, v)
+	return v
 }
