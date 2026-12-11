@@ -58,6 +58,9 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | Enums, char casts, multi-line strings, int->float widening as explicit casts | done | differential corpus |
 | Source formatter `omnifmt` | done | idempotent, AST- and comment-preserving, fuzzed; repository not yet reformatted (226 files would change) |
 
+| Bugs found by the docs refresh (Dec 2026): unknown std function passes the checker (`math.nope(1)`); `len(map)` passes the checker but fails in both backends; struct field of alias type → invalid C; union-typed params/vars → invalid C; nested maps broken; `T?`/`null` unusable; `std.os.args_count()` off by one on C; `positional_arg` after a flag differs VM vs C; `std.math.mean`/`median` wrong (int division inside std) | todo | repros in the docs-refresh merge commit message and agent report | checker should reject what backends cannot compile |
+| `docs/spec/language-tour.md` still shows `match`, `Result`, multiple `catch`, overloading | todo | — | docs |
+
 ## P3: engineering quality
 
 | Task | Status | Notes |
