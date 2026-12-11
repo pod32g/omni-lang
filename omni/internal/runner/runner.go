@@ -69,11 +69,10 @@ func Execute(path string, args []string, verbose bool) (vm.Result, error) {
 		return vm.Result{}, err
 	}
 
-	if verbose {
-		logger.DebugString("Running optimization passes...")
-	}
-	pipeline := passes.NewPipeline("runner")
-	if _, err := pipeline.Run(*mirModule); err != nil {
+	// Same MIR passes as the C backend (compiler.Compile): verification only.
+	// Constant folding stays off until it implements the integer semantics of
+	// docs/spec/semantics.md (it folds with Go's 64-bit int, no wrapping).
+	if err := passes.Verify(mirModule); err != nil {
 		return vm.Result{}, err
 	}
 

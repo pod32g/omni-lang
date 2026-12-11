@@ -139,3 +139,56 @@ func charLiteralValue(lit string) int {
 	}
 	return 0
 }
+
+// decodeStringLiteral decodes a quoted string literal with the lexer's escape
+// sequences: \n \t \r \\ \" \' \0 \xHH \uHHHH. Unquoted input is returned
+// as is (minus stray quotes).
+func decodeStringLiteral(lit string) string {
+	if len(lit) < 2 || lit[0] != '"' || lit[len(lit)-1] != '"' {
+		return strings.Trim(lit, "\"")
+	}
+	body := lit[1 : len(lit)-1]
+	if !strings.Contains(body, "\\") {
+		return body
+	}
+	var b strings.Builder
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c != '\\' || i+1 >= len(body) {
+			b.WriteByte(c)
+			continue
+		}
+		i++
+		switch body[i] {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case '0':
+			b.WriteByte(0)
+		case 'x':
+			if i+2 < len(body) {
+				if v, err := strconv.ParseUint(body[i+1:i+3], 16, 8); err == nil {
+					b.WriteByte(byte(v))
+					i += 2
+					continue
+				}
+			}
+			b.WriteString("\\x")
+		case 'u':
+			if i+4 < len(body) {
+				if v, err := strconv.ParseUint(body[i+1:i+5], 16, 32); err == nil {
+					b.WriteRune(rune(v))
+					i += 4
+					continue
+				}
+			}
+			b.WriteString("\\u")
+		default: // \\ \" \'
+			b.WriteByte(body[i])
+		}
+	}
+	return b.String()
+}

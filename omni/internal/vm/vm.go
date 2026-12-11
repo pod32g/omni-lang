@@ -2718,7 +2718,7 @@ func literalResult(op mir.Operand) (Result, error) {
 		// A char is a Unicode code point (see docs/spec/semantics.md).
 		return Result{Type: typ, Value: charLiteralValue(op.Literal)}, nil
 	case "string":
-		return Result{Type: typ, Value: strings.Trim(op.Literal, "\"")}, nil
+		return Result{Type: typ, Value: decodeStringLiteral(op.Literal)}, nil
 	case "null":
 		return Result{Type: typ, Value: nil}, nil
 	default:
