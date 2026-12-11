@@ -55,7 +55,9 @@ func runOmniVM(t *testing.T, path, level string) (runResult, error) {
 		args = append(args, "-O", level)
 	}
 	abs, _ := filepath.Abs(path)
-	return runWithTimeout(filepath.Dir(abs), 30*time.Second, omnir, append(args, abs)...)
+	// Run in a scratch directory so programs that write files do not touch
+	// the source tree.
+	return runWithTimeout(t.TempDir(), 30*time.Second, omnir, append(args, abs)...)
 }
 
 // runOmniC compiles with the C backend at the given level and runs the binary.
@@ -71,7 +73,7 @@ func runOmniC(t *testing.T, path, level string) (runResult, error) {
 	if res.exit != 0 {
 		return res, fmt.Errorf("compile failed (exit %d)", res.exit)
 	}
-	return runWithTimeout(filepath.Dir(abs), 30*time.Second, exe)
+	return runWithTimeout(t.TempDir(), 30*time.Second, exe)
 }
 
 // programOutput strips the backend-specific trailer (the VM prints main's
