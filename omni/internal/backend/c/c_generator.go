@@ -2,6 +2,7 @@ package cbackend
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -440,8 +441,15 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		// Terminators don't produce values, so we don't need to track them
 	}
 
-	// Declare all variables at the beginning of the function
-	for id, varName := range allVariables {
+	// Declare all variables at the beginning of the function, in ValueID
+	// order so the generated C is deterministic across runs.
+	declIDs := make([]mir.ValueID, 0, len(allVariables))
+	for id := range allVariables {
+		declIDs = append(declIDs, id)
+	}
+	sort.Slice(declIDs, func(i, j int) bool { return declIDs[i] < declIDs[j] })
+	for _, id := range declIDs {
+		varName := allVariables[id]
 		// Skip parameters (they're already declared)
 		if _, isParam := g.variables[id]; !isParam {
 			// Determine the type based on the instruction that produces this value
@@ -830,6 +838,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 			}
 			stringIDs = append(stringIDs, id)
 		}
+		sort.Slice(stringIDs, func(i, j int) bool { return stringIDs[i] < stringIDs[j] })
 		// Sort in reverse order (free later variables first)
 		for i := len(stringIDs) - 1; i >= 0; i-- {
 			id := stringIDs[i]
@@ -851,7 +860,12 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 	// Free all tracked promises
 	if len(g.promisesToFree) > 0 {
 		g.output.WriteString("  // Cleanup: free promises\n")
+		promiseIDs := make([]mir.ValueID, 0, len(g.promisesToFree))
 		for id := range g.promisesToFree {
+			promiseIDs = append(promiseIDs, id)
+		}
+		sort.Slice(promiseIDs, func(i, j int) bool { return promiseIDs[i] < promiseIDs[j] })
+		for _, id := range promiseIDs {
 			varName := g.getVariableName(id)
 			g.output.WriteString(fmt.Sprintf("  if (%s != NULL) { omni_promise_free(%s); %s = NULL; }\n", varName, varName, varName))
 		}

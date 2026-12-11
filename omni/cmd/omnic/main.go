@@ -81,7 +81,7 @@ func main() {
 	flag.Var(emitFlag, "emit", "emission format (mir|obj|exe|binary|asm)")
 	flag.Var(emitShort, "e", "alias for -emit")
 
-	flag.Parse()
+	positional := parseInterspersed(flag.CommandLine, os.Args[1:])
 
 	if *emitDirShort != "" {
 		*emitDir = *emitDirShort
@@ -146,14 +146,18 @@ func main() {
 		os.Exit(0)
 	}
 
-	if flag.NArg() == 0 {
+	if len(positional) == 0 {
 		logger.ErrorString("no input file specified")
 		fmt.Fprintln(os.Stderr, "")
 		showUsage()
 		os.Exit(2)
 	}
+	if len(positional) > 1 {
+		logger.ErrorString(fmt.Sprintf("expected exactly one input file, got %d: %s", len(positional), strings.Join(positional, " ")))
+		os.Exit(2)
+	}
 
-	input := flag.Arg(0)
+	input := positional[0]
 	emit := emitFlag.value
 	if !emitFlag.set {
 		// Set appropriate defaults based on backend
@@ -646,5 +650,32 @@ func severityString(level lexer.Severity) string {
 		return "info"
 	default:
 		return "error"
+	}
+}
+
+// parseInterspersed parses flags that may appear before or after positional
+// arguments (e.g. `omnic file.omni -o out`). The standard flag package stops at
+// the first positional argument, which silently ignored trailing options.
+// A literal "--" ends flag parsing.
+func parseInterspersed(fs *flag.FlagSet, args []string) []string {
+	var rest []string
+	for i, a := range args {
+		if a == "--" {
+			rest = args[i+1:]
+			args = args[:i]
+			break
+		}
+	}
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			os.Exit(2)
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return append(positional, rest...)
+		}
+		positional = append(positional, args[0])
+		args = args[1:]
 	}
 }
