@@ -490,7 +490,7 @@ func array_example():int {
     numbers[0] = 10
     
     // Array length
-    let len:int = numbers.length
+    let len:int = len(numbers)          // or numbers.len()
     
     return first + last + len
 }
@@ -594,9 +594,10 @@ func main():int {
     let age:int = 30
     let message:string = "Hello " + name + ", you are " + age + " years old"
     
-    // Integer + String
+    // A non-string on the LEFT of + is not converted (int + string is a
+    // type error); start from a string or use interpolation.
     let count:int = 42
-    let info:string = count + " items found"
+    let info:string = "${count} items found"
     
     io.println(greeting)    // "Hello World"
     io.println(message)     // "Hello Alice, you are 30 years old"

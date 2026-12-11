@@ -192,7 +192,7 @@ async func main():int {
 let arr:array<int> = [1, 2, 3]
 let first:int = arr[0]
 arr[0] = 10
-let len:int = arr.length
+let len:int = len(arr)        // or arr.len()
 ```
 
 ### Maps
