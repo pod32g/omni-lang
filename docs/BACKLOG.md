@@ -11,7 +11,7 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | Untrack 49 committed executables | done (`b043e84`) | `git ls-files` contains no Mach-O/ELF outside vendor | — |
 | Deterministic C output | done (`97cca10`) | 4 builds of every example/e2e program hash identically; `TestEmitCIsDeterministic` | — |
 | CLI flags after the input file | done (`97cca10`) | `cmd/omnic/args_test.go` | — |
-| MIR builder: branch-local assign results read after the branch | in progress (MIR stream) | repro: `var t=7; if n>0 {t=t+1}; return t`; `bench/programs/collatz.omni` | root cause of the disabled constant folding |
+| MIR builder: branch-local assign results read after the branch | in progress (MIR stream) | repro: `var t=7; if n>0 {t=t+1}; return t`; `bench/testdata/collatz.omni` | root cause of the disabled constant folding |
 | MIR builder: `var b = a` aliases `a` | in progress (MIR stream) | wrong output on VM and C | — |
 | MIR verifier with dominance / def-use | in progress (MIR stream) | — | must accept the mutable-register form |
 | Numeric semantics spec and backend parity (int32 wrap, div/mod, shifts, float printing) | in progress (semantics stream) | `docs/spec/semantics.md` | VM used 64-bit int |

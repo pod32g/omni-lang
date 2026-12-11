@@ -1,0 +1,384 @@
+package passes
+
+import (
+	"fmt"
+
+	"github.com/omni-lang/omni/internal/mir"
+)
+
+// The MIR verifier. The rules enforced here are documented in
+// docs/spec/mir.md ("Invariants"). In short, for every non-extern function:
+//
+//   - it has a name, at least one block, unique non-empty block names;
+//   - every block ends in exactly one known terminator (ret/br/cbr) whose
+//     branch targets exist; ret carries a value iff the function is non-void;
+//   - every instruction uses a known op with the expected operand shape;
+//   - every ValueID is defined exactly once (parameter or instruction result)
+//     and every use refers to a defined value;
+//   - in blocks reachable from entry, every use is dominated by its definition
+//     (same block: defined earlier; otherwise the defining block dominates);
+//   - phi nodes appear first in their block and list each predecessor exactly
+//     once.
+//
+// Mutable variables are "registers" overwritten by `assign`; the register's
+// defining instruction must still dominate every read and every assign, so the
+// dominance rule applies to them unchanged (see docs/spec/mir.md).
+
+// opShape describes the operand shape of an instruction op.
+type opShape struct {
+	min, max int // operand count bounds; max < 0 means unbounded
+	check    func(inst mir.Instruction) error
+}
+
+var opShapes = map[string]opShape{
+	"const": {1, 1, func(inst mir.Instruction) error {
+		if inst.Operands[0].Kind != mir.OperandLiteral {
+			return fmt.Errorf("const operand must be a literal")
+		}
+		return nil
+	}},
+	"add": {2, 2, nil}, "sub": {2, 2, nil}, "mul": {2, 2, nil}, "div": {2, 2, nil}, "mod": {2, 2, nil},
+	"bitand": {2, 2, nil}, "bitor": {2, 2, nil}, "bitxor": {2, 2, nil}, "lshift": {2, 2, nil}, "rshift": {2, 2, nil},
+	"strcat": {2, 2, nil},
+	"cmp.eq": {2, 2, nil}, "cmp.neq": {2, 2, nil}, "cmp.lt": {2, 2, nil}, "cmp.lte": {2, 2, nil}, "cmp.gt": {2, 2, nil}, "cmp.gte": {2, 2, nil},
+	"and": {2, 2, nil}, "or": {2, 2, nil},
+	"neg": {1, 1, nil}, "not": {1, 1, nil}, "bitnot": {1, 1, nil},
+	"cast":  {1, 1, nil},
+	"await": {1, 1, nil},
+	"throw": {1, 1, nil},
+	"assign": {2, 2, func(inst mir.Instruction) error {
+		if inst.Operands[0].Kind != mir.OperandValue {
+			return fmt.Errorf("assign target must be a value register")
+		}
+		return nil
+	}},
+	"index":         {2, 2, nil},
+	"index.assign":  {3, 3, nil},
+	"member":        {2, 2, literalAt(1, "member field name")},
+	"member.assign": {3, 3, literalAt(1, "member.assign field name")},
+	"struct.init": {1, -1, func(inst mir.Instruction) error {
+		if inst.Operands[0].Kind != mir.OperandLiteral {
+			return fmt.Errorf("struct.init type name must be a literal")
+		}
+		if len(inst.Operands)%2 != 1 {
+			return fmt.Errorf("struct.init expects type name followed by (field, value) pairs")
+		}
+		for i := 1; i < len(inst.Operands); i += 2 {
+			if inst.Operands[i].Kind != mir.OperandLiteral {
+				return fmt.Errorf("struct.init field name must be a literal")
+			}
+		}
+		return nil
+	}},
+	"array.init": {0, -1, nil},
+	"map.init": {0, -1, func(inst mir.Instruction) error {
+		if len(inst.Operands)%2 != 0 {
+			return fmt.Errorf("map.init expects (key, value) pairs")
+		}
+		return nil
+	}},
+	"call":        {1, -1, literalAt(0, "call callee")},
+	"call.int":    {1, -1, literalAt(0, "call callee")},
+	"call.void":   {1, -1, literalAt(0, "call callee")},
+	"call.string": {1, -1, literalAt(0, "call callee")},
+	"call.bool":   {1, -1, literalAt(0, "call callee")},
+	"func.ref":    {1, 1, literalAt(0, "func.ref function name")},
+	"func.call": {1, -1, func(inst mir.Instruction) error {
+		if inst.Operands[0].Kind != mir.OperandValue {
+			return fmt.Errorf("func.call callee must be a value")
+		}
+		return nil
+	}},
+	"phi": {2, -1, func(inst mir.Instruction) error {
+		if len(inst.Operands)%2 != 0 {
+			return fmt.Errorf("phi instruction expects even number of operands (value, block pairs), got %d", len(inst.Operands))
+		}
+		for i := 1; i < len(inst.Operands); i += 2 {
+			if inst.Operands[i].Kind != mir.OperandLiteral || inst.Operands[i].Literal == "" {
+				return fmt.Errorf("phi incoming block must be a literal block name")
+			}
+		}
+		return nil
+	}},
+}
+
+func literalAt(i int, what string) func(mir.Instruction) error {
+	return func(inst mir.Instruction) error {
+		if inst.Operands[i].Kind != mir.OperandLiteral {
+			return fmt.Errorf("%s must be a literal", what)
+		}
+		return nil
+	}
+}
+
+// IsKnownOp reports whether op is an instruction op accepted by the verifier.
+func IsKnownOp(op string) bool {
+	_, ok := opShapes[op]
+	return ok
+}
+
+// Verify ensures the module satisfies the structural and SSA invariants
+// expected by passes and backends.
+func Verify(mod *mir.Module) error {
+	if mod == nil {
+		return fmt.Errorf("mir verifier: nil module")
+	}
+	seen := make(map[string]bool, len(mod.Functions))
+	for _, fn := range mod.Functions {
+		if err := verifyFunction(fn); err != nil {
+			return err
+		}
+		if seen[fn.Name] {
+			return fmt.Errorf("mir verifier: duplicate function %q", fn.Name)
+		}
+		seen[fn.Name] = true
+	}
+	return nil
+}
+
+func verifyFunction(fn *mir.Function) error {
+	if fn == nil {
+		return fmt.Errorf("mir verifier: nil function")
+	}
+	if fn.Name == "" {
+		return fmt.Errorf("mir verifier: function with empty name")
+	}
+	if fn.Extern {
+		if len(fn.Blocks) != 0 {
+			return fmt.Errorf("mir verifier: extern function %s must not have basic blocks", fn.Name)
+		}
+		return nil
+	}
+	if len(fn.Blocks) == 0 {
+		return fmt.Errorf("mir verifier: function %s has no basic blocks", fn.Name)
+	}
+	blockNames := make(map[string]struct{}, len(fn.Blocks))
+	for _, block := range fn.Blocks {
+		if block == nil {
+			return fmt.Errorf("mir verifier: function %s has nil block", fn.Name)
+		}
+		if block.Name == "" {
+			return fmt.Errorf("mir verifier: function %s has block with empty name", fn.Name)
+		}
+		if _, exists := blockNames[block.Name]; exists {
+			return fmt.Errorf("mir verifier: function %s has duplicate block name %q", fn.Name, block.Name)
+		}
+		blockNames[block.Name] = struct{}{}
+	}
+
+	// Local shape checks.
+	for _, block := range fn.Blocks {
+		for i, inst := range block.Instructions {
+			if err := verifyInstruction(inst); err != nil {
+				return fmt.Errorf("mir verifier: block %s in function %s, instruction %d: %w", block.Name, fn.Name, i, err)
+			}
+		}
+		if block.Terminator.Op == "" {
+			return fmt.Errorf("mir verifier: block %s in function %s missing terminator", block.Name, fn.Name)
+		}
+		if err := verifyTerminator(block.Terminator, blockNames); err != nil {
+			return fmt.Errorf("mir verifier: block %s in function %s: %w", block.Name, fn.Name, err)
+		}
+		if err := verifyReturn(fn, block.Terminator); err != nil {
+			return fmt.Errorf("mir verifier: block %s in function %s: %w", block.Name, fn.Name, err)
+		}
+	}
+
+	// Definitions: every ValueID defined exactly once.
+	type defSite struct{ block, index int } // index -1 = parameter
+	defs := make(map[mir.ValueID]defSite)
+	for _, p := range fn.Params {
+		if p.ID == mir.InvalidValue {
+			return fmt.Errorf("mir verifier: function %s parameter %s has invalid id", fn.Name, p.Name)
+		}
+		if _, dup := defs[p.ID]; dup {
+			return fmt.Errorf("mir verifier: function %s defines %s more than once", fn.Name, p.ID)
+		}
+		defs[p.ID] = defSite{-1, -1}
+	}
+	for bi, block := range fn.Blocks {
+		for ii, inst := range block.Instructions {
+			if inst.ID == mir.InvalidValue {
+				continue
+			}
+			if _, dup := defs[inst.ID]; dup {
+				return fmt.Errorf("mir verifier: function %s defines %s more than once (block %s)", fn.Name, inst.ID, block.Name)
+			}
+			defs[inst.ID] = defSite{bi, ii}
+		}
+	}
+
+	g := buildCFG(fn)
+
+	// dominatesUse reports whether def dominates a use at (block, index);
+	// index == len(instructions) denotes the terminator.
+	dominatesUse := func(d defSite, block, index int) bool {
+		if d.block == -1 {
+			return true
+		}
+		if d.block == block {
+			return d.index < index
+		}
+		return g.dominates(d.block, block)
+	}
+	checkUse := func(op mir.Operand, block, index int, where string) error {
+		if op.Kind != mir.OperandValue {
+			return nil
+		}
+		d, ok := defs[op.Value]
+		if !ok {
+			return fmt.Errorf("mir verifier: function %s block %s %s uses undefined value %s", fn.Name, fn.Blocks[block].Name, where, op.Value)
+		}
+		if !g.reachable(block) {
+			// Dominance is meaningless in unreachable code (the backends
+			// never execute it); definedness is still required.
+			return nil
+		}
+		if !dominatesUse(d, block, index) {
+			return fmt.Errorf("mir verifier: function %s block %s %s uses %s which does not dominate the use", fn.Name, fn.Blocks[block].Name, where, op.Value)
+		}
+		return nil
+	}
+
+	for bi, block := range fn.Blocks {
+		seenNonPhi := false
+		for ii, inst := range block.Instructions {
+			where := fmt.Sprintf("instruction %d (%s)", ii, inst.Op)
+			if inst.Op == "phi" {
+				if seenNonPhi {
+					return fmt.Errorf("mir verifier: function %s block %s: phi after non-phi instruction", fn.Name, block.Name)
+				}
+				if err := verifyPhi(fn, g, bi, inst); err != nil {
+					return err
+				}
+				for k := 0; k < len(inst.Operands); k += 2 {
+					op := inst.Operands[k]
+					if op.Kind != mir.OperandValue {
+						continue
+					}
+					d, ok := defs[op.Value]
+					if !ok {
+						return fmt.Errorf("mir verifier: function %s block %s phi uses undefined value %s", fn.Name, block.Name, op.Value)
+					}
+					pred := g.index[inst.Operands[k+1].Literal]
+					if g.reachable(pred) && !dominatesUse(d, pred, len(fn.Blocks[pred].Instructions)) {
+						return fmt.Errorf("mir verifier: function %s block %s phi incoming %s from %s is not dominated by its definition", fn.Name, block.Name, op.Value, fn.Blocks[pred].Name)
+					}
+				}
+				continue
+			}
+			seenNonPhi = true
+			for _, op := range inst.Operands {
+				if err := checkUse(op, bi, ii, where); err != nil {
+					return err
+				}
+			}
+		}
+		for _, op := range block.Terminator.Operands {
+			if err := checkUse(op, bi, len(block.Instructions), "terminator"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func verifyPhi(fn *mir.Function, g *cfg, bi int, inst mir.Instruction) error {
+	block := fn.Blocks[bi]
+	seen := make(map[int]bool)
+	for k := 1; k < len(inst.Operands); k += 2 {
+		name := inst.Operands[k].Literal
+		pi, ok := g.index[name]
+		if !ok {
+			return fmt.Errorf("mir verifier: function %s block %s phi references unknown block %q", fn.Name, block.Name, name)
+		}
+		if !containsInt(g.preds[bi], pi) {
+			return fmt.Errorf("mir verifier: function %s block %s phi incoming block %q is not a predecessor", fn.Name, block.Name, name)
+		}
+		if seen[pi] {
+			return fmt.Errorf("mir verifier: function %s block %s phi lists predecessor %q twice", fn.Name, block.Name, name)
+		}
+		seen[pi] = true
+	}
+	if len(seen) != len(g.preds[bi]) {
+		return fmt.Errorf("mir verifier: function %s block %s phi has %d incoming values for %d predecessors", fn.Name, block.Name, len(seen), len(g.preds[bi]))
+	}
+	return nil
+}
+
+// verifyInstruction checks the op name and operand shape of one instruction.
+func verifyInstruction(inst mir.Instruction) error {
+	shape, ok := opShapes[inst.Op]
+	if !ok {
+		return fmt.Errorf("unsupported instruction %q", inst.Op)
+	}
+	n := len(inst.Operands)
+	if n < shape.min || (shape.max >= 0 && n > shape.max) {
+		if shape.min == shape.max {
+			return fmt.Errorf("%s expects %d operands, got %d", inst.Op, shape.min, n)
+		}
+		return fmt.Errorf("%s expects at least %d operands, got %d", inst.Op, shape.min, n)
+	}
+	if shape.check != nil {
+		return shape.check(inst)
+	}
+	return nil
+}
+
+func verifyReturn(fn *mir.Function, term mir.Terminator) error {
+	if term.Op != "ret" {
+		return nil
+	}
+	if fn.ReturnType == "void" {
+		if len(term.Operands) != 0 {
+			return fmt.Errorf("ret with a value in void function")
+		}
+		return nil
+	}
+	if len(term.Operands) != 1 {
+		return fmt.Errorf("ret in function returning %s must carry exactly one value, got %d", fn.ReturnType, len(term.Operands))
+	}
+	return nil
+}
+
+func verifyTerminator(term mir.Terminator, blocks map[string]struct{}) error {
+	switch term.Op {
+	case "ret":
+		if len(term.Operands) > 1 {
+			return fmt.Errorf("ret expects at most 1 operand, got %d", len(term.Operands))
+		}
+		return nil
+	case "br":
+		if len(term.Operands) != 1 {
+			return fmt.Errorf("branch expects 1 operand, got %d", len(term.Operands))
+		}
+		return verifyBlockOperand(term.Operands[0], blocks)
+	case "cbr":
+		if len(term.Operands) != 3 {
+			return fmt.Errorf("conditional branch expects 3 operands, got %d", len(term.Operands))
+		}
+		cond := term.Operands[0]
+		if cond.Kind == mir.OperandLiteral && cond.Literal != "true" && cond.Literal != "false" {
+			return fmt.Errorf("conditional branch literal condition must be true or false, got %q", cond.Literal)
+		}
+		if err := verifyBlockOperand(term.Operands[1], blocks); err != nil {
+			return err
+		}
+		return verifyBlockOperand(term.Operands[2], blocks)
+	default:
+		return fmt.Errorf("unsupported terminator %q", term.Op)
+	}
+}
+
+func verifyBlockOperand(op mir.Operand, blocks map[string]struct{}) error {
+	if op.Kind != mir.OperandLiteral {
+		return fmt.Errorf("branch target must be literal block name")
+	}
+	if op.Literal == "" {
+		return fmt.Errorf("branch target literal cannot be empty")
+	}
+	if _, ok := blocks[op.Literal]; !ok {
+		return fmt.Errorf("branch target %q not found", op.Literal)
+	}
+	return nil
+}

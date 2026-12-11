@@ -2,6 +2,7 @@ package builder
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -22,11 +23,21 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 	mb.collectFunctionSignatures(mod)
 	mb.collectStructDefinitions(mod)
 
+	built := make(map[string]*ast.FuncDecl)
 	for _, decl := range mod.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok {
 			continue
 		}
+		if prev, dup := built[fn.Name]; dup {
+			// Import merging can append the same declaration more than once
+			// (e.g. via `std` and a nested std import); lower it only once.
+			if prev.Body == fn.Body && prev.ExprBody == fn.ExprBody {
+				continue
+			}
+			return nil, fmt.Errorf("mir builder: function %s defined more than once", fn.Name)
+		}
+		built[fn.Name] = fn
 		mirFunc, err := mb.buildFunction(fn)
 		if err != nil {
 			return nil, err
@@ -44,6 +55,7 @@ type moduleBuilder struct {
 	module       *mir.Module
 	signatures   map[string]FunctionSignature
 	lambdas      []*mir.Function              // Collect lambda functions
+	lambdaCount  int                          // Counter for module-unique lambda names
 	structFields map[string]map[string]string // struct type name -> field name -> field type
 }
 
@@ -56,6 +68,9 @@ type functionBuilder struct {
 	mb           *moduleBuilder // Reference to module builder for lambda collection
 	loopStack    []loopContext  // Stack of loop contexts for break/continue
 	modulePrefix string         // Module prefix for this function (e.g., "std.web")
+	// lambdaCaptures maps a lambda's func.ref value to the variables it
+	// captures (passed as trailing arguments when it is called).
+	lambdaCaptures map[mir.ValueID][]symbol
 }
 
 type loopContext struct {
@@ -230,6 +245,7 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 		if err != nil {
 			return err
 		}
+		val = fb.copyIfAliased(val, s.Mutable)
 		fb.env[s.Name] = symbol{Value: val.ID, Type: val.Type, Mutable: s.Mutable}
 		return nil
 	case *ast.ShortVarDeclStmt:
@@ -237,103 +253,12 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 		if err != nil {
 			return err
 		}
+		val = fb.copyIfAliased(val, true)
 		fb.env[s.Name] = symbol{Value: val.ID, Type: val.Type, Mutable: true}
 		return nil
 	case *ast.AssignmentStmt:
-		// Handle different types of assignment targets
-		switch target := s.Left.(type) {
-		case *ast.IdentifierExpr:
-			// Simple variable assignment: x = value
-			sym, exists := fb.env[target.Name]
-			if !exists {
-				return fmt.Errorf("mir builder: assignment to undefined variable %q", target.Name)
-			}
-			if !sym.Mutable {
-				return fmt.Errorf("mir builder: cannot assign to immutable variable %q", target.Name)
-			}
-			rhs, err := fb.lowerExpr(s.Right)
-			if err != nil {
-				return err
-			}
-
-			// Create an assignment instruction in the MIR
-			assignID := fb.fn.NextValue()
-			assignInst := mir.Instruction{
-				ID:   assignID,
-				Op:   "assign",
-				Type: rhs.Type,
-				Operands: []mir.Operand{
-					valueOperand(sym.Value, sym.Type), // target variable
-					valueOperand(rhs.ID, rhs.Type),    // source value
-				},
-			}
-			fb.block.Instructions = append(fb.block.Instructions, assignInst)
-
-			// Update the environment to point to the new assignment result
-			fb.env[target.Name] = symbol{Value: assignID, Type: rhs.Type, Mutable: sym.Mutable}
-			return nil
-		case *ast.MemberExpr:
-			// Struct field assignment: obj.field = value
-			// Lower the struct object
-			structValue, err := fb.lowerExpr(target.Target)
-			if err != nil {
-				return err
-			}
-			// Lower the value to assign
-			rhs, err := fb.lowerExpr(s.Right)
-			if err != nil {
-				return err
-			}
-			// Get the field type from the struct definition
-			fieldType := rhs.Type // Default to RHS type
-			if fields, ok := fb.mb.structFields[structValue.Type]; ok {
-				if ft, exists := fields[target.Member]; exists {
-					fieldType = ft
-				}
-			}
-			// Create a member assignment instruction
-			assignID := fb.fn.NextValue()
-			assignInst := mir.Instruction{
-				ID:   assignID,
-				Op:   "member.assign",
-				Type: fieldType,
-				Operands: []mir.Operand{
-					valueOperand(structValue.ID, structValue.Type),     // struct object
-					{Kind: mir.OperandLiteral, Literal: target.Member}, // field name
-					valueOperand(rhs.ID, rhs.Type),                     // value to assign
-				},
-			}
-			fb.block.Instructions = append(fb.block.Instructions, assignInst)
-			return nil
-		case *ast.IndexExpr:
-			// Array/map element assignment: arr[i] = value
-			arrValue, err := fb.lowerExpr(target.Target)
-			if err != nil {
-				return err
-			}
-			idxValue, err := fb.lowerExpr(target.Index)
-			if err != nil {
-				return err
-			}
-			rhs, err := fb.lowerExpr(s.Right)
-			if err != nil {
-				return err
-			}
-			assignID := fb.fn.NextValue()
-			fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-				ID:   assignID,
-				Op:   "index.assign",
-				Type: rhs.Type,
-				Operands: []mir.Operand{
-					valueOperand(arrValue.ID, arrValue.Type),
-					valueOperand(idxValue.ID, idxValue.Type),
-					valueOperand(rhs.ID, rhs.Type),
-				},
-			})
-			return nil
-		default:
-			return fmt.Errorf("mir builder: unsupported assignment target type %T", s.Left)
-		}
+		_, err := fb.lowerAssignment(s.Left, s.Right)
+		return err
 	case *ast.ExprStmt:
 		_, err := fb.lowerExpr(s.Expr)
 		return err
@@ -360,6 +285,93 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 	}
 }
 
+// lowerAssignment lowers `left = right` and returns the assigned value.
+func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, error) {
+	switch target := left.(type) {
+	case *ast.IdentifierExpr:
+		// Simple variable assignment: x = value
+		sym, exists := fb.env[target.Name]
+		if !exists {
+			return mirValue{}, fmt.Errorf("mir builder: assignment to undefined variable %q", target.Name)
+		}
+		if !sym.Mutable {
+			return mirValue{}, fmt.Errorf("mir builder: cannot assign to immutable variable %q", target.Name)
+		}
+		rhs, err := fb.lowerExpr(right)
+		if err != nil {
+			return mirValue{}, err
+		}
+
+		// Overwrite the variable's register. The variable keeps referring
+		// to its register (sym.Value), never to the assign's result: the
+		// register's definition dominates every later read, whereas the
+		// assign may sit on only one path (see docs/spec/mir.md).
+		fb.emitAssign(sym, rhs)
+		return rhs, nil
+	case *ast.MemberExpr:
+		// Struct field assignment: obj.field = value
+		// Lower the struct object
+		structValue, err := fb.lowerExpr(target.Target)
+		if err != nil {
+			return mirValue{}, err
+		}
+		// Lower the value to assign
+		rhs, err := fb.lowerExpr(right)
+		if err != nil {
+			return mirValue{}, err
+		}
+		// Get the field type from the struct definition
+		fieldType := rhs.Type // Default to RHS type
+		if fields, ok := fb.mb.structFields[structValue.Type]; ok {
+			if ft, exists := fields[target.Member]; exists {
+				fieldType = ft
+			}
+		}
+		// Create a member assignment instruction
+		assignID := fb.fn.NextValue()
+		assignInst := mir.Instruction{
+			ID:   assignID,
+			Op:   "member.assign",
+			Type: fieldType,
+			Operands: []mir.Operand{
+				valueOperand(structValue.ID, structValue.Type),     // struct object
+				{Kind: mir.OperandLiteral, Literal: target.Member}, // field name
+				valueOperand(rhs.ID, rhs.Type),                     // value to assign
+			},
+		}
+		fb.block.Instructions = append(fb.block.Instructions, assignInst)
+		return rhs, nil
+	case *ast.IndexExpr:
+		// Array/map element assignment: arr[i] = value
+		arrValue, err := fb.lowerExpr(target.Target)
+		if err != nil {
+			return mirValue{}, err
+		}
+		idxValue, err := fb.lowerExpr(target.Index)
+		if err != nil {
+			return mirValue{}, err
+		}
+		rhs, err := fb.lowerExpr(right)
+		if err != nil {
+			return mirValue{}, err
+		}
+		assignID := fb.fn.NextValue()
+		fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+			ID:   assignID,
+			Op:   "index.assign",
+			Type: rhs.Type,
+			Operands: []mir.Operand{
+				valueOperand(arrValue.ID, arrValue.Type),
+				valueOperand(idxValue.ID, idxValue.Type),
+				valueOperand(rhs.ID, rhs.Type),
+			},
+		})
+		return rhs, nil
+	default:
+		return mirValue{}, fmt.Errorf("mir builder: unsupported assignment target type %T", left)
+	}
+}
+
 func (fb *functionBuilder) newBlock(prefix string) *mir.BasicBlock {
 	name := fmt.Sprintf("%s_%d", prefix, fb.blocks)
 	fb.blocks++
@@ -377,10 +389,15 @@ func (fb *functionBuilder) lowerBlockStmt(stmt *ast.BlockStmt) error {
 		originalEnv[k] = v
 	}
 
-	// Process each statement in the block
+	// Process each statement in the block; statements after a terminator
+	// (return/break/continue) are dead and must not be appended to the
+	// terminated block.
 	for _, s := range stmt.Statements {
 		if err := fb.lowerStmt(s); err != nil {
 			return err
+		}
+		if !fb.open() {
+			break
 		}
 	}
 
@@ -409,13 +426,15 @@ func (fb *functionBuilder) lowerIfStmt(stmt *ast.IfStmt) error {
 	}
 	fb.block.Terminator = mir.Terminator{Op: "cbr", Operands: operands}
 
-	// Lower then branch.
+	// Lower then branch. Each branch is its own scope.
+	outerEnv := fb.copyEnv()
 	fb.block = thenBlock
+	fb.env = outerEnv.copy()
 	if err := fb.lowerBlock(stmt.Then); err != nil {
 		return err
 	}
 	thenFallsThrough := false
-	if !fb.block.HasTerminator() {
+	if fb.open() {
 		if mergeBlock == nil {
 			mergeBlock = fb.newBlock("merge")
 		}
@@ -426,10 +445,11 @@ func (fb *functionBuilder) lowerIfStmt(stmt *ast.IfStmt) error {
 	elseFallsThrough := false
 	if stmt.Else != nil {
 		fb.block = elseBlock
+		fb.env = outerEnv.copy()
 		if err := fb.lowerElseBranch(stmt.Else); err != nil {
 			return err
 		}
-		if !fb.block.HasTerminator() {
+		if fb.open() {
 			if mergeBlock == nil {
 				mergeBlock = fb.newBlock("merge")
 			}
@@ -448,7 +468,28 @@ func (fb *functionBuilder) lowerIfStmt(stmt *ast.IfStmt) error {
 	} else {
 		fb.block = nil
 	}
+	fb.env = outerEnv
 	return nil
+}
+
+// open reports whether there is a current block that can still receive
+// instructions (it exists and has no terminator yet).
+func (fb *functionBuilder) open() bool {
+	return fb.block != nil && !fb.block.HasTerminator()
+}
+
+type environment map[string]symbol
+
+func (e environment) copy() environment {
+	c := make(environment, len(e))
+	for k, v := range e {
+		c[k] = v
+	}
+	return c
+}
+
+func (fb *functionBuilder) copyEnv() environment {
+	return environment(fb.env).copy()
 }
 
 func (fb *functionBuilder) lowerElseBranch(stmt ast.Stmt) error {
@@ -550,6 +591,14 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	// Create loop exit block
 	exitBlock := fb.newBlock("range_loop_exit")
 
+	// Latch block: increments the index and jumps back to the header. The
+	// body falls through to it and `continue` targets it.
+	latchBlock := fb.newBlock("range_loop_latch")
+	fb.loopStack = append(fb.loopStack, loopContext{
+		continueBlock: latchBlock,
+		breakBlock:    exitBlock,
+	})
+
 	// Branch from current block to header
 	currentBlock := fb.block
 	if currentBlock != nil {
@@ -634,41 +683,33 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 		return err
 	}
 
-	// If body doesn't have a terminator, add index increment and loop back
-	if !fb.block.HasTerminator() {
-		// Increment the loop index
-		newIndexID := fb.fn.NextValue()
-		incInst := mir.Instruction{
-			ID:   newIndexID,
-			Op:   "add",
-			Type: "int",
-			Operands: []mir.Operand{
-				valueOperand(indexID, "int"),
-				{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
-			},
-		}
-		fb.block.Instructions = append(fb.block.Instructions, incInst)
+	if fb.open() {
+		fb.block.Terminator = mir.Terminator{Op: "br", Operands: []mir.Operand{blockOperand(latchBlock)}}
+	}
+	fb.loopStack = fb.loopStack[:len(fb.loopStack)-1]
 
-		// Create an assignment instruction to update the loop index
-		assignID := fb.fn.NextValue()
-		assignInst := mir.Instruction{
-			ID:   assignID,
-			Op:   "assign",
-			Type: "int",
-			Operands: []mir.Operand{
-				valueOperand(indexID, "int"),    // target variable
-				valueOperand(newIndexID, "int"), // source value (incremented result)
-			},
-		}
-		fb.block.Instructions = append(fb.block.Instructions, assignInst)
+	// Latch: increment the loop index and loop back.
+	fb.block = latchBlock
+	// Increment the loop index
+	newIndexID := fb.fn.NextValue()
+	incInst := mir.Instruction{
+		ID:   newIndexID,
+		Op:   "add",
+		Type: "int",
+		Operands: []mir.Operand{
+			valueOperand(indexID, "int"),
+			{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
+		},
+	}
+	fb.block.Instructions = append(fb.block.Instructions, incInst)
 
-		fb.env["__loop_index"] = symbol{Value: assignID, Type: "int", Mutable: true}
+	// Overwrite the loop index register.
+	fb.emitAssign(symbol{Value: indexID, Type: "int", Mutable: true}, mirValue{ID: newIndexID, Type: "int"})
 
-		// Branch back to header
-		fb.block.Terminator = mir.Terminator{
-			Op:       "br",
-			Operands: []mir.Operand{blockOperand(headerBlock)},
-		}
+	// Branch back to header
+	fb.block.Terminator = mir.Terminator{
+		Op:       "br",
+		Operands: []mir.Operand{blockOperand(headerBlock)},
 	}
 
 	// Set current block to exit block and restore original environment
@@ -700,9 +741,18 @@ func (fb *functionBuilder) lowerClassicFor(stmt *ast.ForStmt) error {
 	// Create loop exit block
 	exitBlock := fb.newBlock("loop_exit")
 
+	// `continue` must run the post statement, so with a post statement it
+	// targets a dedicated block that runs it and then jumps to the header.
+	continueBlock := headerBlock
+	var postBlock *mir.BasicBlock
+	if stmt.Post != nil {
+		postBlock = fb.newBlock("loop_post")
+		continueBlock = postBlock
+	}
+
 	// Push loop context for break/continue
 	fb.loopStack = append(fb.loopStack, loopContext{
-		continueBlock: headerBlock,
+		continueBlock: continueBlock,
 		breakBlock:    exitBlock,
 	})
 
@@ -716,12 +766,9 @@ func (fb *functionBuilder) lowerClassicFor(stmt *ast.ForStmt) error {
 	}
 
 	// Copy environment to header block
-	headerEnv := make(map[string]symbol)
-	for k, v := range fb.env {
-		headerEnv[k] = v
-	}
+	headerEnv := fb.copyEnv()
 	fb.block = headerBlock
-	fb.env = headerEnv
+	fb.env = headerEnv.copy()
 
 	// Handle condition check in header block
 	if stmt.Condition != nil {
@@ -759,18 +806,24 @@ func (fb *functionBuilder) lowerClassicFor(stmt *ast.ForStmt) error {
 		return err
 	}
 
-	// If body doesn't have a terminator, add post-increment and loop back
-	if !fb.block.HasTerminator() {
-		if stmt.Post != nil {
-			if err := fb.lowerStmt(stmt.Post); err != nil {
-				return err
-			}
-		}
-
-		// Branch back to header
+	// Fall through to the post block (or straight back to the header).
+	if fb.open() {
 		fb.block.Terminator = mir.Terminator{
 			Op:       "br",
-			Operands: []mir.Operand{blockOperand(headerBlock)},
+			Operands: []mir.Operand{blockOperand(continueBlock)},
+		}
+	}
+	if postBlock != nil {
+		fb.block = postBlock
+		fb.env = headerEnv.copy()
+		if err := fb.lowerStmt(stmt.Post); err != nil {
+			return err
+		}
+		if fb.open() {
+			fb.block.Terminator = mir.Terminator{
+				Op:       "br",
+				Operands: []mir.Operand{blockOperand(headerBlock)},
+			}
 		}
 	}
 
@@ -823,20 +876,16 @@ func (fb *functionBuilder) lowerWhileStmt(stmt *ast.WhileStmt) error {
 		},
 	}
 
-	// Lower loop body
+	// Lower loop body in its own scope.
+	outerEnv := fb.copyEnv()
 	fb.block = bodyBlock
-	for _, s := range stmt.Body.Statements {
-		if err := fb.lowerStmt(s); err != nil {
-			return err
-		}
-		// If the block already has a terminator (e.g., break/continue/return), don't add another
-		if fb.block.Terminator.Op != "" {
-			break
-		}
+	if err := fb.lowerBlock(stmt.Body); err != nil {
+		return err
 	}
+	fb.env = outerEnv
 
 	// If body doesn't have terminator, branch back to header
-	if fb.block != nil && fb.block.Terminator.Op == "" {
+	if fb.open() {
 		fb.block.Terminator = mir.Terminator{
 			Op:       "br",
 			Operands: []mir.Operand{blockOperand(headerBlock)},
@@ -934,23 +983,61 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 	}
 	fb.block.Instructions = append(fb.block.Instructions, incInst)
 
-	// Create an assignment instruction to update the original variable
-	assignID := fb.fn.NextValue()
-	assignInst := mir.Instruction{
-		ID:   assignID,
-		Op:   "assign",
-		Type: sym.Type,
-		Operands: []mir.Operand{
-			valueOperand(sym.Value, sym.Type), // target variable
-			valueOperand(id, sym.Type),        // source value (incremented result)
-		},
-	}
-	fb.block.Instructions = append(fb.block.Instructions, assignInst)
-
-	// Update the variable with the new value
-	fb.env[target.Name] = symbol{Value: assignID, Type: sym.Type, Mutable: sym.Mutable}
-
+	// Overwrite the variable's register (the variable keeps its register).
+	fb.emitAssign(sym, mirValue{ID: id, Type: sym.Type})
 	return nil
+}
+
+// emitAssign overwrites the register of a mutable variable with value. The
+// assign's own result ID is never bound to the variable.
+func (fb *functionBuilder) emitAssign(sym symbol, value mirValue) {
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:   fb.fn.NextValue(),
+		Op:   "assign",
+		Type: value.Type,
+		Operands: []mir.Operand{
+			valueOperand(sym.Value, sym.Type), // target register
+			valueOperand(value.ID, value.Type),
+		},
+	})
+}
+
+// copyIfAliased returns a fresh copy of val when binding it to a new name
+// would otherwise make two variables share one register while either of them
+// can be reassigned (e.g. `let t = a; a = b` must not change t). The copy is
+// an identity cast, which both backends implement as a plain value copy.
+// Only scalar types are copied; aggregates are reference values and the
+// backends track some of their metadata (e.g. array lengths) per register.
+func (fb *functionBuilder) copyIfAliased(val mirValue, newMutable bool) mirValue {
+	if val.ID == mir.InvalidValue || !isScalarType(val.Type) {
+		return val
+	}
+	aliased := false
+	for _, sym := range fb.env {
+		if sym.Value == val.ID && (newMutable || sym.Mutable) {
+			aliased = true
+			break
+		}
+	}
+	if !aliased {
+		return val
+	}
+	id := fb.fn.NextValue()
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:       id,
+		Op:       "cast",
+		Type:     val.Type,
+		Operands: []mir.Operand{valueOperand(val.ID, val.Type)},
+	})
+	return mirValue{ID: id, Type: val.Type}
+}
+
+func isScalarType(t string) bool {
+	switch t {
+	case "int", "long", "byte", "float", "double", "bool", "char", "string":
+		return true
+	}
+	return false
 }
 
 func (fb *functionBuilder) lowerOptionalExpr(expr ast.Expr) (mirValue, error) {
@@ -1051,28 +1138,8 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 	case *ast.IndexExpr:
 		return fb.emitIndexAccess(e)
 	case *ast.AssignmentExpr:
-		if err := fb.lowerStmt(&ast.AssignmentStmt{SpanInfo: e.SpanInfo, Left: e.Left, Right: e.Right}); err != nil {
-			return mirValue{}, err
-		}
-		// For assignment expressions, return the value that was assigned
-		// Handle both identifier and member access assignments
-		if ident, ok := e.Left.(*ast.IdentifierExpr); ok {
-			sym := fb.env[ident.Name]
-			return mirValue{ID: sym.Value, Type: sym.Type}, nil
-		} else if _, ok := e.Left.(*ast.MemberExpr); ok {
-			// For struct field assignments, return the assigned value
-			rhs, err := fb.lowerExpr(e.Right)
-			if err != nil {
-				return mirValue{}, err
-			}
-			return rhs, nil
-		}
-		// For other assignment targets, return the RHS value
-		rhs, err := fb.lowerExpr(e.Right)
-		if err != nil {
-			return mirValue{}, err
-		}
-		return rhs, nil
+		// The value of an assignment expression is the assigned value.
+		return fb.lowerAssignment(e.Left, e.Right)
 	case *ast.NewExpr:
 		// Implement actual memory allocation
 		// new Type allocates memory for Type and returns a pointer to it
@@ -1391,10 +1458,23 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 
 				// If we have fewer arguments than parameters, we need to add captured variables
 				lambdaArgs := len(expr.Args)
-				if lambdaArgs < paramCount {
+				if captures, ok := fb.lambdaCaptures[operands[0].Value]; ok && lambdaArgs < paramCount {
+					// Known lambda: pass exactly its captured variables, in
+					// the order of its trailing parameters.
+					for _, c := range captures {
+						operands = append(operands, valueOperand(c.Value, c.Type))
+					}
+				} else if lambdaArgs < paramCount {
 					// Add captured variables as additional arguments
 					// We need to add variables that are not lambda parameters and not function references
-					for name, sym := range fb.env {
+					// Iterate in name order so the MIR is deterministic.
+					names := make([]string, 0, len(fb.env))
+					for name := range fb.env {
+						names = append(names, name)
+					}
+					sort.Strings(names)
+					for _, name := range names {
+						sym := fb.env[name]
 						// Skip lambda parameters to avoid conflicts
 						isLambdaParam := false
 						for _, arg := range expr.Args {
@@ -1881,8 +1961,9 @@ func buildFunctionType(paramTypes []string, returnType string) string {
 
 func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) {
 	// Generate a unique name for the lambda function
-	lambdaName := fmt.Sprintf("lambda_%d", fb.blocks)
-	fb.blocks++
+	// Lambda names must be unique per module, not per enclosing function.
+	lambdaName := fmt.Sprintf("lambda_%d", fb.mb.lambdaCount)
+	fb.mb.lambdaCount++
 
 	// Determine parameter types and count from the lambda
 	paramTypes := make([]string, len(lambda.Params))
@@ -1982,6 +2063,17 @@ func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) 
 
 	// Add lambdaFunc to the module builder's lambda collection
 	fb.mb.lambdas = append(fb.mb.lambdas, lambdaFunc)
+
+	// Remember which variables this lambda captures so calls through the
+	// func.ref value can pass them.
+	captures := make([]symbol, 0, len(capturedVars))
+	for _, name := range capturedVars {
+		captures = append(captures, fb.env[name])
+	}
+	if fb.lambdaCaptures == nil {
+		fb.lambdaCaptures = make(map[mir.ValueID][]symbol)
+	}
+	fb.lambdaCaptures[id] = captures
 
 	return mirValue{ID: id, Type: funcType}, nil
 }

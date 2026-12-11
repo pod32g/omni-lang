@@ -10,9 +10,11 @@ func main():int
   block loop_body_1:
     %4 = add.int %0, %1
     %5 = assign.int %0, %4
+    br loop_post_3
+  block loop_exit_2:
+    ret %0
+  block loop_post_3:
     %6 = const.int 1:int
     %7 = add.int %1, %6
     %8 = assign.int %1, %7
     br loop_header_0
-  block loop_exit_2:
-    ret %0

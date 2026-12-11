@@ -104,4 +104,4 @@ Thumbs.db
 /tests/std/std_web_validation
 
 # Benchmark reference implementations are sources, not generated C
-!bench/programs/*.c
+!bench/testdata/*.c

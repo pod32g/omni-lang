@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runtime benchmark harness for OmniLang.
 
-Builds every program in bench/programs with each available implementation,
+Builds every program in bench/testdata with each available implementation,
 checks that all implementations print the same output, then reports the
 median / min / standard deviation of wall-clock time over N runs.
 
@@ -24,7 +24,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-PROGRAMS = os.path.join(HERE, "programs")
+PROGRAMS = os.path.join(HERE, "testdata")
 OMNIC = os.path.join(ROOT, "bin", "omnic")
 OMNIR = os.path.join(ROOT, "bin", "omnir")
 RUNS = int(os.environ.get("BENCH_RUNS", "5"))

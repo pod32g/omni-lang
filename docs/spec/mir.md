@@ -1,0 +1,330 @@
+# OmniLang MIR
+
+This document describes the mid-level IR (MIR) **as it is actually produced**
+by `omni/internal/mir/builder` and consumed by the VM (`internal/vm`) and the C
+backend (`internal/backend/c`). It is derived from the code, not from intent;
+places where the behaviour is questionable or under-specified are marked
+**Ambiguity** or **Limitation**.
+
+Source files: data structures `internal/mir/mir.go`, textual form
+`internal/mir/printer`, verifier `internal/passes/verify.go`, optimisation
+passes `internal/passes/{constfold,cfgopt,passes}.go`.
+
+## 1. Data model
+
+```
+Module      { Functions []*Function }
+Function    { Name, ReturnType string; Params []Param; Blocks []*BasicBlock; Extern bool }
+Param       { Name, Type string; ID ValueID }
+BasicBlock  { Name string; Instructions []Instruction; Terminator Terminator }
+Instruction { ID ValueID; Op, Type string; Operands []Operand }
+Terminator  { Op string; Operands []Operand }
+Operand     { Kind (Value|Literal); Value ValueID; Literal, Type string }
+```
+
+* Types and ops are plain strings. Types are OmniLang type spellings
+  (`int`, `string`, `array<int>`, `map<string,int>`, `Point`,
+  `(int, int) -> int`, `Promise<int>`, `void`) plus `<infer>` when the builder
+  could not determine a type (e.g. `func.call` results).
+* `ValueID`s are per-function integers. Parameters get `0..n-1`; instructions
+  get IDs from a per-function counter in allocation order, which is **not**
+  necessarily textual order (a call's ID is allocated before its arguments are
+  lowered, so `%4 = call ...` can follow `%6 = strcat ...`). IDs are names only.
+* The entry block is `Blocks[0]` and is named `entry`. Other block names are
+  `<kind>_<n>` with a per-function counter (`then_0`, `merge_1`,
+  `while_header_2`, `loop_post_5`, `range_loop_latch_7`, `unreachable_9`, ...).
+  Backends do not interpret block names except that the C backend does not
+  emit a label for `entry`.
+* `Extern` functions (C-ABI declarations) have no blocks and are skipped by all
+  passes; calls to them are ordinary side-effecting calls.
+
+Textual form (printer): `%id = op.type operands`, value operands as `%n`,
+literals as `lit:type` (or bare `lit` when untyped), e.g.
+`%3 = cmp.lt.bool %2, %0`, `ret %16`, `cbr %7, then_3, merge_4`.
+
+## 2. Terminators
+
+| op    | operands                              | meaning |
+|-------|---------------------------------------|---------|
+| `ret` | none, or one value/literal            | return; a value iff the function is non-void |
+| `br`  | one literal block name                | unconditional jump |
+| `cbr` | condition (value, or literal `true`/`false`), then-block, else-block | conditional jump |
+
+Every block has exactly one terminator (the `Terminator` field). `throw` is
+**not** a terminator (see §5.9).
+
+## 3. Values, registers and mutable variables
+
+MIR is SSA **except for registers**. This is the most important fact for
+anyone writing a pass.
+
+* A value is defined exactly once, by a parameter or an instruction.
+* A *register* is a value that is the target (operand 0) of at least one
+  `assign`. `%r = <def>` initialises the register; `%a = assign %r, %v`
+  overwrites it with `%v`. Every read of `%r` (anywhere) observes the most
+  recent write on the executed path. Registers implement mutable variables
+  (`var`, `:=`, parameters assigned in the body, loop counters).
+* The result `%a` of an `assign` is never read by builder output. Backends
+  treat it as an alias of the register (the C backend maps it to the register's
+  C variable; the VM stores the value in both).
+* There are no phis in builder output: loops and merges need none because a
+  variable always lives in its single register. `phi` exists in the op table
+  and the verifier (pairs of `value, block`), but the VM's `phi` ignores the
+  incoming edge and returns the first value. **Ambiguity:** `phi` is not
+  usable by passes until the VM implements it; none of our passes create one.
+
+### Builder rules (since the fixes in this branch)
+
+1. Declaring a variable binds its name to the register/value of the
+   initialiser.
+2. `x = e`, `x++`, `x--` emit `assign %x_reg, %e` and **keep** the name bound
+   to `%x_reg`. (Previously the name was re-bound to the assign's result; that
+   value only exists on the path through the assign, so reads after an `if`,
+   after a loop, or in a sibling branch read an undefined value: the VM
+   printed `<nil>`, the C backend read an uninitialised variable.)
+3. When a declaration's initialiser is a value already owned by another
+   variable or parameter and either side is mutable (`var b = a`,
+   `let t = a` with `a` mutable, `var n = param`), the builder inserts a copy
+   `%c = cast.T %a` (identity cast, T scalar) so the two variables get distinct
+   registers. **Limitation:** aggregates (arrays, maps, structs, function
+   values) are not copied; they are reference values and the C backend keys
+   per-register metadata (e.g. array lengths) on the value ID, so
+   `var ys = xs; ys = other` still overwrites `xs`'s register.
+4. Scopes (blocks, `if` branches, loop bodies) save and restore the name→value
+   environment, so shadowing declarations do not leak out of their scope.
+
+Consequence for invariants: the definition of a register dominates every read
+and every `assign` of it, so registers satisfy the same dominance rule as
+ordinary values (§7); no verifier exception is needed.
+
+Consequence for optimisation: a register's *contents* are not its defining
+value. No pass may propagate a register's definition into its uses (§8).
+
+## 4. Instructions emitted by the builder
+
+Operand conventions: "v" = value operand, "lit" = literal operand. Result type
+is the instruction's `Type`.
+
+| op | operands | notes |
+|----|----------|-------|
+| `const` | 1 lit (with type) | literals: decimal/`0x`/`0b` ints, floats, `true`/`false`, quoted strings and chars, `null` |
+| `add` `sub` `mul` `div` `mod` | 2 v (or lit) | result type = left operand type |
+| `bitand` `bitor` `bitxor` `lshift` `rshift` | 2 | |
+| `cmp.eq` `cmp.neq` `cmp.lt` `cmp.lte` `cmp.gt` `cmp.gte` | 2 | result `bool` |
+| `and` `or` | 2 | result `bool`; **not short-circuit** — both operands are evaluated before the op |
+| `neg` `not` `bitnot` | 1 | unary `-` `!` `~` |
+| `strcat` | 2 | `+` when either side is `string`; also string interpolation |
+| `cast` | 1 | `(T) e`; also the identity copy of §3 rule 3 |
+| `assign` | v register, v/lit value | §3 |
+| `call` | lit callee, args... | direct call by (possibly qualified) name; `std.*` names are runtime intrinsics. `len` is the array-length builtin. `new T` lowers to `call malloc, 1` + `cast *T`; `delete p` to `call free, p` |
+| `func.ref` | lit function name | function value; lambdas become module functions `lambda_<n>` |
+| `func.call` | v callee, args..., captured... | call through a function value; type `<infer>` |
+| `struct.init` | lit type, (lit field, v value)* | |
+| `member` | v struct, lit field | |
+| `member.assign` | v struct, lit field, v value | in-place field store |
+| `array.init` | v elements... | |
+| `map.init` | (v key, v value)* | |
+| `index` | v array/map, v index/key | |
+| `index.assign` | v array/map, v index, v value | in-place element store |
+| `await` | v promise | result type = `T` of `Promise<T>` |
+| `throw` | v value | not a terminator |
+
+Accepted by the verifier and backends but never emitted by the builder: `phi`,
+`call.int`, `call.void`, `call.string`, `call.bool`. Unsupported binary
+operators are lowered to `op.<tok>`, which the verifier rejects.
+
+## 5. Lowering of constructs
+
+1. **if/else**: `cbr cond, then_N, else_M|merge_K`; branches that fall through
+   `br merge_K`. If both branches terminate, code after the `if` is not lowered.
+2. **while**: `br while_header`; header evaluates the condition and
+   `cbr while_body, while_exit`; body ends `br while_header`.
+   `continue` → header, `break` → exit.
+3. **classic for** (`for init; cond; post`): init in the current block,
+   `loop_header` (cond), `loop_body`, `loop_post` (post statement, then
+   `br loop_header`), `loop_exit`. `continue` → `loop_post` (it used to target
+   the header and skip the post statement, which looped forever).
+4. **range for** (`for x in arr`): index register `%i = const 0`, length
+   constant, `range_loop_header` (`cmp.lt %i, len`), `range_loop_body`
+   (`%x = index arr, %i`), `range_loop_latch` (`assign %i, %i+1`),
+   `range_loop_exit`. `continue` → latch, `break` → exit (previously rejected
+   as "outside of loop"). **Limitation:** the length is the operand count of
+   an `array.init` in the same block, otherwise the literal `1`; ranging over
+   a parameter or a non-literal array iterates once.
+5. **break/continue** end the current block and open a fresh `unreachable_N`
+   block for any dead statements that follow (removed at O1+).
+6. **structs/arrays/maps**: reference values created by `*.init`; stores are
+   `member.assign` / `index.assign` and never re-bind names.
+7. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique;
+   it used to be per enclosing function, so two functions' lambdas collided)
+   whose parameters are the lambda parameters followed by `_captured_<name>`
+   parameters (all typed `int` — **Limitation**). The enclosing function gets
+   `%f = func.ref lambda_<n>`. A call through a variable bound to a known
+   lambda appends exactly that lambda's captured registers; otherwise the
+   builder falls back to appending every non-function variable in scope
+   (sorted by name) — **Ambiguity**: the fallback is not meaningful for
+   lambdas passed across functions.
+8. **async/await**: an `async` function's `ReturnType` is `Promise<T>`, but its
+   `ret` carries a `T`; backends wrap it. `await p` is an instruction.
+   **Limitation:** `async` functions without an explicit `return` fail to
+   build ("missing return").
+9. **try/catch/finally**: lowered as the try block followed by the finally
+   block, sequentially. **Catch clauses are dropped**; `throw e` is an
+   ordinary instruction and execution continues after it in MIR (backends
+   decide what `throw` does at run time).
+10. **imports**: imported/std functions are merged into the module under
+    qualified names. Import merging can append the same declaration several
+    times; the builder lowers a name once if the bodies are identical and
+    reports an error otherwise.
+
+## 6. Types
+
+Operand `Type` fields are copied from the producer. They are best-effort:
+calls to std functions get result types from name-based heuristics, function
+values and lambda parameters default to `int`, and `<infer>` appears where
+nothing is known. Passes must not rely on types except where noted (constant
+folding only folds operands whose `const` types match the instruction).
+
+## 7. Invariants (enforced by `passes.Verify`)
+
+Run on every compile after building (`compiler.Compile`, `runner.Execute`) and
+after every optimisation pass (re-verifying each function the pass changed).
+For each non-extern function:
+
+1. non-empty name; function names unique in the module;
+2. at least one block; block names non-empty and unique; entry = `Blocks[0]`;
+3. every block has a terminator with a known op (`ret`/`br`/`cbr`), the right
+   operand count, existing branch targets; a literal `cbr` condition is
+   `true` or `false`;
+4. `ret` carries exactly one operand iff `ReturnType != "void"`;
+5. every instruction op is in the op table with its operand shape (fixed
+   counts, literal callee/field/type positions, pair structure);
+6. every `ValueID` is defined exactly once (params + instruction results) and
+   every value operand refers to a defined value;
+7. **dominance**: in reachable blocks, a use in the same block as its
+   definition comes after it, otherwise the defining block dominates the
+   using block (dominators: Cooper–Harvey–Kennedy iterative algorithm over
+   reverse post-order). Uses in unreachable blocks only need to be defined;
+8. phis come first in their block, have `(value, block)` pairs, list each
+   predecessor exactly once and nothing else, and each incoming value
+   dominates the end of its predecessor.
+
+Extern functions must have no blocks.
+
+## 8. Optimisation levels and passes
+
+| level | MIR passes |
+|-------|-----------|
+| `O0` (default for `omnic`; `omnir` without `-O`) | none (verification only) |
+| `O1`, `O2`, `O3`, `Os`, `Oz` | constfold → branchfold → unreachable → jumpthread → dce, iterated to a fixed point (≤ 8 rounds) |
+
+`omnic -O Ox` selects both the MIR level and the C compiler's level.
+`omnir -O Ox` optimises the MIR run by the VM (and, with `-b c`, both MIR and
+C). `omnir -b c` without `-O` still passes `-O2` to the C compiler but leaves
+the MIR unoptimised (`Config.MIROptLevel`).
+
+Correctness arguments (full versions are in the code comments):
+
+* **constfold** (`constfold.go`): replaces an instruction whose operands are
+  all constants by `const` with the same ID, in place; uses are not rewritten.
+  A value counts as constant only if it is a typed literal or a non-register
+  value defined by `const` — by §3 and the dominance invariant every use of a
+  non-register value sees its unique definition. Registers are never treated
+  as constants: folding a `var i = 0` loop counter's reads to 0 is exactly the
+  "loop variable issue" the old folder was disabled for. (The old folder had
+  since gained a "skip assign targets" check; what remained wrong was the
+  builder's re-binding of variables to assign results (§3), which made loop
+  variables read undefined values on some paths, plus 64-bit non-wrapping
+  `int` arithmetic and folding `and`/`or` on integers.) Semantics: int 32-bit,
+  long 64-bit two's complement wrapping, byte unsigned 8-bit; `/` `%`
+  truncate toward zero; `MIN / -1 = MIN`, `MIN % -1 = 0`; division/modulo by
+  zero never folded (run-time panic); shifts folded only for counts in
+  `[0, width)`; floats are binary64, folded only for `+ - * /`, negation and
+  comparisons with finite results, rendered with a shortest round-trip
+  literal that always contains `.` or an exponent. Only `int`, `bool`,
+  `float`/`double` results are materialised (the C backend has no `const`
+  case for `long`/`byte`). Mixed-type or untyped operands are not folded.
+* **branchfold** (`FoldBranches`): `cbr` on a constant (literal or non-register
+  `const.bool`) becomes `br` to the taken side; `cbr c, X, X` becomes `br X`.
+  The branch always goes that way, and the condition has no side effects.
+* **unreachable** (`RemoveUnreachableBlocks`): deletes blocks not reachable
+  from entry and their phi inputs. They never execute, and by dominance no
+  reachable code uses their values.
+* **jumpthread** (`SimplifyJumps`): (1) a non-entry block with no instructions
+  ending in `br C` is bypassed (branches to it go to `C`; requires `C` has no
+  phis; cycles of empty blocks are preserved); (2) `A: br B` where `A` is
+  `B`'s only predecessor, `B` is not entry, has no phis and comes after `A` in
+  block order, is merged into `A`. Executing an empty forwarding block has no
+  effect; in (2) every execution of `A` continues into `B` and `B` is entered
+  from nowhere else, and definitions only move to an earlier textual
+  position (the C backend infers types walking blocks in order).
+* **dce** (`EliminateDeadCode`): deletes unused results of an explicit
+  allow-list of side-effect-free, non-failing ops (`const`, `func.ref`, `phi`,
+  `add sub mul`, bitwise and/or/xor, comparisons, `and or not neg bitnot`;
+  `div`/`mod` only with a non-zero constant divisor; shifts only with a
+  constant count in range). Calls, `assign`, stores, `throw`, `await`,
+  `index`, `member`, `cast`, `strcat` and aggregate constructors are never
+  removed. A register's definition is used by its `assign`s, so it is never
+  removed while a store to it remains.
+
+Not done on purpose: no copy/constant propagation through registers, no CSE,
+inlining or loop optimisation.
+
+## 9. Measurements
+
+Corpus: every `.omni` file under `omni/examples`, `omni/tests` and `omni/std`
+(338 files) lowered with both the VM's and the C backend's import handling
+(the VM path merges all of std into each program): 498 (file, backend) pairs
+verify; 178 are rejected by the frontend (negative tests, unsupported
+features). Numbers from `go test ./internal/compiler -run TestVerifyCorpus -v`
+on an Apple-silicon Mac:
+
+| | instructions | blocks |
+|-|-------------:|-------:|
+| before (O0) | 257,695 | 123,639 |
+| after O2 | 254,946 (−1.1%) | 119,881 (−3.0%) |
+
+| pass | instructions removed | blocks removed | function-changes |
+|------|---------------------:|---------------:|-----------------:|
+| constfold | 0 (rewrites in place) | 0 | 1,361 |
+| branchfold | 0 | 0 | 624 |
+| unreachable | 290 | 600 | 544 |
+| jumpthread | 0 | 3,158 | 2,151 |
+| dce | 2,459 | 0 | 1,643 |
+
+Compile-time cost over the whole corpus: frontend + MIR build ≈ 0.98 s,
+module verification ≈ 0.08 s (≈ 8%), O2 pipeline including per-pass
+re-verification ≈ 0.38 s (≈ 38% of the frontend; < 1 ms for typical
+single-file programs without std).
+
+The gains are small because the builder output contains few foldable
+expressions (most constants feed registers or calls) and because the C
+compiler re-optimises anyway; the main value of the O1+ pipeline today is
+removing dead `unreachable_*` blocks and the extra loop latch/post blocks.
+
+## 10. Validation
+
+See `omni/tests/e2e/mir_opt_test.go`: regression programs for every builder
+miscompile fixed here (VM and C, at O0 and O2), and an O0-vs-O2 stdout/exit
+comparison on both backends over a curated list of 63 corpus programs plus the
+regression programs.
+
+Full-corpus run (all 311 `.omni` files under `examples/` and `tests/`, 10 s
+run timeout, stdin `/dev/null`), comparing whole stdout and exit status of the
+same backend at `-O O0` and `-O O2`:
+
+* VM (`omnir` vs `omnir -O O2`): 311/311 identical.
+* C (`omnic -O O0` vs `omnic -O O2`): 220 programs compile at O0; 218 are
+  identical. The 3 differences (`tests/std/std_testing_failures.omni`,
+  `tests/std/std_testing_suite.omni`, and `examples/unit_tests_array.omni`
+  which segfaults at O0) are undefined behaviour in the generated C (the
+  `std.testing` C stubs return uninitialised variables; array helpers read
+  garbage): their output already differs between `cc -O0` and `cc -O2` with
+  unoptimised MIR, and the only MIR differences are a fold of `1 + 1` and
+  jump threading.
+
+Builder fixes versus the previous builder (O0, same corpus): outputs changed
+only for programs that were previously wrong (`tests/std/math_gcd.omni` 0→6,
+`tests/std/math_lcm.omni` 0→72, `tests/e2e/phi_simple.omni`,
+`examples/unit_tests_control_flow.omni` which used to loop forever because
+`continue` skipped the `for` post statement).

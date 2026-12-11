@@ -2,152 +2,156 @@ package passes
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/omni-lang/omni/internal/mir"
 )
 
-// Pipeline owns an ordered set of MIR passes, including verification.
-type Pipeline struct {
+// Pass is a function-level MIR transformation. Run reports whether it changed
+// the function. Passes never see extern functions.
+type Pass struct {
 	Name string
+	Run  func(fn *mir.Function) bool
 }
 
-// NewPipeline constructs the pass pipeline descriptor.
+// Optimization levels (see docs/spec/mir.md, "Optimization levels"):
+//
+//	O0          no MIR optimisation (verification only)
+//	O1, O2, O3  constant folding, branch folding, unreachable-block
+//	            elimination, jump threading and dead pure-instruction
+//	            elimination, iterated to a fixed point.
+//
+// O2 and O3 currently run the same MIR passes as O1; the level is also passed
+// to the C compiler by the C backend.
+
+// PassesForLevel returns the ordered pass list for an optimisation level.
+// Accepted spellings: "", "0", "O0", "-O0", ..., "O3", "Os", "Oz" (Os/Oz map
+// to O1-equivalent MIR passes).
+func PassesForLevel(level string) ([]Pass, error) {
+	l := strings.TrimPrefix(strings.TrimPrefix(level, "-"), "O")
+	switch l {
+	case "", "0":
+		return nil, nil
+	case "1", "2", "3", "s", "z":
+		return []Pass{
+			{Name: "constfold", Run: ConstFoldFunction},
+			{Name: "branchfold", Run: FoldBranches},
+			{Name: "unreachable", Run: RemoveUnreachableBlocks},
+			{Name: "jumpthread", Run: SimplifyJumps},
+			{Name: "dce", Run: EliminateDeadCode},
+		}, nil
+	default:
+		return nil, fmt.Errorf("unknown optimization level %q", level)
+	}
+}
+
+// PassStat records the effect of one pass invocation on the whole module.
+type PassStat struct {
+	Name         string
+	InstsBefore  int
+	InstsAfter   int
+	BlocksBefore int
+	BlocksAfter  int
+	FuncsChanged int
+}
+
+// Stats summarises an Optimize run.
+type Stats struct {
+	Iterations int
+	Passes     []PassStat
+}
+
+// maxIterations bounds the fixed-point loop; every pass only ever shrinks the
+// program or rewrites an instruction into a const, so a handful suffices.
+const maxIterations = 8
+
+// Optimize runs the passes for the given level over every non-extern function
+// until nothing changes, re-verifying every function a pass changed right
+// after that pass. The input is expected to verify already.
+func Optimize(mod *mir.Module, level string) (*Stats, error) {
+	pipeline, err := PassesForLevel(level)
+	if err != nil {
+		return nil, err
+	}
+	stats := &Stats{}
+	if mod == nil || len(pipeline) == 0 {
+		return stats, nil
+	}
+	for iter := 0; iter < maxIterations; iter++ {
+		stats.Iterations++
+		changed := false
+		for _, p := range pipeline {
+			st := PassStat{Name: p.Name, InstsBefore: CountInstructions(mod), BlocksBefore: countBlocks(mod)}
+			for _, fn := range mod.Functions {
+				if fn == nil || fn.Extern || len(fn.Blocks) == 0 {
+					continue
+				}
+				if !p.Run(fn) {
+					continue
+				}
+				changed = true
+				st.FuncsChanged++
+				// Passes are function-local, so re-verifying the changed
+				// function is equivalent to re-verifying the module.
+				if err := verifyFunction(fn); err != nil {
+					return stats, fmt.Errorf("after pass %s: %w", p.Name, err)
+				}
+			}
+			st.InstsAfter = CountInstructions(mod)
+			st.BlocksAfter = countBlocks(mod)
+			stats.Passes = append(stats.Passes, st)
+		}
+		if !changed {
+			break
+		}
+	}
+	return stats, nil
+}
+
+// CountInstructions returns the number of non-terminator instructions.
+func CountInstructions(mod *mir.Module) int {
+	n := 0
+	for _, fn := range mod.Functions {
+		if fn == nil {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			n += len(b.Instructions)
+		}
+	}
+	return n
+}
+
+func countBlocks(mod *mir.Module) int {
+	n := 0
+	for _, fn := range mod.Functions {
+		if fn != nil {
+			n += len(fn.Blocks)
+		}
+	}
+	return n
+}
+
+// Pipeline is the legacy entry point used by tools and tests: it verifies the
+// module and runs the passes for Level (default O0, i.e. verification only).
+type Pipeline struct {
+	Name  string
+	Level string
+}
+
+// NewPipeline constructs a verification-only pipeline descriptor.
 func NewPipeline(name string) Pipeline {
 	return Pipeline{Name: name}
 }
 
-// Run executes the configured passes over the module.
+// Run verifies the module and optimises it in place at p.Level. The module's
+// functions are shared with the argument (they are pointers).
 func (p Pipeline) Run(mod mir.Module) (mir.Module, error) {
 	if err := Verify(&mod); err != nil {
 		return mir.Module{}, err
 	}
-	ConstFold(&mod)
-	if err := Verify(&mod); err != nil {
+	if _, err := Optimize(&mod, p.Level); err != nil {
 		return mir.Module{}, err
 	}
 	return mod, nil
-}
-
-// Verify ensures the module satisfies basic structural invariants expected by downstream passes.
-func Verify(mod *mir.Module) error {
-	if mod == nil {
-		return fmt.Errorf("mir verifier: nil module")
-	}
-	for _, fn := range mod.Functions {
-		if err := verifyFunction(fn); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func verifyFunction(fn *mir.Function) error {
-	if fn == nil {
-		return fmt.Errorf("mir verifier: nil function")
-	}
-	if fn.Name == "" {
-		return fmt.Errorf("mir verifier: function with empty name")
-	}
-	if fn.Extern {
-		if len(fn.Blocks) != 0 {
-			return fmt.Errorf("mir verifier: extern function %s must not have basic blocks", fn.Name)
-		}
-		return nil
-	}
-	if len(fn.Blocks) == 0 {
-		return fmt.Errorf("mir verifier: function %s has no basic blocks", fn.Name)
-	}
-	blockNames := make(map[string]struct{}, len(fn.Blocks))
-	for _, block := range fn.Blocks {
-		if block == nil {
-			return fmt.Errorf("mir verifier: function %s has nil block", fn.Name)
-		}
-		if block.Name == "" {
-			return fmt.Errorf("mir verifier: function %s has block with empty name", fn.Name)
-		}
-		if _, exists := blockNames[block.Name]; exists {
-			return fmt.Errorf("mir verifier: function %s has duplicate block name %q", fn.Name, block.Name)
-		}
-		blockNames[block.Name] = struct{}{}
-	}
-	for _, block := range fn.Blocks {
-		// Verify instructions
-		for i, inst := range block.Instructions {
-			if err := verifyInstruction(inst); err != nil {
-				return fmt.Errorf("mir verifier: block %s in function %s, instruction %d: %w", block.Name, fn.Name, i, err)
-			}
-		}
-
-		if block.Terminator.Op == "" {
-			return fmt.Errorf("mir verifier: block %s in function %s missing terminator", block.Name, fn.Name)
-		}
-		if err := verifyTerminator(block.Terminator, blockNames); err != nil {
-			return fmt.Errorf("mir verifier: block %s in function %s: %w", block.Name, fn.Name, err)
-		}
-	}
-	return nil
-}
-
-func verifyInstruction(inst mir.Instruction) error {
-	switch inst.Op {
-	case "const", "add", "sub", "mul", "div", "mod", "strcat", "neg", "not", "bitnot", "bitand", "bitor", "bitxor", "lshift", "rshift", "cast", "index", "index.assign", "array.init", "map.init", "struct.init", "member", "member.assign", "call", "call.int", "call.void", "call.string", "call.bool", "assign", "func.ref", "func.assign", "func.call", "closure.create", "closure.capture", "closure.bind", "throw", "await":
-		// These instructions are already validated by the builder
-		return nil
-	case "cmp.eq", "cmp.neq", "cmp.lt", "cmp.lte", "cmp.gt", "cmp.gte", "and", "or":
-		// Comparison and logical operations
-		if len(inst.Operands) < 2 {
-			return fmt.Errorf("comparison/logical operation expects at least 2 operands, got %d", len(inst.Operands))
-		}
-		return nil
-	case "phi":
-		// PHI nodes: should have even number of operands (value, block pairs)
-		if len(inst.Operands)%2 != 0 {
-			return fmt.Errorf("phi instruction expects even number of operands (value, block pairs), got %d", len(inst.Operands))
-		}
-		if len(inst.Operands) < 2 {
-			return fmt.Errorf("phi instruction expects at least 2 operands, got %d", len(inst.Operands))
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported instruction %q", inst.Op)
-	}
-}
-
-func verifyTerminator(term mir.Terminator, blocks map[string]struct{}) error {
-	switch term.Op {
-	case "ret":
-		// return may optionally carry a single operand; nothing further to validate here.
-		return nil
-	case "br":
-		if len(term.Operands) != 1 {
-			return fmt.Errorf("branch expects 1 operand, got %d", len(term.Operands))
-		}
-		return verifyBlockOperand(term.Operands[0], blocks)
-	case "cbr":
-		if len(term.Operands) != 3 {
-			return fmt.Errorf("conditional branch expects 3 operands, got %d", len(term.Operands))
-		}
-		if term.Operands[0].Kind != mir.OperandValue && term.Operands[0].Kind != mir.OperandLiteral {
-			return fmt.Errorf("conditional branch requires value operand for condition")
-		}
-		if err := verifyBlockOperand(term.Operands[1], blocks); err != nil {
-			return err
-		}
-		return verifyBlockOperand(term.Operands[2], blocks)
-	default:
-		return fmt.Errorf("unsupported terminator %q", term.Op)
-	}
-}
-
-func verifyBlockOperand(op mir.Operand, blocks map[string]struct{}) error {
-	if op.Kind != mir.OperandLiteral {
-		return fmt.Errorf("branch target must be literal block name")
-	}
-	if op.Literal == "" {
-		return fmt.Errorf("branch target literal cannot be empty")
-	}
-	if _, ok := blocks[op.Literal]; !ok {
-		return fmt.Errorf("branch target %q not found", op.Literal)
-	}
-	return nil
 }
