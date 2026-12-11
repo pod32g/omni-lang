@@ -2367,22 +2367,17 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 				return Result{Type: "int", Value: result}, true
 			}
 		}
-	case "std.math.sqrt":
+	case "std.math.sqrt", "std.math.floor", "std.math.ceil", "std.math.round", "std.math.trunc":
+		// float -> float, as the C runtime's omni_sqrt/floor/ceil/round/trunc
+		// (these Go functions are exact, like C's: the results are
+		// bit-identical). Integer arguments are converted.
 		if len(operands) == 1 {
-			x := operandValue(fr, operands[0])
-			if x.Type == "int" {
-				xVal := x.Value.(int)
-				if xVal < 0 {
-					return Result{Type: "int", Value: 0}, true
-				}
-				if xVal == 0 {
-					return Result{Type: "int", Value: 0}, true
-				}
-				result := 1
-				for result*result <= xVal {
-					result++
-				}
-				return Result{Type: "int", Value: result - 1}, true
+			if x, ok := toFloat64(operandValue(fr, operands[0])); ok {
+				f := map[string]func(float64) float64{
+					"std.math.sqrt": math.Sqrt, "std.math.floor": math.Floor, "std.math.ceil": math.Ceil,
+					"std.math.round": math.Round, "std.math.trunc": math.Trunc,
+				}[callee]
+				return Result{Type: "float", Value: f(x)}, true
 			}
 		}
 	case "std.math.is_prime":
