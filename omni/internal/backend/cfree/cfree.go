@@ -276,11 +276,10 @@ func (g *generator) function(fn *mir.Function) {
 	for _, p := range fn.Params {
 		g.types[p.ID] = p.Type
 	}
-	// The builder rebinds a variable to the result of its latest `assign`
-	// and later reads use that result, even on paths where the assignment
-	// did not execute. The result always equals the variable's register, so
-	// reading the register instead gives the source-level meaning on every
-	// path.
+	// The result of `assign` always equals the assigned register; reading
+	// the register avoids an extra local. (Older builders also read assign
+	// results on paths where the assignment had not run; the verifier now
+	// rejects that, but the aliasing keeps such MIR correct here too.)
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instructions {
 			if inst.Op == "assign" && inst.ID != mir.InvalidValue && len(inst.Operands) == 2 && inst.Operands[0].Kind == mir.OperandValue {

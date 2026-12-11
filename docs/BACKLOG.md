@@ -11,14 +11,14 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | Untrack 49 committed executables | done (`b043e84`) | `git ls-files` contains no Mach-O/ELF outside vendor | — |
 | Deterministic C output | done (`97cca10`) | 4 builds of every example/e2e program hash identically; `TestEmitCIsDeterministic` | — |
 | CLI flags after the input file | done (`97cca10`) | `cmd/omnic/args_test.go` | — |
-| MIR builder: branch-local assign results read after the branch | in progress (MIR stream) | repro: `var t=7; if n>0 {t=t+1}; return t`; `bench/testdata/collatz.omni` | root cause of the disabled constant folding |
-| MIR builder: `var b = a` aliases `a` | in progress (MIR stream) | wrong output on VM and C | — |
-| MIR verifier with dominance / def-use | in progress (MIR stream) | — | must accept the mutable-register form |
+| MIR builder: branch-local assign results read after the branch | done (`4843c04`) | repro: `var t=7; if n>0 {t=t+1}; return t`; `bench/testdata/collatz.omni` | root cause of the disabled constant folding |
+| MIR builder: `var b = a` aliases `a` | done (`4843c04`) | wrong output on VM and C | — |
+| MIR verifier with dominance / def-use | done (`bd16205`) | `internal/passes/verify_test.go`, corpus of 498 programs | runs on every compile |
 | Numeric semantics spec and backend parity (int32 wrap, div/mod, shifts, float printing) | in progress (semantics stream) | `docs/spec/semantics.md` | VM used 64-bit int |
 | Remove `OmniLang program result:` output; exit status = main's return value | in progress (semantics stream) | — | e2e harness depends on it |
 | `long`/`byte`/`char` mapped to `omni_struct_t*` in the hosted C backend | in progress (semantics stream) | `extern func labs(x:long):long` fails to compile | — |
 | Arrays lose their length when passed to functions (C: `len(xs)` = -1; VM and C sum wrong) | todo | repro in ADR-004 | needs fat-pointer arrays (ADR-004 item 2) |
-| `&&`/`\|\|` short-circuit | todo (verify) | MIR shows eager `and.bool` | builder change |
+| `&&`/`\|\|` short-circuit | in progress (MIR stream) | MIR shows eager `and.bool` | builder change |
 | Lexer/parser/checker crash-freedom (fuzzing) | in progress (frontend stream) | — | — |
 | Executable size: 7.7 MB coverage table in the data segment | done (`e2e2b07`) | hello world 7.97 MB → 164 KB | — |
 | Cranelift placeholder output reported as success | done (`e2e2b07`) | `TestDarwinBridgeReportsUnavailable` | — |
@@ -33,7 +33,7 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | Freestanding C emitter (`cfree`) | done (`cb6bf00`) | ELF inspection, diagnostics tests | ADR-003 |
 | `core.mem` intrinsics | done (`cb6bf00`) | QEMU demo VGA/heap checks | volatile only |
 | QEMU bare-metal demo (serial, MMIO, allocator, asm↔Omni ABI) | done (`cb6bf00`) | `TestBootInQEMU`, `run.sh` at O0–Os | Multiboot1 + ELF32 rewrap |
-| Global variables (all backends) | todo | `let`/`var` at top level fail in the MIR builder ("assignment to undefined variable") | needs MIR globals; constant initializers first |
+| Global variables (all backends) | in progress (MIR stream: MIR, VM, cfree; hosted C after) | `let`/`var` at top level fail in the MIR builder ("assignment to undefined variable") | needs MIR globals; constant initializers first |
 | Structs as value types with C layout (all backends, then freestanding) | todo | ADR-004 item 1 | hosted structs are heap linked lists with reference semantics; VM lacks field assignment |
 | Typed pointers + dereference (`*T`, `&x`) | todo | — | would replace most `core.mem` use |
 | Fixed-width integer types (`i8`..`u64`) | todo | — | only int/long/byte exist |
@@ -59,6 +59,6 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | Benchmark harness | done (`936e7a0`) | `bench/run.py` |
 | VM performance (map-based frames, 290–430× slower than C) | todo | — |
 | Differential testing VM vs C, random program generator | in progress (semantics stream) | — |
-| MIR optimizations behind -O1+ | in progress (MIR stream) | — |
+| MIR optimizations behind -O1+ | done (`bd16205`) | constant/branch folding, unreachable blocks, jump threading, DCE; O0-vs-O2 equivalence over 311 programs |
 | LSP reusing the Go frontend instead of the TypeScript parser | todo | — |
 | Grammar spec (EBNF) matching the parser | in progress (frontend stream) | — |
