@@ -416,6 +416,11 @@ type CallExpr struct {
 	SpanInfo lexer.Span
 	Callee   Expr
 	Args     []Expr
+	// ResultType is the call's result type as determined by the type
+	// checker ("" if unknown). The MIR builder uses it for calls whose
+	// signature it cannot see itself (std functions, calls through
+	// function-typed values).
+	ResultType string
 }
 
 func (e *CallExpr) Span() lexer.Span { return e.SpanInfo }

@@ -1,0 +1,22 @@
+// An int value used where a float is expected is converted, so the float
+// arithmetic that follows is not done in integers (C printed 3 for f / 2.0).
+import std
+
+func half(x: float): float { return x / 2.0 }
+func asf(n: int): float { return n }
+
+func main():int {
+    let i = 7
+    let f:float = i
+    std.io.println(f / 2.0)
+    var g:float = 0.5
+    g = i
+    std.io.println(g / 2.0)
+    std.io.println(half(i))
+    std.io.println(asf(i) / 2.0)
+    let h:float = i * 3 + 1
+    std.io.println(h / 4.0)
+    let lit:float = 3
+    std.io.println(lit / 2.0)
+    return 0
+}
