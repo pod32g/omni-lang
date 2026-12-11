@@ -6,8 +6,7 @@
 // program prints per-account statements and checks that money was conserved.
 //
 // Runs on the C backend only: the VM does not implement member.assign and
-// cannot index arrays of structs. Structs are values (ADR-004): an updated
-// account is written back into the array explicitly (see adjust).
+// cannot index arrays of structs.
 import std
 
 // Intended:
@@ -67,14 +66,9 @@ func find(accts:array<Account>, id:int):int {
     return -1
 }
 
-// Intended: accts[i].balance = accts[i].balance + delta
-// Workaround: the MIR builder does not write the updated element back for
-// a field store through an index, so the copy is updated and stored here.
 func adjust(accts:array<Account>, i:int, delta:int) {
-    var a:Account = accts[i]
-    a.balance = a.balance + delta
-    a.tx_count = a.tx_count + 1
-    accts[i] = a
+    accts[i].balance = accts[i].balance + delta
+    accts[i].tx_count = accts[i].tx_count + 1
 }
 
 func apply(accts:array<Account>, tx:Tx):Outcome {
