@@ -51,3 +51,13 @@ miscompilations below are invisible to the existing suite.
   unions, optional types).
 
 See `docs/BACKLOG.md` for the prioritized work list and its status.
+
+## Status at the end of the initiative
+
+The table above describes the baseline. Each item in it was fixed,
+re-classified or documented; see `docs/REPORT-2026-12.md` for the closing
+status by area with evidence. In short: MIR, the C backend, the VM,
+freestanding, cross-compilation, exceptions, the std inventory and the
+tooling are verified on the tested subset; async remains synchronous;
+Cranelift remains a placeholder; Windows is blocked on POSIX runtime
+dependencies.
