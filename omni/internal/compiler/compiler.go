@@ -32,6 +32,9 @@ type Config struct {
 	Dump         string
 	DebugInfo    bool
 	DebugModules bool
+	// MIROptLevel, when non-empty, selects the MIR optimisation level
+	// independently of OptLevel (which also drives the C compiler).
+	MIROptLevel string
 }
 
 // ErrNotImplemented indicates that a requested stage has not yet been implemented.
@@ -87,39 +90,23 @@ func Compile(cfg Config) error {
 		}
 	}
 
-	src, err := os.ReadFile(cfg.InputPath)
-	if err != nil {
-		return fmt.Errorf("read input %s: %w", cfg.InputPath, err)
-	}
-
-	mod, err := parser.Parse(cfg.InputPath, string(src))
+	mirMod, err := BuildMIR(cfg.InputPath, backend, cfg.DebugModules)
 	if err != nil {
 		return err
 	}
 
-	// Merge locally imported modules' functions into the main module so the VM can resolve them
-	if err := MergeImportedModules(mod, filepath.Dir(cfg.InputPath), cfg.DebugModules, backend); err != nil {
-		return err
-	}
-
-	if err := checker.Check(cfg.InputPath, string(src), mod); err != nil {
-		return err
-	}
-
-	mirMod, err := builder.BuildModule(mod)
-	if err != nil {
-		return err
-	}
-
-	// Run MIR passes (constant folding disabled temporarily due to loop variable issues)
+	// Verify the builder output, then run the MIR optimisation pipeline for
+	// the requested level (O0: none). The pipeline re-verifies after each pass.
 	if err := passes.Verify(mirMod); err != nil {
 		return err
 	}
-	// TODO: Re-enable constant folding with proper handling of mutable variables
-	// pipeline := passes.NewPipeline("default")
-	// if _, err := pipeline.Run(*mirMod); err != nil {
-	// 	return err
-	// }
+	mirOpt := cfg.OptLevel
+	if cfg.MIROptLevel != "" {
+		mirOpt = cfg.MIROptLevel
+	}
+	if _, err := passes.Optimize(mirMod, mirOpt); err != nil {
+		return err
+	}
 
 	if cfg.Dump == "mir" {
 		fmt.Println(printer.Format(mirMod))
@@ -136,6 +123,31 @@ func Compile(cfg Config) error {
 	default:
 		return fmt.Errorf("unsupported backend: %s", backend)
 	}
+}
+
+// BuildMIR runs the frontend (parse, import merging for the given backend,
+// type checking) and lowers the program to unoptimised, unverified MIR.
+func BuildMIR(inputPath, backend string, debugModules bool) (*mir.Module, error) {
+	src, err := os.ReadFile(inputPath)
+	if err != nil {
+		return nil, fmt.Errorf("read input %s: %w", inputPath, err)
+	}
+
+	mod, err := parser.Parse(inputPath, string(src))
+	if err != nil {
+		return nil, err
+	}
+
+	// Merge locally imported modules' functions into the main module so the VM can resolve them
+	if err := MergeImportedModules(mod, filepath.Dir(inputPath), debugModules, backend); err != nil {
+		return nil, err
+	}
+
+	if err := checker.Check(inputPath, string(src), mod); err != nil {
+		return nil, err
+	}
+
+	return builder.BuildModule(mod)
 }
 
 // MergeImportedModules loads imported local modules and appends their function declarations
