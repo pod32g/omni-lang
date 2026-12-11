@@ -195,6 +195,45 @@ type Parser struct {
 	lines                 []string
 	diagnostics           []error
 	pendingStructTypeArgs [][]*ast.TypeExpr
+	// depth is the current nesting cost (see enter); it bounds recursion so
+	// adversarial input yields a diagnostic instead of a stack overflow.
+	depth int
+	// interpDepth counts enclosing string interpolations. Each level re-lexes
+	// its expression text, so it gets its own small limit to keep parsing
+	// time linear in the input size.
+	interpDepth int
+}
+
+const (
+	// maxNestingDepth bounds how deeply constructs (parentheses, blocks,
+	// types, prefix operators, ...) may nest.
+	maxNestingDepth = 1000
+	// nestingCost is the depth cost of one nesting level. Each link of an
+	// operator/postfix chain (a + b + c, a.b.c, f(x)(y)) costs 1, since chains
+	// build equally deep ASTs; this allows chains about 10x longer than
+	// nesting while bounding the depth of every AST the parser returns.
+	nestingCost = 10
+	maxDepth    = maxNestingDepth * nestingCost
+	// maxGenericLookahead bounds the token scan that decides whether `<`
+	// after an identifier starts struct-literal type arguments.
+	maxGenericLookahead = 512
+	// maxInterpolationDepth bounds nesting of string interpolations
+	// ("${ "${x}" }").
+	maxInterpolationDepth = 16
+)
+
+// enter adds cost to the nesting depth and reports a diagnostic (via
+// parsePanic) when the limit is exceeded. Callers must undo it with leave.
+func (p *Parser) enter(cost int) {
+	p.depth += cost
+	if p.depth > maxDepth {
+		p.depth -= cost
+		panic(parsePanic{diag: p.errorAtCurrent("expression or block nested too deeply (maximum nesting depth is %d)", maxNestingDepth)})
+	}
+}
+
+func (p *Parser) leave(cost int) {
+	p.depth -= cost
 }
 
 type parsePanic struct {
@@ -504,6 +543,8 @@ func (p *Parser) parseFuncDecl() (ast.Decl, error) {
 }
 
 func (p *Parser) parseBlock() (*ast.BlockStmt, error) {
+	p.enter(nestingCost)
+	defer p.leave(nestingCost)
 	lbrace := p.expect(lexer.TokenLBrace)
 	stmts := []ast.Stmt{}
 	for p.peekKind() != lexer.TokenRBrace && p.peekKind() != lexer.TokenEOF {
@@ -609,6 +650,9 @@ func (p *Parser) parseIfStmt() (ast.Stmt, error) {
 	var elseStmt ast.Stmt
 	if p.match(lexer.TokenElse) {
 		if p.peekKind() == lexer.TokenIf {
+			// else-if chains recurse and build nested IfStmts.
+			p.enter(nestingCost)
+			defer p.leave(nestingCost)
 			elseStmt, err = p.parseIfStmt()
 			if err != nil {
 				return nil, err
@@ -788,6 +832,8 @@ func (p *Parser) parseBindingStmt(mutable bool) (ast.Stmt, error) {
 // Expression parsing -------------------------------------------------------
 
 func (p *Parser) parseExpr() (ast.Expr, error) {
+	p.enter(nestingCost)
+	defer p.leave(nestingCost)
 	return p.parseAssignment()
 }
 
@@ -797,6 +843,8 @@ func (p *Parser) parseAssignment() (ast.Expr, error) {
 		return nil, err
 	}
 	if p.match(lexer.TokenAssign) {
+		p.enter(nestingCost)
+		defer p.leave(nestingCost)
 		right, err := p.parseAssignment()
 		if err != nil {
 			return nil, err
@@ -812,7 +860,11 @@ func (p *Parser) parseLogicalOr() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for p.match(lexer.TokenOrOr) {
+		p.enter(1)
+		chain++
 		op := p.previous().Lexeme
 		right, err := p.parseLogicalAnd()
 		if err != nil {
@@ -828,7 +880,11 @@ func (p *Parser) parseLogicalAnd() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for p.match(lexer.TokenAndAnd) {
+		p.enter(1)
+		chain++
 		op := p.previous().Lexeme
 		right, err := p.parseBitwiseOr()
 		if err != nil {
@@ -844,7 +900,11 @@ func (p *Parser) parseBitwiseOr() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for p.match(lexer.TokenPipe) {
+		p.enter(1)
+		chain++
 		op := p.previous().Lexeme
 		right, err := p.parseBitwiseXor()
 		if err != nil {
@@ -860,7 +920,11 @@ func (p *Parser) parseBitwiseXor() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for p.match(lexer.TokenCaret) {
+		p.enter(1)
+		chain++
 		op := p.previous().Lexeme
 		right, err := p.parseBitwiseAnd()
 		if err != nil {
@@ -876,7 +940,11 @@ func (p *Parser) parseBitwiseAnd() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for p.match(lexer.TokenAmpersand) {
+		p.enter(1)
+		chain++
 		op := p.previous().Lexeme
 		right, err := p.parseEquality()
 		if err != nil {
@@ -892,7 +960,11 @@ func (p *Parser) parseEquality() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for p.match(lexer.TokenEqualEqual) || p.match(lexer.TokenBangEqual) {
+		p.enter(1)
+		chain++
 		op := p.previous()
 		right, err := p.parseComparison()
 		if err != nil {
@@ -908,9 +980,13 @@ func (p *Parser) parseComparison() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for {
 		switch p.peekKind() {
 		case lexer.TokenLess, lexer.TokenLessEqual, lexer.TokenGreater, lexer.TokenGreaterEqual:
+			p.enter(1)
+			chain++
 			op := p.advance()
 			right, err := p.parseShift()
 			if err != nil {
@@ -928,9 +1004,13 @@ func (p *Parser) parseShift() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for {
 		switch p.peekKind() {
 		case lexer.TokenLShift, lexer.TokenRShift:
+			p.enter(1)
+			chain++
 			op := p.advance()
 			right, err := p.parseTerm()
 			if err != nil {
@@ -948,9 +1028,13 @@ func (p *Parser) parseTerm() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for {
 		switch p.peekKind() {
 		case lexer.TokenPlus, lexer.TokenMinus:
+			p.enter(1)
+			chain++
 			op := p.advance()
 			right, err := p.parseFactor()
 			if err != nil {
@@ -968,9 +1052,13 @@ func (p *Parser) parseFactor() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for {
 		switch p.peekKind() {
 		case lexer.TokenStar, lexer.TokenSlash, lexer.TokenPercent:
+			p.enter(1)
+			chain++
 			op := p.advance()
 			right, err := p.parseUnary()
 			if err != nil {
@@ -984,6 +1072,12 @@ func (p *Parser) parseFactor() (ast.Expr, error) {
 }
 
 func (p *Parser) parseUnary() (ast.Expr, error) {
+	switch p.peekKind() {
+	case lexer.TokenAwait, lexer.TokenBang, lexer.TokenMinus, lexer.TokenTilde:
+		// Prefix operators recurse into parseUnary.
+		p.enter(nestingCost)
+		defer p.leave(nestingCost)
+	}
 	switch p.peekKind() {
 	case lexer.TokenAwait:
 		awaitTok := p.advance()
@@ -1021,6 +1115,8 @@ func (p *Parser) parseUnary() (ast.Expr, error) {
 			// falls back to expression parsing.
 			typeExpr, err := p.tryParseTypeExpr()
 			if err == nil && p.match(lexer.TokenRParen) {
+				p.enter(nestingCost)
+				defer p.leave(nestingCost)
 				expr, err := p.parseUnary()
 				if err != nil {
 					return nil, err
@@ -1047,7 +1143,14 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain := 0
+	defer func() { p.leave(chain) }()
 	for {
+		switch p.peekKind() {
+		case lexer.TokenLParen, lexer.TokenLBracket, lexer.TokenDot, lexer.TokenArrow, lexer.TokenPlusPlus, lexer.TokenMinusMinus:
+			p.enter(1)
+			chain++
+		}
 		switch p.peekKind() {
 		case lexer.TokenLParen:
 			expr, err = p.finishCall(expr)
@@ -1298,7 +1401,11 @@ func (p *Parser) genericsBelongToStructLiteral() bool {
 
 func (p *Parser) findGenericArgsEnd(start int) int {
 	depth := 0
-	for i := start; i < len(p.tokens); i++ {
+	limit := start + maxGenericLookahead
+	if limit > len(p.tokens) {
+		limit = len(p.tokens)
+	}
+	for i := start; i < limit; i++ {
 		switch p.tokens[i].Kind {
 		case lexer.TokenLess:
 			depth++
@@ -1378,6 +1485,12 @@ func (p *Parser) isStructLiteralTarget(base ast.Expr) bool {
 func (p *Parser) addError(err error) {
 	if err == nil {
 		return
+	}
+	if len(p.diagnostics) > lexer.MaxDiagnostics {
+		return
+	}
+	if len(p.diagnostics) == lexer.MaxDiagnostics {
+		err = lexer.TooManyDiagnostics(p.filename, err)
 	}
 	p.diagnostics = append(p.diagnostics, err)
 }
@@ -1560,6 +1673,8 @@ func (p *Parser) parseTypeExprWithNestedGenerics() (*ast.TypeExpr, error) {
 
 // parseSingleTypeWithNestedGenerics handles >> tokens in generic contexts
 func (p *Parser) parseSingleTypeWithNestedGenerics() (*ast.TypeExpr, error) {
+	p.enter(nestingCost)
+	defer p.leave(nestingCost)
 	// Handle array types: []Type
 	if p.match(lexer.TokenLBracket) {
 		start := p.previous().Span.Start
@@ -1705,6 +1820,8 @@ func (p *Parser) parseSingleTypeWithNestedGenerics() (*ast.TypeExpr, error) {
 // parseSingleType parses a single type (not a union)
 // This function now handles nested generics properly
 func (p *Parser) parseSingleType() (*ast.TypeExpr, error) {
+	p.enter(nestingCost)
+	defer p.leave(nestingCost)
 	// Handle array types: []Type
 	if p.match(lexer.TokenLBracket) {
 		start := p.previous().Span.Start
@@ -2078,6 +2195,10 @@ func (p *Parser) parseStringInterpolation(tok lexer.Token) (ast.Expr, error) {
 		return nil, fmt.Errorf("invalid string interpolation token: %s", content)
 	}
 
+	if p.interpDepth >= maxInterpolationDepth {
+		return nil, p.errorAt(tok, "string interpolation nested too deeply (maximum nesting depth is %d)", maxInterpolationDepth)
+	}
+
 	// Remove the outer quotes
 	content = content[1 : len(content)-1]
 
@@ -2211,9 +2332,11 @@ func (p *Parser) parseStringInterpolation(tok lexer.Token) (ast.Expr, error) {
 			// Apply the same transformTokensForNestedGenerics transform
 			tempTokens := transformTokensForNestedGenerics(rawTokens)
 			tempParser := &Parser{
-				filename: p.filename, // Use original filename, not "interpolation"
-				tokens:   tempTokens,
-				lines:    p.lines, // Use original lines for context
+				filename:    p.filename, // Use original filename, not "interpolation"
+				tokens:      tempTokens,
+				lines:       p.lines, // Use original lines for context
+				depth:       p.depth, // Nested interpolations count towards the nesting limit
+				interpDepth: p.interpDepth + 1,
 			}
 			// Adjust token spans to point to original file location
 			for j := range tempParser.tokens {

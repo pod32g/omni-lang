@@ -169,7 +169,7 @@ func Compile(cfg Config) error {
 }
 
 // BuildMIR runs the frontend (parse, import merging for the given backend,
-// type checking) and lowers the program to unoptimised, unverified MIR.
+// type checking) and lowers the program to verified, unoptimised MIR.
 func BuildMIR(inputPath, backend string, debugModules bool) (*mir.Module, error) {
 	return buildMIR(inputPath, backend, debugModules, false)
 }
@@ -179,26 +179,57 @@ func buildMIR(inputPath, backend string, debugModules, freestanding bool) (*mir.
 	if err != nil {
 		return nil, fmt.Errorf("read input %s: %w", inputPath, err)
 	}
+	return runFrontendSafe(inputPath, string(src), func(mod *ast.Module) error {
+		if err := processCoreImports(mod, freestanding); err != nil {
+			return fmt.Errorf("%s: %w", inputPath, err)
+		}
+		// Merge locally imported modules' functions into the main module so the VM can resolve them
+		return MergeImportedModules(mod, filepath.Dir(inputPath), debugModules, backend)
+	})
+}
 
-	mod, err := parser.Parse(inputPath, string(src))
+// runFrontend runs parse -> import merge -> type check -> MIR build -> verify.
+// mergeImports may be nil to skip import merging.
+func runFrontend(path, src string, mergeImports func(*ast.Module) error) (*mir.Module, error) {
+	mod, err := parser.Parse(path, src)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := processCoreImports(mod, freestanding); err != nil {
-		return nil, fmt.Errorf("%s: %w", inputPath, err)
+	if mergeImports != nil {
+		if err := mergeImports(mod); err != nil {
+			return nil, err
+		}
 	}
 
-	// Merge locally imported modules' functions into the main module so the VM can resolve them
-	if err := MergeImportedModules(mod, filepath.Dir(inputPath), debugModules, backend); err != nil {
+	if err := checker.Check(path, src, mod); err != nil {
 		return nil, err
 	}
 
-	if err := checker.Check(inputPath, string(src), mod); err != nil {
+	mirMod, err := builder.BuildModule(mod)
+	if err != nil {
 		return nil, err
 	}
 
-	return builder.BuildModule(mod)
+	// Verify the builder output; optimisation runs later in Compile.
+	if err := passes.Verify(mirMod); err != nil {
+		return nil, err
+	}
+	return mirMod, nil
+}
+
+// runFrontendSafe is runFrontend with a last line of defense: an unexpected
+// panic in the frontend is reported as an internal compiler error instead of
+// crashing the process. Known crash causes are fixed at their source; this
+// only guards against ones not found yet.
+func runFrontendSafe(path, src string, mergeImports func(*ast.Module) error) (mirMod *mir.Module, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			mirMod = nil
+			err = fmt.Errorf("%s: internal compiler error: %v\nplease report this bug at https://github.com/pod32g/omni-lang/issues", path, r)
+		}
+	}()
+	return runFrontend(path, src, mergeImports)
 }
 
 // MergeImportedModules loads imported local modules and appends their function declarations

@@ -3,10 +3,13 @@ package checker
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/lexer"
@@ -790,6 +793,11 @@ func (c *Checker) checkTypeAliasDecl(decl *ast.TypeAliasDecl) {
 	// Store the type alias mapping
 	// For generic aliases, store the template string (e.g., "T?") which will be substituted later
 	c.knownTypes[decl.Name] = struct{}{}
+	if c.aliasIsRecursive(decl.Name, underlyingType) {
+		c.report(decl.Span(), fmt.Sprintf("invalid recursive type alias %s", decl.Name),
+			"a type alias cannot refer to itself, directly or through other aliases; use a struct for recursive data")
+		underlyingType = typeError
+	}
 	c.typeAliases[decl.Name] = underlyingType
 
 	// Store type parameters for generic aliases so we can substitute them later
@@ -1060,6 +1068,8 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			} else {
 				hint = "check if this qualified identifier is correct and the module is imported"
 			}
+		} else if suggestion := c.closestKnownName(e.Name); suggestion != "" {
+			hint = fmt.Sprintf("did you mean %q?", suggestion)
 		} else if isLikelyTypo(e.Name) {
 			hint = fmt.Sprintf("did you mean one of: %s? Or declare the variable with 'let %s: <type> = <value>'", suggestSimilarIdentifiers(e.Name), e.Name)
 		} else {
@@ -1070,8 +1080,10 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.LiteralExpr:
 		switch e.Kind {
 		case ast.LiteralInt:
+			c.checkIntLiteral(e, false, "int")
 			return "int"
 		case ast.LiteralFloat:
+			c.checkFloatLiteral(e)
 			return "float"
 		case ast.LiteralBool:
 			return "bool"
@@ -1082,8 +1094,10 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		case ast.LiteralNull:
 			return "null"
 		case ast.LiteralHex:
+			c.checkIntLiteral(e, false, "int")
 			return "int"
 		case ast.LiteralBinary:
+			c.checkIntLiteral(e, false, "int")
 			return "int"
 		}
 		return typeInfer
@@ -1105,6 +1119,12 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		}
 		return typeError
 	case *ast.UnaryExpr:
+		if lit, ok := e.Expr.(*ast.LiteralExpr); ok && e.Op == "-" && isIntLiteral(lit) {
+			// Negative literals are range checked as a whole so that
+			// -2147483648 is accepted for int.
+			c.checkIntLiteral(lit, true, "int")
+			return "int"
+		}
 		operand := c.checkExpr(e.Expr)
 		switch e.Op {
 		case "!":
@@ -1480,8 +1500,15 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			}
 		}
 
-		// Check the expression being cast
-		exprType := c.checkExpr(e.Expr)
+		// Check the expression being cast. An integer literal cast to a
+		// 64-bit type only has to fit in 64 bits: (long) 3000000000.
+		var exprType string
+		if lit, negative, ok := intLiteralOperand(e.Expr); ok && c.isWideNumericType(targetType) {
+			c.checkIntLiteral(lit, negative, "long")
+			exprType = "int"
+		} else {
+			exprType = c.checkExpr(e.Expr)
+		}
 		if exprType == typeError {
 			return typeError
 		}
@@ -2512,6 +2539,125 @@ func isInteger(typ string) bool {
 	}
 }
 
+// aliasIsRecursive reports whether the type string underlying refers to the
+// alias name, directly or through already registered aliases.
+func (c *Checker) aliasIsRecursive(name, underlying string) bool {
+	visited := map[string]bool{}
+	var refers func(typ string) bool
+	refers = func(typ string) bool {
+		names := strings.FieldsFunc(typ, func(r rune) bool {
+			return !(r == '_' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r))
+		})
+		for _, n := range names {
+			if n == name {
+				return true
+			}
+			if visited[n] {
+				continue
+			}
+			visited[n] = true
+			if next, ok := c.typeAliases[n]; ok && refers(next) {
+				return true
+			}
+		}
+		return false
+	}
+	return refers(underlying)
+}
+
+// isIntLiteral reports whether lit is a decimal, hex or binary integer literal.
+func isIntLiteral(lit *ast.LiteralExpr) bool {
+	return lit.Kind == ast.LiteralInt || lit.Kind == ast.LiteralHex || lit.Kind == ast.LiteralBinary
+}
+
+// intLiteralOperand unwraps an integer literal, optionally negated.
+func intLiteralOperand(expr ast.Expr) (lit *ast.LiteralExpr, negative bool, ok bool) {
+	if u, isUnary := expr.(*ast.UnaryExpr); isUnary && u.Op == "-" {
+		expr = u.Expr
+		negative = true
+	}
+	lit, ok = expr.(*ast.LiteralExpr)
+	if !ok || !isIntLiteral(lit) {
+		return nil, false, false
+	}
+	return lit, negative, true
+}
+
+// isWideNumericType reports whether typ (after alias resolution) can hold any
+// 64-bit integer literal.
+func (c *Checker) isWideNumericType(typ string) bool {
+	if underlying, ok := c.typeAliases[typ]; ok {
+		typ = underlying
+	}
+	switch typ {
+	case "long", "float", "double":
+		return true
+	}
+	return false
+}
+
+// parseIntLiteral returns the magnitude of an integer literal. Decimal
+// literals are always base 10 (a leading 0 does not mean octal).
+func parseIntLiteral(lit *ast.LiteralExpr) (uint64, error) {
+	text := strings.ReplaceAll(lit.Value, "_", "")
+	switch lit.Kind {
+	case ast.LiteralHex:
+		return strconv.ParseUint(text[2:], 16, 64)
+	case ast.LiteralBinary:
+		return strconv.ParseUint(text[2:], 2, 64)
+	default:
+		return strconv.ParseUint(text, 10, 64)
+	}
+}
+
+// checkIntLiteral reports integer literals that do not fit in typ ("int" is
+// 32-bit signed, "long" 64-bit signed). Literals are never silently wrapped.
+func (c *Checker) checkIntLiteral(lit *ast.LiteralExpr, negative bool, typ string) {
+	text := lit.Value
+	if negative {
+		text = "-" + text
+	}
+	magnitude, err := parseIntLiteral(lit)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			c.report(lit.Span(), fmt.Sprintf("integer literal %s overflows 64-bit integer", text),
+				"the largest integer literal is 9223372036854775807 (long); use a float literal for larger values")
+		} else {
+			c.report(lit.Span(), fmt.Sprintf("invalid integer literal %s", text), "check the literal syntax")
+		}
+		return
+	}
+	limit := uint64(math.MaxInt32)
+	rangeText := "-2147483648 to 2147483647"
+	hint := "cast the literal to long, e.g. (long) " + text + ", or use a smaller value"
+	if typ == "long" {
+		limit = math.MaxInt64
+		rangeText = "-9223372036854775808 to 9223372036854775807"
+		hint = "use a float literal for larger values"
+	}
+	if negative {
+		limit++ // two's complement: |min| = max + 1
+	}
+	if magnitude > limit {
+		c.report(lit.Span(), fmt.Sprintf("integer literal %s overflows %s (range %s)", text, typ, rangeText), hint)
+	}
+}
+
+// checkFloatLiteral reports float literals that overflow a 64-bit float.
+func (c *Checker) checkFloatLiteral(lit *ast.LiteralExpr) {
+	text := strings.ReplaceAll(lit.Value, "_", "")
+	f, err := strconv.ParseFloat(text, 64)
+	if err == nil {
+		return
+	}
+	if math.IsInf(f, 0) {
+		c.report(lit.Span(), fmt.Sprintf("float literal %s overflows 64-bit float", lit.Value),
+			"the largest float is about 1.7976931348623157e308")
+	} else if !errors.Is(err, strconv.ErrRange) {
+		c.report(lit.Span(), fmt.Sprintf("invalid float literal %s", lit.Value), "check the literal syntax")
+	}
+}
+
 func canCastBetweenTypes(from, to string) bool {
 	if from == to {
 		return true
@@ -2989,6 +3135,13 @@ func (c *Checker) reportWithSeverity(span lexer.Span, message, hint string, seve
 	if span.Start.Line-1 >= 0 && span.Start.Line-1 < len(c.lines) {
 		lineText = c.lines[span.Start.Line-1]
 	}
+	if len(c.diagnostics) > lexer.MaxDiagnostics {
+		return
+	}
+	if len(c.diagnostics) == lexer.MaxDiagnostics {
+		c.diagnostics = append(c.diagnostics, lexer.TooManyDiagnostics(c.filename, lexer.Diagnostic{Span: span}))
+		return
+	}
 	contextLines, contextStart := lexer.BuildContext(c.lines, span)
 	diag := lexer.Diagnostic{
 		File:             c.filename,
@@ -3078,6 +3231,48 @@ func suggestSimilarIdentifiers(name string) string {
 	}
 
 	return "print, println, func, let, var"
+}
+
+// closestKnownName returns the visible variable or function name closest to
+// name by edit distance, or "" if none is close enough to be a likely typo.
+func (c *Checker) closestKnownName(name string) string {
+	if name == "" || len(name) > 64 {
+		return ""
+	}
+	maxDist := len(name) / 3
+	if maxDist < 1 {
+		maxDist = 1
+	}
+	if maxDist > 3 {
+		maxDist = 3
+	}
+	best, bestDist := "", maxDist+1
+	consider := func(candidate string) {
+		if candidate == name || strings.Contains(candidate, ".") {
+			return
+		}
+		diff := len(candidate) - len(name)
+		if diff > maxDist || -diff > maxDist {
+			return
+		}
+		d := levenshteinDistance(name, candidate)
+		// Prefer the smallest distance, then the lexicographically first
+		// name so the suggestion is deterministic.
+		if d < bestDist || (d == bestDist && candidate < best) {
+			best, bestDist = candidate, d
+		}
+	}
+	for _, scope := range c.scopes {
+		for candidate, sym := range scope {
+			if sym.Type != "module" {
+				consider(candidate)
+			}
+		}
+	}
+	for candidate := range c.functions {
+		consider(candidate)
+	}
+	return best
 }
 
 // levenshteinDistance calculates the edit distance between two strings
@@ -3506,7 +3701,11 @@ func (c *Checker) registerMergedTypeAliases(mod *ast.Module) {
 
 				qualifiedUnderlying := qualifyTypeRecursive(underlyingType)
 
-				// Register the type alias
+				// Register the type alias (recursive aliases would make
+				// alias resolution loop forever)
+				if c.aliasIsRecursive(typeAlias.Name, qualifiedUnderlying) {
+					qualifiedUnderlying = typeError
+				}
 				c.typeAliases[typeAlias.Name] = qualifiedUnderlying
 				c.knownTypes[typeAlias.Name] = struct{}{}
 			}
@@ -3657,7 +3856,11 @@ func (c *Checker) registerModuleTypeAliases(mod *ast.Module, importPath []string
 			// Qualify types in the underlying type (after leaving type param scope)
 			qualifiedUnderlying := qualifyType(underlyingType)
 
-			// Register the type alias
+			// Register the type alias (recursive aliases would make alias
+			// resolution loop forever)
+			if c.aliasIsRecursive(qualifiedName, qualifiedUnderlying) {
+				qualifiedUnderlying = typeError
+			}
 			c.typeAliases[qualifiedName] = qualifiedUnderlying
 			c.knownTypes[qualifiedName] = struct{}{}
 		}

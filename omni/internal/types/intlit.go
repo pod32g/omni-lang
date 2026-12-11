@@ -39,7 +39,7 @@ func IntLiteralValue(lit string, typ string, negate bool) (int64, error) {
 		base := map[byte]int{'x': 16, 'b': 2, 'o': 8}[lower[1]]
 		u, err := strconv.ParseUint(lower[2:], base, 64)
 		if err != nil || (bits < 64 && u >= 1<<uint(bits)) {
-			return 0, fmt.Errorf("integer literal %s does not fit in %d-bit type %s", lit, bits, typ)
+			return 0, fmt.Errorf("integer literal %s overflows %s (%d-bit)", lit, typ, bits)
 		}
 		v := int64(u)
 		if signed && bits < 64 && u >= 1<<uint(bits-1) {
@@ -52,7 +52,7 @@ func IntLiteralValue(lit string, typ string, negate bool) (int64, error) {
 	}
 	u, err := strconv.ParseUint(clean, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("integer literal %s does not fit in %s", lit, typ)
+		return 0, fmt.Errorf("integer literal %s overflows %s", lit, typ)
 	}
 	var lo, hi uint64 // magnitude limits for negative / positive values
 	if signed {
@@ -66,7 +66,7 @@ func IntLiteralValue(lit string, typ string, negate bool) (int64, error) {
 		if negate {
 			sign = "-"
 		}
-		return 0, fmt.Errorf("integer literal %s%s does not fit in %s", sign, lit, typ)
+		return 0, fmt.Errorf("integer literal %s%s overflows %s", sign, lit, typ)
 	}
 	if negate {
 		return int64(-u), nil

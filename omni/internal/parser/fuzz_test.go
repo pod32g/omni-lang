@@ -2,119 +2,70 @@ package parser
 
 import (
 	"testing"
-	"unicode/utf8"
 
 	"github.com/omni-lang/omni/internal/lexer"
+	"github.com/omni-lang/omni/internal/testutil/fuzzseeds"
 )
 
-func FuzzParse(f *testing.F) {
-	// Add seed inputs
+// maxFuzzInput bounds the size of fuzz inputs so a single iteration stays fast.
+const maxFuzzInput = 64 << 10
+
+func addFuzzSeeds(f *testing.F) {
 	f.Add("func main() { println(\"hello\") }")
 	f.Add("let x:int = 5")
 	f.Add("if x > 0 { return x }")
 	f.Add("import std.io as io")
 	f.Add("func add(a:int, b:int) { return a + b }")
+	for _, s := range fuzzseeds.OmniSources() {
+		f.Add(s)
+	}
+	for _, s := range fuzzseeds.Malformed() {
+		f.Add(s)
+	}
+}
 
+// FuzzParse checks that the parser never panics or hangs; syntax errors must
+// be reported as diagnostics. The full frontend (checker, MIR builder and
+// verifier) is fuzzed by FuzzFrontend in internal/compiler.
+func FuzzParse(f *testing.F) {
+	addFuzzSeeds(f)
 	f.Fuzz(func(t *testing.T, input string) {
-		// Skip invalid UTF-8
-		if !utf8.ValidString(input) {
-			t.Skip("Invalid UTF-8")
+		if len(input) > maxFuzzInput {
+			t.Skip("input too long")
 		}
-
-		// Skip empty input
-		if len(input) == 0 {
-			t.Skip("Empty input")
+		mod, err := Parse("fuzz.omni", input)
+		if err == nil && mod == nil {
+			t.Fatalf("Parse returned neither a module nor an error")
 		}
-
-		// Skip very long inputs (over 10KB)
-		if len(input) > 10000 {
-			t.Skip("Input too long")
-		}
-
-		// Parse the input
-		_, err := Parse("fuzz.omni", input)
-
-		// We don't care if parsing succeeds or fails,
-		// we just want to make sure it doesn't panic
-		_ = err
 	})
 }
 
+// FuzzLexer tokenizes the whole input and checks that the lexer always makes
+// progress (no zero-width tokens, no unbounded token streams).
 func FuzzLexer(f *testing.F) {
-	// Add seed inputs
-	f.Add("func main() { println(\"hello\") }")
-	f.Add("let x:int = 5")
-	f.Add("if x > 0 { return x }")
-	f.Add("import std.io as io")
-	f.Add("func add(a:int, b:int) { return a + b }")
-
+	addFuzzSeeds(f)
 	f.Fuzz(func(t *testing.T, input string) {
-		// Skip invalid UTF-8
-		if !utf8.ValidString(input) {
-			t.Skip("Invalid UTF-8")
+		if len(input) > maxFuzzInput {
+			t.Skip("input too long")
 		}
-
-		// Skip empty input
-		if len(input) == 0 {
-			t.Skip("Empty input")
-		}
-
-		// Skip very long inputs (over 10KB)
-		if len(input) > 10000 {
-			t.Skip("Input too long")
-		}
-
-		// Lex the input
 		lex := lexer.New("fuzz.omni", input)
-		for {
+		for n := 0; ; n++ {
+			if n > len(input)+1 {
+				t.Fatalf("lexer produced more tokens (%d) than input bytes (%d)", n, len(input))
+			}
 			tok, err := lex.NextToken()
 			if err != nil {
-				// Lexing error, that's okay for fuzzing
+				if err.Error() == "" {
+					t.Fatalf("empty lexer diagnostic")
+				}
 				break
 			}
 			if tok.Kind == lexer.TokenEOF {
 				break
 			}
-			// We don't care about the token content,
-			// we just want to make sure lexing doesn't panic
+			if tok.Span.End == tok.Span.Start {
+				t.Fatalf("zero-width token %s %q at %d:%d", tok.Kind, tok.Lexeme, tok.Span.Start.Line, tok.Span.Start.Column)
+			}
 		}
-	})
-}
-
-func FuzzTypeChecker(f *testing.F) {
-	// Add seed inputs
-	f.Add("func main() { println(\"hello\") }")
-	f.Add("let x:int = 5")
-	f.Add("if x > 0 { return x }")
-	f.Add("import std.io as io")
-	f.Add("func add(a:int, b:int) { return a + b }")
-
-	f.Fuzz(func(t *testing.T, input string) {
-		// Skip invalid UTF-8
-		if !utf8.ValidString(input) {
-			t.Skip("Invalid UTF-8")
-		}
-
-		// Skip empty input
-		if len(input) == 0 {
-			t.Skip("Empty input")
-		}
-
-		// Skip very long inputs (over 10KB)
-		if len(input) > 10000 {
-			t.Skip("Input too long")
-		}
-
-		// Parse first
-		mod, err := Parse("fuzz.omni", input)
-		if err != nil {
-			// If parsing fails, that's fine for fuzzing
-			return
-		}
-
-		// Type check
-		// We don't care if type checking succeeds or fails,
-		// we just want to make sure it doesn't panic
-		_ = mod
 	})
 }

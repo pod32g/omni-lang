@@ -118,7 +118,9 @@ func (l *Lexer) NextToken() (Token, error) {
 	switch {
 	case isIdentifierStart(r):
 		return l.scanIdentifier()
-	case unicode.IsDigit(r):
+	case isASCIIDigit(r):
+		// Only ASCII digits start a number; other Unicode digits (e.g. '٣')
+		// would make scanNumber consume nothing and loop forever.
 		return l.scanNumber()
 	}
 
@@ -430,37 +432,62 @@ done:
 }
 
 // validateEscapeSequence checks if an escape sequence is valid and returns an error if not.
-// Valid escapes: \n, \t, \r, \\, \", \', \0, \xHH, \uHHHH
+// Valid escapes: \n, \t, \r, \\, \", \', \0, \xHH, \uHHHH (HHHH not a surrogate)
 func (l *Lexer) validateEscapeSequence(esc rune, pos Position) error {
 	switch esc {
 	case 'n', 't', 'r', '\\', '"', '\'', '0':
 		return nil
 	case 'x':
 		// Hex escape: \xHH
-		if !((l.peekRuneAhead(1) >= '0' && l.peekRuneAhead(1) <= '9') ||
-			(l.peekRuneAhead(1) >= 'a' && l.peekRuneAhead(1) <= 'f') ||
-			(l.peekRuneAhead(1) >= 'A' && l.peekRuneAhead(1) <= 'F')) {
-			return l.errorf(pos, "invalid hex escape sequence: \\x%c", esc)
-		}
-		if !((l.peekRuneAhead(2) >= '0' && l.peekRuneAhead(2) <= '9') ||
-			(l.peekRuneAhead(2) >= 'a' && l.peekRuneAhead(2) <= 'f') ||
-			(l.peekRuneAhead(2) >= 'A' && l.peekRuneAhead(2) <= 'F')) {
-			return l.errorf(pos, "invalid hex escape sequence: \\x%c (requires two hex digits)", esc)
+		if !isHexDigit(l.peekRuneAhead(1)) || !isHexDigit(l.peekRuneAhead(2)) {
+			return l.errorf(pos, "invalid hex escape sequence \\x%s (requires two hex digits)", l.escapeDigits(2))
 		}
 		return nil
 	case 'u':
 		// Unicode escape: \uHHHH
+		value := 0
 		for i := 1; i <= 4; i++ {
 			next := l.peekRuneAhead(i)
-			if !((next >= '0' && next <= '9') ||
-				(next >= 'a' && next <= 'f') ||
-				(next >= 'A' && next <= 'F')) {
-				return l.errorf(pos, "invalid unicode escape sequence: \\u%c (requires four hex digits)", esc)
+			if !isHexDigit(next) {
+				return l.errorf(pos, "invalid unicode escape sequence \\u%s (requires four hex digits)", l.escapeDigits(4))
 			}
+			value = value*16 + hexValue(next)
+		}
+		if value >= 0xD800 && value <= 0xDFFF {
+			return l.errorf(pos, "invalid unicode escape sequence \\u%s (surrogate code points are not valid characters)", l.escapeDigits(4))
 		}
 		return nil
 	default:
 		return l.errorf(pos, "unknown escape sequence: \\%c (valid escapes: \\n, \\t, \\r, \\\\, \\\", \\', \\0, \\xHH, \\uHHHH)", esc)
+	}
+}
+
+// escapeDigits returns up to n characters following the escape letter, for
+// diagnostics; it stops at a quote, newline or EOF.
+func (l *Lexer) escapeDigits(n int) string {
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		r := l.peekRuneAhead(i)
+		if r == eofRune || r == '\n' || r == '"' || r == '\'' {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func isHexDigit(r rune) bool {
+	return (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+}
+
+func hexValue(r rune) int {
+	switch {
+	case r >= '0' && r <= '9':
+		return int(r - '0')
+	case r >= 'a' && r <= 'f':
+		return int(r-'a') + 10
+	default:
+		return int(r-'A') + 10
 	}
 }
 
@@ -849,8 +876,11 @@ func (l *Lexer) peekRuneAhead(lookahead int) rune {
 }
 
 func (l *Lexer) peekAheadIsDigit() bool {
-	r := l.peekRuneAhead(1)
-	return unicode.IsDigit(r)
+	return isASCIIDigit(l.peekRuneAhead(1))
+}
+
+func isASCIIDigit(r rune) bool {
+	return r >= '0' && r <= '9'
 }
 
 func (l *Lexer) advance() rune {

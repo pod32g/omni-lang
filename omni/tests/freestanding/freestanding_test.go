@@ -177,7 +177,7 @@ func TestFreestandingDiagnostics(t *testing.T) {
 		{"float", "func f(x:float):float { return x }", "floating-point type float"},
 		{"unknown core module", "import core.io\nfunc f():int { return 1 }", "unknown core module"},
 		{"bad symbol name", "func omni_init():int { return 1 }", "reserved prefix omni_"},
-		{"literal range", "func f():long { return (long)0x1_0000_0000_0000_0000 }", "does not fit"},
+		{"literal range", "func f():long { return (long)0x1_0000_0000_0000_0000 }", "overflows"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
