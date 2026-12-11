@@ -3,23 +3,23 @@
 // (named differently) to keep the demo running.
 import std.io as io
 
-func max_int(a: int, b: int): int {
+func max_int(a:int, b:int):int {
     if a > b {
         return a
     }
     return b
 }
 
-func max_float(a: float, b: float): float {
+func max_float(a:float, b:float):float {
     if a > b {
         return a
     }
     return b
 }
 
-func main(): int {
-    let intMax: int = max_int(10, 20)
-    let floatMax: float = max_float(3.14, 2.71)
+func main():int {
+    let intMax:int = max_int(10, 20)
+    let floatMax:float = max_float(3.14, 2.71)
 
     io.println("Max int: " + intMax)
     io.println("Max float: " + floatMax)

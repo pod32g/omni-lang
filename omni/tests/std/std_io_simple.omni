@@ -5,7 +5,7 @@ func main():int {
     // Test that std.io functions can be called without crashing
     // Most functions are placeholders that don't actually print, but we can test
     // that the import system works and functions can be called
-    
+
     std.io.print("Hello")
     std.io.println("World")
     std.io.print(42)
@@ -14,7 +14,7 @@ func main():int {
     std.io.println(2.71)
     std.io.print(true)
     std.io.println(false)
-    
+
     // Return 0 to indicate success
     return 0
 }

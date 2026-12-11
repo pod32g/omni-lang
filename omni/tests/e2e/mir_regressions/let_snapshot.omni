@@ -1,14 +1,14 @@
 import std
 func main():int {
-  var a:int = 0
-  var b:int = 1
-  var i:int = 0
-  while i < 10 {
-    let t:int = a
-    a = b
-    b = t + b
-    i = i + 1
-  }
-  std.io.println(a)
-  return 0
+    var a:int = 0
+    var b:int = 1
+    var i:int = 0
+    while i < 10 {
+        let t:int = a
+        a = b
+        b = t + b
+        i = i + 1
+    }
+    std.io.println(a)
+    return 0
 }

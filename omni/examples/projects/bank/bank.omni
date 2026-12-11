@@ -9,7 +9,7 @@
 // are shared, so adjust() updates accounts in place through the index.
 import std
 
-enum TxKind { DEPOSIT  WITHDRAW  TRANSFER  INTEREST }
+enum TxKind { DEPOSIT WITHDRAW TRANSFER INTEREST }
 
 struct Account {
     id:int

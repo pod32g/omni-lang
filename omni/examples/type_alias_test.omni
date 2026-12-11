@@ -11,14 +11,14 @@ type Container<T> = array<T>
 // Inline-struct aliases (e.g. `type Pair<T,U> = struct { first: T, ... }`)
 // aren't supported yet; use a named struct instead.
 struct Pair<T, U> {
-    first: T
-    second: U
+    first:T
+    second:U
 }
 
-func main(): int {
-    let id: UserID = 42
-    let name: Name = "Alice"
-    let numbers: Container<int> = [1, 2, 3, 4, 5]
+func main():int {
+    let id:UserID = 42
+    let name:Name = "Alice"
+    let numbers:Container<int> = [1, 2, 3, 4, 5]
 
     io.println("User ID: " + id)
     io.println("Name: " + name)

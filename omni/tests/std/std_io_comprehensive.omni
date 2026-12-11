@@ -13,7 +13,7 @@ func main():int {
     std.io.print(0.0)
     std.io.print(true)
     std.io.print(false)
-    
+
     // Test std.io.println with various types
     std.io.println("World!")
     std.io.println("")
@@ -25,10 +25,10 @@ func main():int {
     std.io.println(0.0)
     std.io.println(true)
     std.io.println(false)
-    
+
     // Test std.io.println() with an explicit empty string to simulate no output
     std.io.println("")
-    
+
     // Test edge cases for strings
     std.io.print("Empty string: ")
     std.io.println("")
@@ -38,13 +38,13 @@ func main():int {
     std.io.println("line1\nline2")
     std.io.print("Tab test: ")
     std.io.println("col1\tcol2")
-    
+
     // Test edge cases for integers
     std.io.print("Large int: ")
     std.io.println(2147483647)
     std.io.print("Small int: ")
     std.io.println(-2147483648)
-    
+
     // Test edge cases for floats
     std.io.print("Large float: ")
     std.io.println(1.7976931348623157e+308)
@@ -52,18 +52,18 @@ func main():int {
     std.io.println(-1.7976931348623157e+308)
     std.io.print("Zero float: ")
     std.io.println(0.0)
-    
+
     // Test mixed output sequences
     std.io.print("Test ")
     std.io.print(1)
     std.io.print(": ")
     std.io.println("passed")
-    
+
     std.io.print("Test ")
     std.io.print(2)
     std.io.print(": ")
     std.io.println("passed")
-    
+
     // Return 0 to indicate success
     return 0
 }

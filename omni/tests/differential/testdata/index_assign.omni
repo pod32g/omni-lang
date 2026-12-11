@@ -11,7 +11,7 @@ func main():int {
     a[1] = 7
     fill(a, 11)
     std.io.println(a[0] + a[1] + a[2])
-    let m:map<string,int> = {"a": 1}
+    let m:map<string, int> = {"a": 1}
     m["k"] = 3
     m["a"] = m["a"] + 40
     std.io.println(m["k"])

@@ -30,13 +30,13 @@ func com1():int => 0x3F8
 
 func serial_init() {
     let port:int = com1()
-    outb(port + 1, 0x00)    // disable UART interrupts
-    outb(port + 3, 0x80)    // enable divisor latch
-    outb(port + 0, 0x03)    // divisor 3 = 38400 baud
+    outb(port + 1, 0x00) // disable UART interrupts
+    outb(port + 3, 0x80) // enable divisor latch
+    outb(port + 0, 0x03) // divisor 3 = 38400 baud
     outb(port + 1, 0x00)
-    outb(port + 3, 0x03)    // 8 data bits, no parity, one stop bit
-    outb(port + 2, 0xC7)    // enable and clear FIFOs
-    outb(port + 4, 0x0B)    // RTS/DSR set
+    outb(port + 3, 0x03) // 8 data bits, no parity, one stop bit
+    outb(port + 2, 0xC7) // enable and clear FIFOs
+    outb(port + 4, 0x0B) // RTS/DSR set
 }
 
 func putc(c:int) {
@@ -165,7 +165,7 @@ func take_block(head:**Block, size:long):*Block {
             b.next = (*Block)0
             return b
         }
-        link = &b.next
+        link = & b.next
     }
     return (*Block)0
 }
@@ -215,10 +215,10 @@ func allocator_checks():int {
         k = k + 1
     }
     failures = failures + check("linked list of heap structs", list_total() == (long)240 && free_list.size == (long)80)
-    let got:*Block = take_block(&free_list, (long)40)
+    let got:*Block = take_block(& free_list, (long)40)
     failures = failures + check("unlink through a pointer to the link", got != (*Block)0 && got.size == (long)80 && list_total() == (long)160)
-    let mid:*Block = take_block(&free_list, (long)33)
-    failures = failures + check("unlink from the middle of the list", mid.size == (long)64 && list_total() == (long)96 && take_block(&free_list, (long)100) == (*Block)0)
+    let mid:*Block = take_block(& free_list, (long)33)
+    failures = failures + check("unlink from the middle of the list", mid.size == (long)64 && list_total() == (long)96 && take_block(& free_list, (long)100) == (*Block)0)
     return failures
 }
 

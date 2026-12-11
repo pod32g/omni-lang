@@ -12,8 +12,8 @@ struct Server {
     port:int
     routes:array<Route>
     middleware:array<Middleware>
-    connection_pool:any  // Will be connection pool handle
-    thread_pool:any      // Will be thread pool handle
+    connection_pool:any // Will be connection pool handle
+    thread_pool:any // Will be thread pool handle
     config:map<string, any>
 }
 
@@ -23,7 +23,7 @@ struct Route {
     pattern:string
     handler:Handler
     middleware:array<Middleware>
-    route_group:any  // Optional route group
+    route_group:any // Optional route group
 }
 
 // RouteGroup represents a group of routes with a common prefix
@@ -41,9 +41,9 @@ struct Context {
     params:map<string, string>
     query:map<string, string>
     body:string
-    session:any  // Session data
-    user:any    // Authenticated user
-    state:map<string, any>  // Custom state
+    session:any // Session data
+    user:any // Authenticated user
+    state:map<string, any> // Custom state
 }
 
 // Handler type: function that processes a request and returns a response
@@ -285,7 +285,7 @@ func context_json(ctx:Context, data:any):Context {
     context_set_header(ctx, "Content-Type", "application/json")
     context_status(ctx, 200)
     // Convert data to JSON string (would use omni_json_stringify)
-    ctx.response.body = ""  // Placeholder
+    ctx.response.body = "" // Placeholder
     return ctx
 }
 
@@ -646,4 +646,3 @@ func test_response_headers(resp:any):map<string, string> {
 func test_response_json(resp:any):any {
     return nil
 }
-

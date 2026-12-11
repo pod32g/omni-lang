@@ -66,7 +66,7 @@ func pow(x:float, y:float):float {
 // pow_int returns x raised to the power of y (integer version)
 func pow_int(x:int, y:int):int {
     if y < 0 {
-        return 0  // Negative exponents not supported for integers
+        return 0 // Negative exponents not supported for integers
     }
     if y == 0 {
         return 1
@@ -74,11 +74,11 @@ func pow_int(x:int, y:int):int {
     if y == 1 {
         return x
     }
-    
+
     var result:int = 1
     var base:int = x
     var exp:int = y
-    
+
     while exp > 0 {
         if exp % 2 == 1 {
             result = result * base
@@ -86,7 +86,7 @@ func pow_int(x:int, y:int):int {
         base = base * base
         exp = exp / 2
     }
-    
+
     return result
 }
 
@@ -166,7 +166,7 @@ func is_prime(n:int):bool {
     if n % 2 == 0 {
         return false
     }
-    
+
     var i:int = 3
     while i * i <= n {
         if n % i == 0 {
@@ -174,7 +174,7 @@ func is_prime(n:int):bool {
         }
         i = i + 2
     }
-    
+
     return true
 }
 
@@ -194,18 +194,18 @@ func fibonacci(n:int):int {
     if n == 1 {
         return 1
     }
-    
+
     var a:int = 0
     var b:int = 1
     var i:int = 2
-    
+
     while i <= n {
         var temp:int = a + b
         a = b
         b = temp
         i = i + 1
     }
-    
+
     return b
 }
 
@@ -330,14 +330,14 @@ func mean(values:array<int>):float {
     if len(values) == 0 {
         return 0.0
     }
-    
+
     var sum:int = 0
     var i:int = 0
     while i < len(values) {
         sum = sum + values[i]
         i = i + 1
     }
-    
+
     return sum / len(values)
 }
 
@@ -349,7 +349,7 @@ func median(values:array<int>):float {
     if len(values) == 0 {
         return 0.0
     }
-    
+
     let len_val:int = len(values)
     if len_val % 2 == 1 {
         return values[len_val / 2]

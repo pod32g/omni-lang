@@ -1,11 +1,11 @@
 func main():int {
-    let a: float = 3.14
-    let b: float = 2.86
-    let sum: float = a + b
-    let diff: float = a - b
-    let product: float = a * b
-    let quotient: float = a / b
-    
+    let a:float = 3.14
+    let b:float = 2.86
+    let sum:float = a + b
+    let diff:float = a - b
+    let product:float = a * b
+    let quotient:float = a / b
+
     // Test comparisons
     if sum > 5.0 {
         if diff < 1.0 {

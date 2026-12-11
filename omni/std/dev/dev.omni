@@ -69,4 +69,3 @@ func watch_loop(path:string, poll_milliseconds:int, iterations:int):WatchSnapsho
     }
     return latest
 }
-

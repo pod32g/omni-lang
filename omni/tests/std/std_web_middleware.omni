@@ -69,27 +69,26 @@ func public_handler(ctx:std.web.Context):std.web.Context {
 
 func main():int {
     let server = std.web.server_create(8080, {})
-    
+
     // Global middleware (applied to all routes)
     std.web.server_use(server, logger_middleware)
     std.web.server_use(server, cors_middleware)
     std.web.server_use(server, error_middleware)
-    
+
     // Public routes (no auth required)
     std.web.server_get(server, "/", public_handler)
     std.web.server_get(server, "/public", public_handler)
-    
+
     // Protected routes (require auth)
     // In a real implementation, we'd use route-specific middleware
     std.web.server_get(server, "/api/protected", protected_handler)
     std.web.server_get(server, "/api/user", protected_handler)
-    
+
     // Route group with middleware
     let api_group = std.web.server_group(server, "/api")
     std.web.group_use(api_group, auth_middleware)
     std.web.group_use(api_group, rate_limit_middleware)
     std.web.group_get(api_group, "/data", protected_handler)
-    
+
     return 0
 }
-

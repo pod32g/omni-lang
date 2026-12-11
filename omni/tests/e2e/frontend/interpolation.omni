@@ -1,8 +1,8 @@
 import std
-func main(): int {
-  let x = 1
-  let b = 2
-  std.io.println("x=${x} b=${b} end")
-  std.io.println("${x}${b}|é ${x}ü")
-  return 0
+func main():int {
+    let x = 1
+    let b = 2
+    std.io.println("x=${x} b=${b} end")
+    std.io.println("${x}${b}|é ${x}ü")
+    return 0
 }

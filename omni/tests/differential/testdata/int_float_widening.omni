@@ -2,8 +2,8 @@
 // arithmetic that follows is not done in integers (C printed 3 for f / 2.0).
 import std
 
-func half(x: float): float { return x / 2.0 }
-func asf(n: int): float { return n }
+func half(x:float):float { return x / 2.0 }
+func asf(n:int):float { return n }
 
 func main():int {
     let i = 7

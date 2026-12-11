@@ -12,4 +12,3 @@ func summary():int {
     // intrinsic
     return 0
 }
-

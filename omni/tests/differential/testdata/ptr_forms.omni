@@ -41,7 +41,7 @@ func main():int {
     h.ptr.x = h.ptr.x * 2
     let arr:array<*Node> = [n, n]
     arr[1].x = arr[0].x + 1
-    let ints:*int = &n.x
+    let ints:*int = & n.x
     ints[0]++
     *ints = *ints - 1
     std.io.println(n.x)
@@ -53,11 +53,11 @@ func main():int {
     m.x = 7
     link(n, m)
     gp = n
-    std.io.println(walk(&gp))
+    std.io.println(walk(& gp))
     std.io.println(gp == (*Node)0)
 
     // Two longs viewed as bytes and ints.
-    let s:*long = &slots
+    let s:*long = & slots
     *s = 0x0102030405060708
     var b:*byte = (*byte)s
     std.io.println((int)*b + (int)b[7])

@@ -4,18 +4,18 @@ import std.io
 func main():int {
     let x:int = 42
     let y:int = 17
-    
+
     // Basic arithmetic
     let sum:int = x + y
     let diff:int = x - y
     let prod:int = x * y
     let quot:int = x / y
     let rem:int = x % y
-    
+
     // Math functions (implemented in Go)
     let max_val:int = max(x, y)
     let min_val:int = min(x, y)
-    
+
     std.io.println(sum + diff + prod + quot + rem + max_val + min_val)
     return 0
 }

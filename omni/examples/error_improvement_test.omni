@@ -5,9 +5,9 @@
 import std.io as io
 import math_utils
 
-func main(): int {
-    let value: int = math_utils.add(1, 2)
-    let sum: string = "hello" + "world"
+func main():int {
+    let value:int = math_utils.add(1, 2)
+    let sum:string = "hello" + "world"
     io.println(sum)
     return value
 }

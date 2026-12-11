@@ -7,7 +7,7 @@ import std
 func upload_handler(ctx:std.web.Context):std.web.Context {
     // Get uploaded files using context_files
     let files = std.web.context_files(ctx)
-    
+
     // Check if files were uploaded (simplified - file handling may not be fully implemented)
     if std.array.length(files) > 0 {
         // Set response
@@ -17,7 +17,7 @@ func upload_handler(ctx:std.web.Context):std.web.Context {
         std.web.context_status(ctx, 400)
         std.web.context_text(ctx, "No file uploaded")
     }
-    
+
     return ctx
 }
 
@@ -25,25 +25,24 @@ func upload_handler(ctx:std.web.Context):std.web.Context {
 func serve_file_handler(ctx:std.web.Context):std.web.Context {
     let filename = std.web.context_param(ctx, "filename")
     let file_path = "/static/" + filename
-    
+
     // Use context_file to serve file (simplified)
     std.web.context_file(ctx, file_path)
-    
+
     return ctx
 }
 
 func main():int {
     let server = std.web.server_create(8080, {})
-    
+
     // Test file upload endpoint
     std.web.server_post(server, "/upload", upload_handler)
-    
+
     // Test serving individual files
     std.web.server_get(server, "/file/:filename", serve_file_handler)
-    
+
     // Test static file serving (would be configured via server options in real implementation)
     // std.web.server_static(server, "/static", "/path/to/static/files")
-    
+
     return 0
 }
-

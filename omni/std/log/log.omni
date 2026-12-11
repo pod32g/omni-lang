@@ -24,4 +24,3 @@ func set_level(level:string):bool {
     // intrinsic
     return false
 }
-

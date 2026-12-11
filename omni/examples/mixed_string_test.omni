@@ -1,9 +1,9 @@
 import std
 
-func main(): int {
-    let num: int = 42
-    let text: string = "The answer is "
-    let result: string = text + num
+func main():int {
+    let num:int = 42
+    let text:string = "The answer is "
+    let result:string = text + num
     std.io.println(result)
     return 0
 }

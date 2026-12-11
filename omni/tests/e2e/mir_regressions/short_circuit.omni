@@ -1,6 +1,5 @@
 import std
 
-
 func hit(v:bool):bool {
     std.io.println("hit")
     return v

@@ -5,12 +5,12 @@ import std.io as io
 type UserID = int
 type Name = string
 
-func main(): int {
-    let id: UserID = 42
-    let name: Name = "Alice"
-    
+func main():int {
+    let id:UserID = 42
+    let name:Name = "Alice"
+
     io.println("User ID: " + id)
     io.println("Name: " + name)
-    
+
     return 0
 }

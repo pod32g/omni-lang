@@ -1,10 +1,10 @@
 func main():int {
     let a:int = 10
     let b:int = 15
-    
+
     let max_val:int = max(a, b)
     let min_val:int = min(a, b)
-    
+
     return max_val + min_val
 }
 

@@ -26,23 +26,23 @@ func scale(p:*Point, k:int) {
 }
 
 func main():int {
-    let c:*int = &counter
+    let c:*int = & counter
     bump(c, 5)
-    bump(&counter, 1)
+    bump(& counter, 1)
     std.io.println("counter " + std.int_to_string(counter))
     let pp:*Pair = new Pair
     pp.a.x = 1
     pp.a.y = 2
     pp.b = Point{x: 3, y: 4}
-    scale(&pp.a, 3)
+    scale(& pp.a, 3)
     std.io.println("a " + std.int_to_string(pp.a.x) + " " + std.int_to_string(pp.a.y))
     pp.b.y = 40
-    let pb:*Point = &pp.b
+    let pb:*Point = & pp.b
     pb.x = pb.x + 30
-    let px:*int = &pp.a.x
+    let px:*int = & pp.a.x
     *px = 100
     std.io.println("pair " + std.int_to_string(pp.a.x) + " " + std.int_to_string(pp.b.x) + " " + std.int_to_string(pp.b.y))
-    let q:*Point = &pp.a
+    let q:*Point = & pp.a
     let r:*Point = q + 1
     std.io.println("r.x " + std.int_to_string(r.x) + " r[0].y " + std.int_to_string(r[0].y))
     r[0].y = 41
@@ -63,7 +63,7 @@ func main():int {
     if nul == (*int)0 && c != nul {
         std.io.println("null ok")
     }
-    let bp:*long = &big
+    let bp:*long = & big
     *bp = *bp << 40
     std.io.println(big)
     delete pp

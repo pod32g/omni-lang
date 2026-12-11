@@ -5,7 +5,7 @@ import std
 
 func test_math_functions():int {
     std.io.println("=== Testing Math Functions ===")
-    
+
     // Basic arithmetic
     let abs_result:int = std.math.abs(-42)
     if abs_result != 42 {
@@ -13,21 +13,21 @@ func test_math_functions():int {
         return 1
     }
     std.io.println("PASS: abs function")
-    
+
     let max_result:int = std.math.max(10, 20)
     if max_result != 20 {
         std.io.println("FAIL: max(10, 20) should equal 20, got " + std.int_to_string(max_result))
         return 1
     }
     std.io.println("PASS: max function")
-    
+
     let min_result:int = std.math.min(10, 20)
     if min_result != 10 {
         std.io.println("FAIL: min(10, 20) should equal 10, got " + std.int_to_string(min_result))
         return 1
     }
     std.io.println("PASS: min function")
-    
+
     // Number theory
     let is_prime_result:bool = std.math.is_prime(17)
     if !is_prime_result {
@@ -35,14 +35,14 @@ func test_math_functions():int {
         return 1
     }
     std.io.println("PASS: is_prime function")
-    
+
     let fibonacci_result:int = std.math.fibonacci(10)
     if fibonacci_result != 55 {
         std.io.println("FAIL: fibonacci(10) should equal 55, got " + std.int_to_string(fibonacci_result))
         return 1
     }
     std.io.println("PASS: fibonacci function")
-    
+
     // Utility functions
     let clamp_result:int = std.math.clamp(15, 10, 20)
     if clamp_result != 15 {
@@ -50,13 +50,13 @@ func test_math_functions():int {
         return 1
     }
     std.io.println("PASS: clamp function")
-    
+
     return 0
 }
 
 func test_string_operations():int {
     std.io.println("=== Testing String Operations ===")
-    
+
     let test_string:string = "Hello, World!"
     let length_result:int = std.string.length(test_string)
     if length_result != 13 {
@@ -64,41 +64,41 @@ func test_string_operations():int {
         return 1
     }
     std.io.println("PASS: string length")
-    
+
     let concat_result:string = std.string.concat("Hello", "World")
     if concat_result != "HelloWorld" {
         std.io.println("FAIL: concat('Hello', 'World') should equal 'HelloWorld', got '" + concat_result + "'")
         return 1
     }
     std.io.println("PASS: string concatenation")
-    
+
     let starts_with_result:bool = std.string.starts_with(test_string, "Hello")
     if !starts_with_result {
         std.io.println("FAIL: starts_with('Hello, World!', 'Hello') should be true")
         return 1
     }
     std.io.println("PASS: starts_with function")
-    
+
     let ends_with_result:bool = std.string.ends_with(test_string, "World!")
     if !ends_with_result {
         std.io.println("FAIL: ends_with('Hello, World!', 'World!') should be true")
         return 1
     }
     std.io.println("PASS: ends_with function")
-    
+
     let contains_result:bool = std.string.contains(test_string, "World")
     if !contains_result {
         std.io.println("FAIL: contains('Hello, World!', 'World') should be true")
         return 1
     }
     std.io.println("PASS: contains function")
-    
+
     return 0
 }
 
 func test_array_operations():int {
     std.io.println("=== Testing Array Operations ===")
-    
+
     let test_array:array<int> = [1, 2, 3, 4, 5]
     let length_result:int = std.array.length(test_array)
     if length_result != 5 {
@@ -106,14 +106,14 @@ func test_array_operations():int {
         return 1
     }
     std.io.println("PASS: array length")
-    
+
     let get_result:int = std.array.get(test_array, 2)
     if get_result != 3 {
         std.io.println("FAIL: array[2] should equal 3, got " + std.int_to_string(get_result))
         return 1
     }
     std.io.println("PASS: array get")
-    
+
     let append_result:array<int> = std.array.append(test_array, 6)
     let new_length:int = std.array.length(append_result)
     if new_length != 6 {
@@ -121,14 +121,14 @@ func test_array_operations():int {
         return 1
     }
     std.io.println("PASS: array append")
-    
+
     let contains_result:bool = std.array.contains(test_array, 3)
     if !contains_result {
         std.io.println("FAIL: array should contain 3")
         return 1
     }
     std.io.println("PASS: array contains")
-    
+
     return 0
 }
 
@@ -142,31 +142,31 @@ func test_algorithms():int {
 
 func test_collections():int {
     std.io.println("=== Testing Collections ===")
-    
+
     // Test map operations
     let test_map:map<string, int> = {"key1": 42, "key2": 24}
-    
+
     let map_size:int = std.collections.size(test_map)
     if map_size != 2 {
         std.io.println("FAIL: map size should equal 2, got " + std.int_to_string(map_size))
         return 1
     }
     std.io.println("PASS: map size")
-    
+
     let get_value:int = std.collections.get(test_map, "key1")
     if get_value != 42 {
         std.io.println("FAIL: map['key1'] should equal 42, got " + std.int_to_string(get_value))
         return 1
     }
     std.io.println("PASS: map get")
-    
+
     let has_key:bool = std.collections.has(test_map, "key1")
     if !has_key {
         std.io.println("FAIL: map should contain 'key1'")
         return 1
     }
     std.io.println("PASS: map has")
-    
+
     // Set operations skipped: `set<int>` type isn't yet wired end-to-end.
     return 0
 }
@@ -185,7 +185,7 @@ func test_network_operations():int {
 
 func test_utility_functions():int {
     std.io.println("=== Testing Utility Functions ===")
-    
+
     // Test type conversions
     let int_str:string = std.int_to_string(42)
     if int_str != "42" {
@@ -193,14 +193,14 @@ func test_utility_functions():int {
         return 1
     }
     std.io.println("PASS: int to string conversion")
-    
+
     let str_int:int = std.string_to_int("123")
     if str_int != 123 {
         std.io.println("FAIL: string_to_int('123') should equal 123, got " + std.int_to_string(str_int))
         return 1
     }
     std.io.println("PASS: string to int conversion")
-    
+
     // Test assertions
     let test_condition:bool = true
     if !test_condition {
@@ -208,16 +208,16 @@ func test_utility_functions():int {
         return 1
     }
     std.io.println("PASS: boolean operations")
-    
+
     return 0
 }
 
 func main():int {
     std.io.println("=== OmniLang Standard Library Comprehensive Test Suite ===")
     std.io.println("")
-    
+
     var total_failures:int = 0
-    
+
     // Run all test suites
     total_failures = total_failures + test_math_functions()
     total_failures = total_failures + test_string_operations()
@@ -227,10 +227,10 @@ func main():int {
     total_failures = total_failures + test_time_operations()
     total_failures = total_failures + test_network_operations()
     total_failures = total_failures + test_utility_functions()
-    
+
     std.io.println("")
     std.io.println("=== Test Summary ===")
-    
+
     if total_failures == 0 {
         std.io.println("✓ All tests passed! The standard library is working correctly.")
         return 0

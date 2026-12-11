@@ -104,21 +104,21 @@ func url_parse(url_str:string):URL {
 // url_to_string converts a URL to a string
 func url_to_string(url:URL):string {
     var result:string = url.scheme + "://" + url.host
-    
+
     if url.port > 0 && url.port != 80 && url.port != 443 {
         result = result + ":" + std.int_to_string(url.port)
     }
-    
+
     result = result + url.path
-    
+
     if url.query != "" {
         result = result + "?" + url.query
     }
-    
+
     if url.fragment != "" {
         result = result + "#" + url.fragment
     }
-    
+
     return result
 }
 
@@ -161,7 +161,7 @@ func dns_reverse_lookup(ip:IPAddress):string {
 func http_get(url:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    let empty_headers: map<string, string > = {}
+    let empty_headers:map<string, string > = {}
     return HTTPResponse{
         status_code: 200,
         status_text: "OK",
@@ -176,7 +176,7 @@ func http_get(url:string):HTTPResponse {
 func http_post(url:string, body:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    let empty_headers: map<string, string > = {}
+    let empty_headers:map<string, string > = {}
     return HTTPResponse{
         status_code: 200,
         status_text: "OK",
@@ -191,7 +191,7 @@ func http_post(url:string, body:string):HTTPResponse {
 func http_put(url:string, body:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    let empty_headers: map<string, string > = {}
+    let empty_headers:map<string, string > = {}
     return HTTPResponse{
         status_code: 200,
         status_text: "OK",
@@ -206,7 +206,7 @@ func http_put(url:string, body:string):HTTPResponse {
 func http_delete(url:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    let empty_headers: map<string, string > = {}
+    let empty_headers:map<string, string > = {}
     return HTTPResponse{
         status_code: 200,
         status_text: "OK",
@@ -220,7 +220,7 @@ func http_delete(url:string):HTTPResponse {
 func http_request(req:HTTPRequest):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    let empty_headers: map<string, string > = {}
+    let empty_headers:map<string, string > = {}
     return HTTPResponse{
         status_code: 200,
         status_text: "OK",
@@ -265,7 +265,7 @@ func http_response_set_header(resp:HTTPResponse, name:string, value:string):HTTP
 
 // http_request_create creates a new HTTP request
 func http_request_create(method:string, url:string):HTTPRequest {
-    let empty_headers: map<string, string > = {}
+    let empty_headers:map<string, string > = {}
     return HTTPRequest{
         method: method,
         url: url,

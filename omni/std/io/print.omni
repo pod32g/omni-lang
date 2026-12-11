@@ -33,4 +33,3 @@ async func read_line_async():string {
     // Currently implemented as synchronous (Promise is immediately resolved).
     return ""
 }
-

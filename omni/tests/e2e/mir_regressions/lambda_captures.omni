@@ -1,11 +1,11 @@
 import std
 func main():int {
-  let a:int = 100
-  let b:int = 7
-  let c:int = 1000
-  let f: (int) -> int = |x| x + b
-  let g: (int) -> int = |x| x * a + c
-  std.io.println(f(1))
-  std.io.println(g(2))
-  return 0
+    let a:int = 100
+    let b:int = 7
+    let c:int = 1000
+    let f:(int) -> int = |x| x + b
+    let g:(int) -> int = |x| x * a + c
+    std.io.println(f(1))
+    std.io.println(g(2))
+    return 0
 }

@@ -7,19 +7,19 @@
 import std
 
 // Test basic type declarations
-func test_basic_types(): int {
+func test_basic_types():int {
     std.test.start("Basic Type Declarations")
 
-    let int_var: int = 42
+    let int_var:int = 42
     std.assert.eq(int_var, 42, "Integer variable should store 42")
 
-    let str_var: string = "Hello"
+    let str_var:string = "Hello"
     std.assert.eq(str_var, "Hello", "String variable should store 'Hello'")
 
-    let bool_var: bool = true
+    let bool_var:bool = true
     std.assert.true(bool_var, "Boolean variable should be true")
 
-    let float_var: float = 3.14
+    let float_var:float = 3.14
     std.assert.true(float_var > 3.0, "Float variable should be greater than 3.0")
 
     std.test.end("Basic Type Declarations", true)
@@ -31,20 +31,20 @@ type UserID = int
 type Name = string
 
 struct Point {
-    x: int
-    y: int
+    x:int
+    y:int
 }
 
-func test_type_aliases_and_structs(): int {
+func test_type_aliases_and_structs():int {
     std.test.start("Type Aliases and Structs")
 
-    let id: UserID = 42
+    let id:UserID = 42
     std.assert.eq(id, 42, "UserID alias should behave like int")
 
-    let name: Name = "Alice"
+    let name:Name = "Alice"
     std.assert.eq(name, "Alice", "Name alias should behave like string")
 
-    let p: Point = Point{ x: 3, y: 4 }
+    let p:Point = Point{ x: 3, y: 4 }
     std.assert.eq(p.x, 3, "Point.x should be 3")
     std.assert.eq(p.y, 4, "Point.y should be 4")
 
@@ -52,7 +52,7 @@ func test_type_aliases_and_structs(): int {
     return 0
 }
 
-func main(): int {
+func main():int {
     test_basic_types()
     test_type_aliases_and_structs()
     std.io.println("All type tests completed")
