@@ -125,6 +125,9 @@ func FreestandingCFlags(t target.Target, optLevel string, debug bool) []string {
 		"-fno-stack-protector", "-fno-pic",
 		"-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
 		"-fwrapv",
+		// Pointers may reinterpret memory (*int over bytes written as
+		// *long, as kernels do); see docs/freestanding.md.
+		"-fno-strict-aliasing",
 		"-mgeneral-regs-only",
 		"-Wall", "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label",
 		"-Werror=implicit-function-declaration",

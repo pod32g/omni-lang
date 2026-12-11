@@ -267,6 +267,48 @@ one (runtime: thread-local handler stack, `omni_rt.c`), and all locals of a
 function containing `try` are declared `volatile` (C11 7.13.2.1). The
 freestanding emitter rejects these ops.
 
+## 5c. Typed pointers
+
+Semantics: docs/spec/semantics.md section 5b. Pointer values have type `*T`
+(a string, like every MIR type). Address computations are pure; loads and
+stores are memory operations:
+
+| op | operands | meaning |
+|----|----------|---------|
+| `%v = ptr.load.T %p` | p: `*T` | load a `T` |
+| `ptr.store.T %p, %v` | p: `*T`, v: `T` | store; no result |
+| `%q = ptr.add.*T %p, %n` | p: `*T`, n: `int`/`long` | `p + n*sizeof(T)` (C pointer arithmetic) |
+| `%q = ptr.field.*F %p, f` | p: `*S`, lit field | address of field `f` (type `F`) of the struct `S` at `p` |
+| `%q = global.addr.*T @g` | lit global | address of the mutable global `g:T` |
+| `%n = sizeof.long T` | lit type | size of `T` in bytes (C layout) |
+
+Lowering: `*p` → `ptr.load`; `*p = v` → `ptr.store`; `p[i]` →
+`ptr.add` + load/store; `p - n` → `neg` + `ptr.add`; `p.f` on a struct
+pointer → `ptr.field` + load/store; `&g` → `global.addr`; `&p[i]` / `&p.f`
+→ the address computation without the access. Chains are lowered as places
+(`lowerLvalue`): `p.a.b = v` is `ptr.field a`, `ptr.field b`, `ptr.store`;
+`p.next.v = x` loads `p.next` (a pointer-typed field) and stores through it;
+every subexpression is evaluated once, target before value. `x.f++` through
+memory is load/add/store. Casts between integers and pointers and between
+pointer types stay `cast` (`cast.*T %n`, `cast.long %p`); null is
+`cast.*T` of `0`. `new T` is `sizeof` + `call malloc` + `cast`. Pointer
+globals have an integer `Init` (the address).
+
+Verifier (`verifyPointerOps`, run per function with the module's structs):
+`ptr.load`/`ptr.store`/`ptr.add`/`ptr.field` require a pointer operand whose
+pointee matches the instruction type as in the table; `ptr.store` has no
+result; the `ptr.add` offset is an `int` or `long` value; `ptr.field` names a
+field of a declared struct and has type `*F`; `global.addr` names a `var`
+global and has type `*T`; `sizeof` has type `long`.
+
+Optimisation: `ptr.add`, `ptr.field`, `global.addr` and `sizeof` are pure
+(DCE removes them when unused). `ptr.load` is not (it may fault), and
+`ptr.store` is a side effect; neither is folded, merged or reordered by the
+MIR passes. The backends emit plain C (`*p`, `*p = v`, `p + n`, `&p->f`,
+`&omni_g_g`, `(int64_t)sizeof(T)`), so the C compiler applies its usual
+(non-volatile) optimisations. The VM rejects modules containing these ops or
+pointer-typed globals before executing (`vm.checkSupported`).
+
 ## 5a. Global variables
 
 Top-level `let` / `var` declarations become `Module.Globals` (they used to be
@@ -279,7 +321,8 @@ ignored, so any use failed with "assignment to undefined variable").
   (`(long)-7`, `(float)3`). An integer literal may initialise a float global.
   `Init` holds the value as a const literal of the global's type (integers in
   decimal, e.g. `0x10` → `16`, `(float)3` → `3.0`). Allowed types: int, long,
-  byte, bool, float, double, string. Because initialisers are constants there
+  byte, bool, float, double, string, and pointers initialised with a cast of
+  an integer literal (`(*Node)0`; `Init` is the address in decimal). Because initialisers are constants there
   is no initialisation order or static-constructor code.
 * **Access**: an identifier not bound in the function's scope that names a
   global lowers to `global.load`; assignment and `++`/`--` lower to
@@ -332,7 +375,9 @@ For each non-extern function:
    carry its exact type, and stores only target `var` globals;
 10. phis come first in their block, have `(value, block)` pairs, list each
    predecessor exactly once and nothing else, and each incoming value
-   dominates the end of its predecessor.
+   dominates the end of its predecessor;
+11. exception handlers are well formed (section 5b);
+12. pointer operations are well typed (section 5c).
 
 Extern functions must have no blocks.
 

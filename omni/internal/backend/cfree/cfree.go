@@ -170,6 +170,14 @@ func (g *generator) writeGlobals() {
 		ct := g.mustCType(gl.Type, "global "+gl.Name)
 		init := "0"
 		switch {
+		case gl.Init != "" && strings.HasPrefix(gl.Type, "*"):
+			// An address: (*T)n.
+			v, err := strconv.ParseInt(gl.Init, 10, 64)
+			if err != nil {
+				g.problems = append(g.problems, fmt.Sprintf("global %s: invalid address initializer %q", gl.Name, gl.Init))
+				continue
+			}
+			init = fmt.Sprintf("(%s)(uintptr_t)UINT64_C(%d)", ct, uint64(v))
 		case gl.Init != "":
 			lit, ok := g.constant(gl.Type, gl.Init)
 			if !ok {
@@ -281,6 +289,15 @@ func (g *generator) cType(t string) (string, bool) {
 	if _, ok := g.structs[t]; ok {
 		return structName(t), true
 	}
+	if strings.HasPrefix(t, "*") {
+		// Pointers to any representable type, including structs and other
+		// pointers; *void is void*.
+		inner, ok := g.cType(t[1:])
+		if !ok {
+			return "", false
+		}
+		return inner + "*", true
+	}
 	return cType(t)
 }
 
@@ -308,11 +325,6 @@ func cType(t string) (string, bool) {
 }
 
 func (g *generator) mustCType(t, what string) string {
-	if strings.HasPrefix(t, "*") {
-		if _, ok := g.structs[t[1:]]; ok {
-			return structName(t[1:]) + "*"
-		}
-	}
 	ct, ok := g.cType(t)
 	if !ok {
 		if i := strings.Index(t, "<"); i > 0 && g.isStruct(t[:i]) {
@@ -552,7 +564,8 @@ func (g *generator) instruction(inst mir.Instruction) {
 		}
 		lt, rt := g.typeOf(inst.Operands[0]), g.typeOf(inst.Operands[1])
 		_, lint := intTypes[lt]
-		if lt != rt || !(lint || (lt == "bool" && (inst.Op == "cmp.eq" || inst.Op == "cmp.neq"))) {
+		eqOnly := inst.Op == "cmp.eq" || inst.Op == "cmp.neq"
+		if lt != rt || !(lint || (eqOnly && (lt == "bool" || strings.HasPrefix(lt, "*")))) {
 			g.errorf("comparison %s between %s and %s is not supported on freestanding targets", inst.Op, lt, rt)
 			return
 		}
@@ -577,6 +590,11 @@ func (g *generator) instruction(inst mir.Instruction) {
 			g.emit("%s = (%s)%s;", dst, to.c, g.value(inst.Operands[0]))
 		case strings.HasPrefix(from, "*") && strings.HasPrefix(inst.Type, "*"):
 			g.emit("%s = (%s)%s;", dst, g.mustCType(inst.Type, "cast"), g.value(inst.Operands[0]))
+		case fromInt && strings.HasPrefix(inst.Type, "*"):
+			// An address: (*T)n.
+			g.emit("%s = (%s)(uintptr_t)%s;", dst, g.mustCType(inst.Type, "cast"), g.value(inst.Operands[0]))
+		case strings.HasPrefix(from, "*") && inst.Type == "long":
+			g.emit("%s = (int64_t)(uintptr_t)%s;", dst, g.value(inst.Operands[0]))
 		case from == inst.Type:
 			g.emit("%s = %s;", dst, g.value(inst.Operands[0]))
 		default:
@@ -587,6 +605,32 @@ func (g *generator) instruction(inst mir.Instruction) {
 			return
 		}
 		g.emit("%s = %s;", g.value(inst.Operands[0]), g.value(inst.Operands[1]))
+	case "ptr.load":
+		// Plain (non-volatile) accesses; core.mem is the MMIO interface.
+		if need(1) {
+			g.emit("%s = *%s;", dst, g.value(inst.Operands[0]))
+		}
+	case "ptr.store":
+		if need(2) {
+			g.emit("*%s = %s;", g.value(inst.Operands[0]), g.value(inst.Operands[1]))
+		}
+	case "ptr.add":
+		// C pointer arithmetic scales by the pointee size, as ptr.add does.
+		if need(2) {
+			g.emit("%s = %s + %s;", dst, g.value(inst.Operands[0]), g.value(inst.Operands[1]))
+		}
+	case "ptr.field":
+		if need(2) {
+			g.emit("%s = &%s->%s;", dst, g.value(inst.Operands[0]), fieldName(inst.Operands[1].Literal))
+		}
+	case "global.addr":
+		if need(1) {
+			g.emit("%s = &%s;", dst, globalName(inst.Operands[0].Literal))
+		}
+	case "sizeof":
+		if need(1) {
+			g.emit("%s = (int64_t)sizeof(%s);", dst, g.mustCType(inst.Operands[0].Literal, "sizeof operand"))
+		}
 	case "global.load":
 		if need(1) {
 			g.emit("%s = %s;", dst, globalName(inst.Operands[0].Literal))

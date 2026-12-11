@@ -706,7 +706,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 									elementTypeStr = targetInst.Type[3 : len(targetInst.Type)-1]
 								}
 								// Check if element type is a struct
-								if elementTypeStr != "" && !g.isPrimitiveType(elementTypeStr) && !strings.Contains(elementTypeStr, "<") && !strings.Contains(elementTypeStr, "(") {
+								if elementTypeStr != "" && !g.isPrimitiveType(elementTypeStr) && !strings.Contains(elementTypeStr, "<") && !strings.Contains(elementTypeStr, "(") && !strings.HasPrefix(elementTypeStr, "*") {
 									varType = "omni_struct_t*"
 								}
 							}
@@ -725,7 +725,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 							}
 						}
 						if varType == "" {
-							isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(")
+							isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(") && !strings.HasPrefix(resultType, "*")
 							if isStruct {
 								varType = "omni_struct_t*"
 							} else {
@@ -1246,7 +1246,14 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				targetType = g.mapType(storedType)
 			}
 			// Type cast - assign to already declared variable
-			if targetType == "omni_slice_t" || g.isValueStruct(inst.Type) {
+			from := g.operandType(inst.Operands[0])
+			addrInt := func(t string) bool { return t == "int" || t == "long" }
+			if strings.HasPrefix(inst.Type, "*") && addrInt(from) {
+				// An address: (*T)n.
+				g.output.WriteString(fmt.Sprintf("  %s = (%s)(intptr_t)%s;\n", varName, targetType, operand))
+			} else if strings.HasPrefix(from, "*") && addrInt(inst.Type) {
+				g.output.WriteString(fmt.Sprintf("  %s = (%s)(intptr_t)%s;\n", varName, targetType, operand))
+			} else if targetType == "omni_slice_t" || g.isValueStruct(inst.Type) {
 				// Identity cast (a value copy, ADR-004); C can't cast structs.
 				g.output.WriteString(fmt.Sprintf("  %s = %s;\n", varName, operand))
 			} else if conv := floatToIntHelper(targetType); conv != "" && g.isFloatType(g.operandType(inst.Operands[0])) {
@@ -3401,6 +3408,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 		if len(inst.Operands) >= 2 {
 			g.output.WriteString(fmt.Sprintf("  %s = %s;\n", globalName(inst.Operands[0].Literal), g.getOperandValue(inst.Operands[1])))
 		}
+	case "ptr.load", "ptr.store", "ptr.add", "ptr.field", "global.addr", "sizeof":
+		g.generatePointerOp(*inst)
 	case "assign":
 		// Handle assignment instructions
 		if len(inst.Operands) >= 2 {
@@ -6442,6 +6451,13 @@ func (g *CGenerator) writeGlobals() {
 			init = map[bool]string{true: "1", false: "0"}[gl.Init == "true"]
 		case gl.Type == "char":
 			init = strconv.Itoa(charCodePoint(gl.Init))
+		case strings.HasPrefix(gl.Type, "*"):
+			// An address: (*T)n.
+			if v, err := strconv.ParseInt(gl.Init, 10, 64); err == nil {
+				init = fmt.Sprintf("(%s)(uintptr_t)UINT64_C(%d)", ct, uint64(v))
+			} else {
+				g.errors = append(g.errors, fmt.Sprintf("global %s: invalid address initializer %q", gl.Name, gl.Init))
+			}
 		case gl.Type == "long":
 			if v, err := strconv.ParseInt(gl.Init, 10, 64); err == nil {
 				init = fmt.Sprintf("INT64_C(%d)", v)
@@ -6631,4 +6647,25 @@ func (g *CGenerator) isRuntimeBackedStd(name string) bool {
 		return true
 	}
 	return g.isStdFunction(name) && g.hasRuntimeImplementation(name)
+}
+
+// generatePointerOp emits the typed pointer operations (docs/spec/mir.md
+// section 5c). Accesses are plain C loads and stores; C pointer arithmetic
+// scales by the pointee size exactly as ptr.add does.
+func (g *CGenerator) generatePointerOp(inst mir.Instruction) {
+	val := func(i int) string { return g.getOperandValue(inst.Operands[i]) }
+	switch inst.Op {
+	case "ptr.load":
+		g.output.WriteString(fmt.Sprintf("  %s = *%s;\n", g.getVariableName(inst.ID), val(0)))
+	case "ptr.store":
+		g.output.WriteString(fmt.Sprintf("  *%s = %s;\n", val(0), val(1)))
+	case "ptr.add":
+		g.output.WriteString(fmt.Sprintf("  %s = %s + %s;\n", g.getVariableName(inst.ID), val(0), val(1)))
+	case "ptr.field":
+		g.output.WriteString(fmt.Sprintf("  %s = &%s->%s;\n", g.getVariableName(inst.ID), val(0), inst.Operands[1].Literal))
+	case "global.addr":
+		g.output.WriteString(fmt.Sprintf("  %s = &%s;\n", g.getVariableName(inst.ID), globalName(inst.Operands[0].Literal)))
+	case "sizeof":
+		g.output.WriteString(fmt.Sprintf("  %s = (int64_t)sizeof(%s);\n", g.getVariableName(inst.ID), g.mapType(inst.Operands[0].Literal)))
+	}
 }

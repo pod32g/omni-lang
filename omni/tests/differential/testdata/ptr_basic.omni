@@ -1,0 +1,71 @@
+// Typed pointers (docs/spec/semantics.md section 5b) on the hosted C backend.
+// vm-unsupported: pointers are not supported by the VM backend
+
+import std
+
+struct Point {
+    x:int
+    y:int
+}
+
+struct Pair {
+    a:Point
+    b:Point
+}
+
+var counter:int = 10
+var big:long = 1
+
+func bump(p:*int, by:int) {
+    *p = *p + by
+}
+
+func scale(p:*Point, k:int) {
+    p.x = p.x * k
+    p.y = p.y * k
+}
+
+func main():int {
+    let c:*int = &counter
+    bump(c, 5)
+    bump(&counter, 1)
+    std.io.println("counter " + std.int_to_string(counter))
+    let pp:*Pair = new Pair
+    pp.a.x = 1
+    pp.a.y = 2
+    pp.b = Point{x: 3, y: 4}
+    scale(&pp.a, 3)
+    std.io.println("a " + std.int_to_string(pp.a.x) + " " + std.int_to_string(pp.a.y))
+    pp.b.y = 40
+    let pb:*Point = &pp.b
+    pb.x = pb.x + 30
+    let px:*int = &pp.a.x
+    *px = 100
+    std.io.println("pair " + std.int_to_string(pp.a.x) + " " + std.int_to_string(pp.b.x) + " " + std.int_to_string(pp.b.y))
+    let q:*Point = &pp.a
+    let r:*Point = q + 1
+    std.io.println("r.x " + std.int_to_string(r.x) + " r[0].y " + std.int_to_string(r[0].y))
+    r[0].y = 41
+    q[1].x = 34
+    std.io.println("b " + std.int_to_string(pp.b.x) + " " + std.int_to_string(pp.b.y))
+    let ints:*int = (*int)q
+    ints[3] = 42
+    std.io.println("via ints " + std.int_to_string(pp.b.y) + " " + std.int_to_string(*(ints + 2)))
+    let copy:Point = *r
+    let back:*Point = r - 1
+    *back = copy
+    std.io.println("copied " + std.int_to_string(pp.a.x) + " " + std.int_to_string(pp.a.y))
+    let diff:long = (long)r - (long)q
+    std.io.println(diff)
+    std.io.println(sizeof(Point) + sizeof(Pair))
+    std.io.println(sizeof(*int))
+    let nul:*int = (*int)0
+    if nul == (*int)0 && c != nul {
+        std.io.println("null ok")
+    }
+    let bp:*long = &big
+    *bp = *bp << 40
+    std.io.println(big)
+    delete pp
+    return 0
+}

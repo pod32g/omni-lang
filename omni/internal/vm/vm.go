@@ -535,6 +535,9 @@ func Execute(mod *mir.Module, entry string) (res Result, err error) {
 	if mod == nil {
 		return Result{}, fmt.Errorf("vm: nil module")
 	}
+	if err := checkSupported(mod); err != nil {
+		return Result{}, err
+	}
 	funcs := map[string]*mir.Function{}
 	for _, fn := range mod.Functions {
 		funcs[fn.Name] = fn
