@@ -546,16 +546,92 @@ func Execute(mod *mir.Module, entry string) (res Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
-	value, execErr := execFunction(funcs, fn, nil, globals)
+	m := newMachine(funcs, mod.Functions, globals)
+	value, execErr := m.execFunction(fn, nil, nil)
 	if execErr != nil {
 		return Result{}, execErr
 	}
 	return value, nil
 }
 
+// frame holds the values of one function activation, indexed by ValueID.
+// Reads of IDs that were never written yield the zero Result (as with the
+// map-based frames this replaces).
 type frame struct {
-	values  map[mir.ValueID]Result
+	values  []Result
 	globals *globalStore
+	m       *machine
+	st      *valueStack // the executing goroutine's stack
+}
+
+// valueStack provides frame storage for one goroutine. Frames are released
+// in LIFO order, so value slots and frame structs are reused instead of
+// being allocated per call. Memory is organised in chunks that never move,
+// so a frame's slice stays valid while deeper frames grow the stack.
+type valueStack struct {
+	chunks [][]Result
+	chunk  int // index of the current chunk
+	top    int // first free slot in the current chunk
+	frames []*frame
+	depth  int
+}
+
+type stackMark struct{ chunk, top int }
+
+func (s *valueStack) mark() stackMark { return stackMark{s.chunk, s.top} }
+
+func (s *valueStack) restore(m stackMark) { s.chunk, s.top = m.chunk, m.top }
+
+// alloc returns n zeroed slots.
+func (s *valueStack) alloc(n int) []Result {
+	if len(s.chunks) == 0 {
+		s.chunks = append(s.chunks, make([]Result, 4096))
+	}
+	if s.top+n > len(s.chunks[s.chunk]) {
+		s.chunk++
+		if s.chunk == len(s.chunks) {
+			size := 2 * len(s.chunks[s.chunk-1])
+			if size < n {
+				size = n
+			}
+			s.chunks = append(s.chunks, make([]Result, size))
+		} else if len(s.chunks[s.chunk]) < n {
+			s.chunks[s.chunk] = make([]Result, n)
+		}
+		s.top = 0
+	}
+	v := s.chunks[s.chunk][s.top : s.top+n : s.top+n]
+	s.top += n
+	clear(v)
+	return v
+}
+
+// pushFrame returns a frame struct for a new activation.
+func (s *valueStack) pushFrame() *frame {
+	if s.depth == len(s.frames) {
+		s.frames = append(s.frames, &frame{})
+	}
+	fr := s.frames[s.depth]
+	s.depth++
+	return fr
+}
+
+func (s *valueStack) popFrame() {
+	s.depth--
+	*s.frames[s.depth] = frame{}
+}
+
+func (fr *frame) get(id mir.ValueID) Result {
+	if id >= 0 && int(id) < len(fr.values) {
+		return fr.values[id]
+	}
+	return Result{}
+}
+
+func (fr *frame) set(id mir.ValueID, v Result) {
+	if id >= 0 && int(id) < len(fr.values) {
+		fr.values[id] = v
+	}
 }
 
 // globalStore holds module-level variables (mir.Module.Globals). It is shared
@@ -617,14 +693,21 @@ func execGlobal(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction)
 	return Result{Type: "void"}, nil
 }
 
-func execFunction(funcs map[string]*mir.Function, fn *mir.Function, args []Result, globals *globalStore) (Result, error) {
+// execFunction runs fn on the goroutine owning st (nil: a fresh stack).
+func (m *machine) execFunction(fn *mir.Function, args []Result, st *valueStack) (Result, error) {
 	if fn.Extern {
 		return Result{}, fmt.Errorf("vm: cannot call extern function %s: extern (C ABI) functions are only available with the C backend", fn.Name)
 	}
-	fr := &frame{values: make(map[mir.ValueID]Result), globals: globals}
+	if st == nil {
+		st = &valueStack{}
+	}
 	if len(args) != 0 && len(args) != len(fn.Params) {
 		return Result{}, fmt.Errorf("vm: function %s expects %d arguments, got %d", fn.Name, len(fn.Params), len(args))
 	}
+	d := m.decode(fn)
+	mark := st.mark()
+	fr := st.pushFrame()
+	*fr = frame{values: st.alloc(d.nslots), globals: m.globals, m: m, st: st}
 	for i, param := range fn.Params {
 		var val Result
 		if args != nil {
@@ -635,31 +718,103 @@ func execFunction(funcs map[string]*mir.Function, fn *mir.Function, args []Resul
 		if val.Type == "" {
 			val.Type = param.Type
 		}
-		fr.values[param.ID] = val
+		fr.set(param.ID, val)
 	}
+	res, err := m.run(fn, d, fr)
+	st.popFrame()
+	st.restore(mark)
+	return res, err
+}
 
-	if len(fn.Blocks) == 0 {
+// callDirect is the fast path of execCall for a decoded call to a user
+// function: the arguments are evaluated straight into the callee's frame.
+// It has the semantics of execCall followed by execFunction.
+func (m *machine) callDirect(caller *frame, di *decodedInst) (Result, error) {
+	fn := di.callee
+	if fn.Extern {
+		return Result{}, fmt.Errorf("vm: cannot call extern function %s: extern (C ABI) functions are only available with the C backend", fn.Name)
+	}
+	if len(di.args) != 0 && len(di.args) != len(fn.Params) {
+		return Result{}, fmt.Errorf("vm: function %s expects %d arguments, got %d", fn.Name, len(fn.Params), len(di.args))
+	}
+	st := caller.st
+	d := di.calleeDecoded
+	if d == nil {
+		d = m.decode(fn)
+	}
+	mark := st.mark()
+	fr := st.pushFrame()
+	*fr = frame{values: st.alloc(d.nslots), globals: m.globals, m: m, st: st}
+	for i, param := range fn.Params {
+		var val Result
+		if len(di.args) != 0 {
+			val = di.args[i].get(caller)
+		} else {
+			val = Result{Type: param.Type, Value: nil}
+		}
+		if val.Type == "" {
+			val.Type = param.Type
+		}
+		fr.set(param.ID, val)
+	}
+	res, err := m.run(fn, d, fr)
+	st.popFrame()
+	st.restore(mark)
+	return res, err
+}
+
+// run executes a decoded function in an initialised frame.
+func (m *machine) run(fn *mir.Function, d *decodedFunc, fr *frame) (Result, error) {
+	if len(d.blocks) == 0 {
 		return Result{Type: "void"}, nil
 	}
-	blockMap := make(map[string]*mir.BasicBlock, len(fn.Blocks))
-	for _, b := range fn.Blocks {
-		blockMap[b.Name] = b
-	}
-	current := fn.Blocks[0]
+	funcs := m.funcs
+	current := &d.blocks[0]
 	for {
-		for _, inst := range current.Instructions {
-			res, err := execInstruction(funcs, fr, inst)
+		for i := range current.insts {
+			di := &current.insts[i]
+			inst := di.inst
+			var res Result
+			var err error
+			switch di.kind {
+			case kindConst:
+				res = di.a.lit
+			case kindArith:
+				l, r := di.a.get(fr), di.b.get(fr)
+				if res, err = intArithmetic(di, l, r); err == errNotFast {
+					res, err = arithmetic(inst, l, r)
+				}
+			case kindCompare:
+				l, r := di.a.get(fr), di.b.get(fr)
+				if lv, ok := l.Value.(int); ok && intCompareType(l.Type) && intCompareType(r.Type) {
+					if rv, ok := r.Value.(int); ok {
+						res = Result{Type: "bool", Value: intCompare(di.arithOp, lv, rv)}
+						break
+					}
+				}
+				res, err = comparison(inst, l, r)
+			case kindAssign:
+				// execAssign: write the target, then the result below.
+				res = di.b.get(fr)
+				fr.set(di.a.slot, res)
+			case kindCall:
+				res, err = m.callDirect(fr, di)
+			case kindGeneric:
+				res, err = di.handler(funcs, fr, *inst)
+			default:
+				err = fmt.Errorf("unsupported instruction %q", inst.Op)
+			}
 			if err != nil {
 				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, err)
 			}
-			if inst.ID != mir.InvalidValue {
-				fr.values[inst.ID] = res
+			if di.dst >= 0 && int(di.dst) < len(fr.values) {
+				fr.values[di.dst] = res
 			}
 		}
 
-		term := current.Terminator
-		switch term.Op {
-		case "ret":
+		term := &current.term
+		switch current.termKind {
+		case termRet:
 			if len(term.Operands) == 0 {
 				return Result{Type: "void"}, nil
 			}
@@ -667,48 +822,397 @@ func execFunction(funcs map[string]*mir.Function, fn *mir.Function, args []Resul
 			if op.Kind != mir.OperandValue {
 				return literalResult(op)
 			}
-			return fr.values[op.Value], nil
-		case "br", "jmp":
-			target, err := blockByOperand(blockMap, term.Operands[0])
-			if err != nil {
-				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, err)
+			return fr.get(op.Value), nil
+		case termBr:
+			if current.targetErr[0] != nil {
+				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, current.targetErr[0])
 			}
-			current = target
-		case "cbr":
+			current = &d.blocks[current.targets[0]]
+		case termCbr:
 			if len(term.Operands) < 3 {
 				return Result{}, fmt.Errorf("vm: %s: conditional branch requires condition and two targets", fn.Name)
 			}
-			cond := operandValue(fr, term.Operands[0])
-			b, err := toBool(cond)
+			b, err := toBool(current.cond.get(fr))
 			if err != nil {
 				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, err)
 			}
-			var targetOp mir.Operand
+			k := 1
 			if b {
-				targetOp = term.Operands[1]
-			} else {
-				targetOp = term.Operands[2]
+				k = 0
 			}
-			target, err := blockByOperand(blockMap, targetOp)
-			if err != nil {
-				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, err)
+			if current.targetErr[k] != nil {
+				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, current.targetErr[k])
 			}
-			current = target
+			current = &d.blocks[current.targets[k]]
 		default:
 			return Result{}, fmt.Errorf("unsupported terminator %q", term.Op)
 		}
 	}
 }
 
-func blockByOperand(blocks map[string]*mir.BasicBlock, op mir.Operand) (*mir.BasicBlock, error) {
-	if op.Kind != mir.OperandLiteral {
-		return nil, fmt.Errorf("branch target must be literal block name")
+// machine is one execution of a module: the function table, the globals and
+// the pre-decoded functions (decoded on first call; the cache is shared by
+// async goroutines, hence the lock).
+type machine struct {
+	funcs   map[string]*mir.Function
+	globals *globalStore
+	decoded map[*mir.Function]*decodedFunc // read-only after newMachine
+	mu      sync.Mutex
+	extra   map[*mir.Function]*decodedFunc // functions outside the module
+}
+
+func newMachine(funcs map[string]*mir.Function, all []*mir.Function, globals *globalStore) *machine {
+	m := &machine{funcs: funcs, globals: globals, decoded: make(map[*mir.Function]*decodedFunc, len(all))}
+	// Decode every function up front, in two phases so that decoded calls
+	// can point at their callee's decodedFunc; afterwards the cache is only
+	// read (async goroutines included).
+	for _, fn := range all {
+		if fn != nil {
+			m.decoded[fn] = &decodedFunc{}
+		}
 	}
-	block, ok := blocks[op.Literal]
+	for fn, d := range m.decoded {
+		*d = *decodeFunction(m, fn)
+	}
+	return m
+}
+
+// decodedFunc is a function prepared for execution: frame size, blocks by
+// index with resolved branch targets, instruction handlers resolved once,
+// and the results of const instructions precomputed.
+type decodedFunc struct {
+	nslots int
+	blocks []decodedBlock
+}
+
+type decodedBlock struct {
+	insts     []decodedInst
+	term      mir.Terminator
+	cond      operandRef // cbr condition
+	termKind  uint8
+	targets   [2]int
+	targetErr [2]error
+}
+
+// Instruction kinds with a dedicated path in machine.run. Every other
+// instruction goes through its handler (kindGeneric). The dedicated paths
+// share the handlers' semantics: they only replace operand fetching and
+// dispatch (see decodeInst).
+const (
+	kindUnsupported = iota
+	kindGeneric
+	kindConst
+	kindArith
+	kindCompare
+	kindAssign
+	kindCall
+)
+
+type decodedInst struct {
+	inst    *mir.Instruction
+	kind    uint8
+	handler instructionHandler
+	a, b    operandRef
+	callee  *mir.Function // kindCall
+	// calleeDecoded is the callee's decoded form when it was known at decode
+	// time (it may still be being filled in; read it only when executing).
+	calleeDecoded *decodedFunc
+	resType       string // kindArith: inst.Type when it fixes the result type
+	arithOp       uint8  // kindArith / kindCompare: the operation
+	dst           mir.ValueID
+	args          []operandRef // kindCall
+}
+
+const (
+	opAdd = iota + 1
+	opSub
+	opMul
+	opDiv
+	opMod
+	opEq
+	opNeq
+	opLt
+	opLte
+	opGt
+	opGte
+)
+
+const (
+	termOther = iota // unsupported terminator, reported when reached
+	termRet
+	termBr
+	termCbr
+)
+
+var errNotFast = errors.New("vm: not on the fast path")
+
+// intArithmetic is arithmetic's integer path for the common case: both
+// operands hold Go ints, neither is a float type (which would select the
+// float path), and the instruction type fixes the result type. Otherwise it
+// returns errNotFast and the caller uses arithmetic.
+func intArithmetic(di *decodedInst, l, r Result) (Result, error) {
+	li, ok := l.Value.(int)
+	if !ok || di.resType == "" || isFloatTypeName(l.Type) || isFloatTypeName(r.Type) {
+		return Result{}, errNotFast
+	}
+	ri, ok := r.Value.(int)
 	if !ok {
-		return nil, fmt.Errorf("branch target %q not found", op.Literal)
+		return Result{}, errNotFast
 	}
-	return block, nil
+	var res int
+	switch di.arithOp {
+	case opAdd:
+		res = li + ri
+	case opSub:
+		res = li - ri
+	case opMul:
+		res = li * ri
+	case opDiv:
+		if ri == 0 {
+			return Result{}, errIntDivZero
+		}
+		res = li / ri
+	case opMod:
+		if ri == 0 {
+			return Result{}, errIntDivZero
+		}
+		res = li % ri
+	default:
+		return Result{}, errNotFast
+	}
+	return Result{Type: di.resType, Value: boxInt(WrapInt(di.resType, res))}, nil
+}
+
+func isFloatTypeName(t string) bool { return t == "float" || t == "double" }
+
+// intCompareType reports whether a comparison operand of type t takes
+// comparison's integer path (string, float and bool operands take others).
+func intCompareType(t string) bool {
+	return t == "int" || (t != "string" && t != "float" && t != "double" && t != "bool")
+}
+
+func intCompare(op uint8, a, b int) bool {
+	switch op {
+	case opEq:
+		return a == b
+	case opNeq:
+		return a != b
+	case opLt:
+		return a < b
+	case opLte:
+		return a <= b
+	case opGt:
+		return a > b
+	case opGte:
+		return a >= b
+	}
+	return false
+}
+
+// boxedInts caches interface values for small integers so that the common
+// results of integer arithmetic do not allocate (Go itself only avoids the
+// allocation for values below 256).
+var boxedInts = func() []interface{} {
+	b := make([]interface{}, boxedMax-boxedMin)
+	for i := range b {
+		b[i] = boxedMin + i
+	}
+	return b
+}()
+
+const (
+	boxedMin = -1024
+	boxedMax = 1 << 14
+)
+
+func boxInt(v int) interface{} {
+	if v >= boxedMin && v < boxedMax {
+		return boxedInts[v-boxedMin]
+	}
+	return v
+}
+
+// operandRef is a pre-resolved operand: a frame slot, or a literal whose
+// value is computed once with operandValue's rules.
+type operandRef struct {
+	slot  mir.ValueID
+	isLit bool
+	lit   Result
+}
+
+func (r *operandRef) get(fr *frame) Result {
+	if r.isLit {
+		return r.lit
+	}
+	return fr.get(r.slot)
+}
+
+func refOf(op mir.Operand) operandRef {
+	if op.Kind == mir.OperandValue {
+		return operandRef{slot: op.Value}
+	}
+	// operandValue on a non-value operand (it has no frame dependency).
+	return operandRef{isLit: true, lit: operandValue(nil, op)}
+}
+
+// decode returns the decoded form of fn. Module functions are decoded by
+// newMachine; anything else (e.g. functions built by tests) is decoded on
+// demand under the lock.
+func (m *machine) decode(fn *mir.Function) *decodedFunc {
+	if d, ok := m.lookupDecoded(fn); ok {
+		return d
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d, ok := m.extra[fn]; ok {
+		return d
+	}
+	if m.extra == nil {
+		m.extra = make(map[*mir.Function]*decodedFunc)
+	}
+	d := decodeFunction(m, fn)
+	m.extra[fn] = d
+	return d
+}
+
+func (m *machine) lookupDecoded(fn *mir.Function) (*decodedFunc, bool) {
+	d, ok := m.decoded[fn]
+	return d, ok
+}
+
+// decodeInst chooses the execution path of one instruction. The dedicated
+// paths are taken only when they are equivalent to the generic handler:
+//   - const: execConst is literalResult(operand 0), computed here once;
+//   - add/sub/mul/div/mod and cmp.*: the handlers evaluate both operands with
+//     operandValue and call arithmetic/comparison, as the fast path does;
+//   - assign: same writes as execAssign;
+//   - call of a user function: execIntrinsic only handles "len" and std.*
+//     names, so for any other callee execCall looks the function up in the
+//     (immutable) function table, evaluates the arguments and calls
+//     execFunction - exactly what callDirect does, minus the lookups.
+func decodeInst(m *machine, inst *mir.Instruction) decodedInst {
+	funcs := m.funcs
+	di := decodedInst{inst: inst, handler: instructionHandlers[inst.Op], dst: inst.ID}
+	if di.handler == nil {
+		di.kind = kindUnsupported
+		return di
+	}
+	di.kind = kindGeneric
+	ops := inst.Operands
+	switch inst.Op {
+	case "const":
+		if len(ops) > 0 {
+			if res, err := literalResult(ops[0]); err == nil {
+				di.kind, di.a = kindConst, operandRef{isLit: true, lit: res}
+			}
+		}
+	case "add", "sub", "mul", "div", "mod":
+		if len(ops) >= 2 {
+			di.kind, di.a, di.b = kindArith, refOf(ops[0]), refOf(ops[1])
+			di.arithOp = map[string]uint8{"add": opAdd, "sub": opSub, "mul": opMul, "div": opDiv, "mod": opMod}[inst.Op]
+			if inst.Type != "" && inst.Type != inferTypePlaceholder {
+				di.resType = inst.Type // chooseType's first choice
+			}
+		}
+	case "cmp.eq", "cmp.neq", "cmp.lt", "cmp.lte", "cmp.gt", "cmp.gte":
+		if len(ops) >= 2 {
+			di.kind, di.a, di.b = kindCompare, refOf(ops[0]), refOf(ops[1])
+			di.arithOp = map[string]uint8{"cmp.eq": opEq, "cmp.neq": opNeq, "cmp.lt": opLt, "cmp.lte": opLte, "cmp.gt": opGt, "cmp.gte": opGte}[inst.Op]
+		}
+	case "assign":
+		if len(ops) == 2 && ops[0].Kind == mir.OperandValue {
+			di.kind, di.a, di.b = kindAssign, refOf(ops[0]), refOf(ops[1])
+		}
+	case "call":
+		if len(ops) == 0 || ops[0].Kind != mir.OperandLiteral {
+			break
+		}
+		callee := ops[0].Literal
+		fn, ok := funcs[callee]
+		if !ok || callee == "len" || strings.HasPrefix(callee, "std.") || strings.HasPrefix(fn.ReturnType, "Promise<") {
+			break
+		}
+		di.kind, di.callee = kindCall, fn
+		di.calleeDecoded, _ = m.lookupDecoded(fn)
+		for _, op := range ops[1:] {
+			di.args = append(di.args, refOf(op))
+		}
+	}
+	return di
+}
+
+func decodeFunction(m *machine, fn *mir.Function) *decodedFunc {
+	d := &decodedFunc{blocks: make([]decodedBlock, len(fn.Blocks))}
+	maxID := mir.ValueID(-1)
+	note := func(id mir.ValueID) {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	noteOps := func(ops []mir.Operand) {
+		for _, op := range ops {
+			if op.Kind == mir.OperandValue {
+				note(op.Value)
+			}
+		}
+	}
+	for _, p := range fn.Params {
+		note(p.ID)
+	}
+	index := make(map[string]int, len(fn.Blocks))
+	for i, b := range fn.Blocks {
+		index[b.Name] = i
+	}
+	for i, b := range fn.Blocks {
+		db := &d.blocks[i]
+		db.insts = make([]decodedInst, len(b.Instructions))
+		for k := range b.Instructions {
+			inst := &b.Instructions[k]
+			note(inst.ID)
+			noteOps(inst.Operands)
+			db.insts[k] = decodeInst(m, inst)
+		}
+		db.term = b.Terminator
+		switch b.Terminator.Op {
+		case "ret":
+			db.termKind = termRet
+		case "br", "jmp":
+			db.termKind = termBr
+		case "cbr":
+			db.termKind = termCbr
+		}
+		noteOps(b.Terminator.Operands)
+		if b.Terminator.Op == "cbr" && len(b.Terminator.Operands) >= 3 {
+			db.cond = refOf(b.Terminator.Operands[0])
+		}
+		var targetOps []mir.Operand
+		switch b.Terminator.Op {
+		case "br", "jmp":
+			if len(b.Terminator.Operands) > 0 {
+				targetOps = b.Terminator.Operands[:1]
+			} else {
+				db.targetErr[0] = fmt.Errorf("branch target must be literal block name")
+			}
+		case "cbr":
+			if len(b.Terminator.Operands) >= 3 {
+				targetOps = b.Terminator.Operands[1:3]
+			}
+		}
+		for k, op := range targetOps {
+			switch {
+			case op.Kind != mir.OperandLiteral:
+				db.targetErr[k] = fmt.Errorf("branch target must be literal block name")
+			default:
+				if idx, ok := index[op.Literal]; ok {
+					db.targets[k] = idx
+				} else {
+					db.targetErr[k] = fmt.Errorf("branch target %q not found", op.Literal)
+				}
+			}
+		}
+	}
+	d.nslots = int(maxID) + 1
+	return d
 }
 
 func execInstruction(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
@@ -939,11 +1443,11 @@ func execAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction)
 	value := operandValue(fr, inst.Operands[1])
 
 	// Update the target variable
-	fr.values[targetOp.Value] = value
+	fr.set(targetOp.Value, value)
 
 	// Also store in inst.ID for the result
 	if inst.ID != mir.InvalidValue {
-		fr.values[inst.ID] = value
+		fr.set(inst.ID, value)
 	}
 
 	return value, nil
@@ -1151,8 +1655,11 @@ func parseMapTypes(mapType string) (string, string, error) {
 }
 
 func execArithmetic(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
-	left := operandValue(fr, inst.Operands[0])
-	right := operandValue(fr, inst.Operands[1])
+	return arithmetic(&inst, operandValue(fr, inst.Operands[0]), operandValue(fr, inst.Operands[1]))
+}
+
+// arithmetic implements add/sub/mul/div/mod on evaluated operands.
+func arithmetic(inst *mir.Instruction, left, right Result) (Result, error) {
 
 	// Handle float arithmetic
 	if left.Type == "float" || right.Type == "float" || left.Type == "double" || right.Type == "double" {
@@ -1219,8 +1726,11 @@ func execArithmetic(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 }
 
 func execComparison(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
-	left := operandValue(fr, inst.Operands[0])
-	right := operandValue(fr, inst.Operands[1])
+	return comparison(&inst, operandValue(fr, inst.Operands[0]), operandValue(fr, inst.Operands[1]))
+}
+
+// comparison implements cmp.* on evaluated operands.
+func comparison(inst *mir.Instruction, left, right Result) (Result, error) {
 
 	// Handle different types of comparisons
 	var res bool
@@ -1437,19 +1947,30 @@ func execCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 	if strings.HasPrefix(callee, "std.") {
 		recordCoverage(callee, "", 0)
 	}
-	args := make([]Result, 0, len(fn.Params))
+	isAsync := strings.HasPrefix(fn.ReturnType, "Promise<")
+	var args []Result
+	if isAsync {
+		// The goroutine outlives this frame: arguments must live on the heap.
+		args = make([]Result, 0, len(fn.Params))
+	} else {
+		// Arguments are copied into the callee's frame on entry, so they can
+		// live on this goroutine's stack until the call returns.
+		mark := fr.st.mark()
+		defer fr.st.restore(mark)
+		args = fr.st.alloc(len(inst.Operands) - 1)[:0]
+	}
 	for _, op := range inst.Operands[1:] {
 		args = append(args, operandValue(fr, op))
 	}
 
 	// Check if function returns a Promise (async function)
-	if strings.HasPrefix(fn.ReturnType, "Promise<") {
+	if isAsync {
 		// Execute async function and return a Promise
 		promiseID := newPromise()
 
 		// Execute function asynchronously
 		go func() {
-			result, err := execFunction(funcs, fn, args, fr.globals)
+			result, err := fr.m.execFunction(fn, args, nil)
 			if err != nil {
 				rejectPromise(promiseID, err)
 			} else {
@@ -1465,7 +1986,7 @@ func execCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 	}
 
 	// Synchronous execution for non-async functions
-	return execFunction(funcs, fn, args, fr.globals)
+	return fr.m.execFunction(fn, args, fr.st)
 }
 
 // recordCoverage records a function call for coverage tracking
@@ -2810,7 +3331,7 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 func operandValue(fr *frame, op mir.Operand) Result {
 	switch op.Kind {
 	case mir.OperandValue:
-		return fr.values[op.Value]
+		return fr.get(op.Value)
 	case mir.OperandLiteral:
 		res, err := literalResult(op)
 		if err != nil {
@@ -3427,7 +3948,7 @@ func execFuncCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instructio
 		}
 
 		// Call the function with all arguments
-		return execFunction(funcs, fn, args, fr.globals)
+		return fr.m.execFunction(fn, args, fr.st)
 	} else {
 		// This is a simple function reference
 		funcName, ok := funcValue.Value.(string)
@@ -3448,7 +3969,7 @@ func execFuncCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instructio
 		}
 
 		// Call the function
-		return execFunction(funcs, fn, args, fr.globals)
+		return fr.m.execFunction(fn, args, fr.st)
 	}
 }
 

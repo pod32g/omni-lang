@@ -133,7 +133,7 @@ func BenchmarkInstructionDispatch(b *testing.B) {
 	}
 
 	fr := &frame{
-		values: make(map[mir.ValueID]Result),
+		values: make([]Result, 2),
 	}
 
 	b.ResetTimer()
