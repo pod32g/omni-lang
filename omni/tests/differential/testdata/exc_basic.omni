@@ -1,0 +1,32 @@
+// Spec 7: throw/catch in one function, catch without a binding, finally on
+// the normal path, code after the try statement.
+import std.io
+
+func main():int {
+    try {
+        std.io.println("in try")
+        throw "boom"
+    } catch (e) {
+        std.io.println("caught " + e)
+    }
+    try {
+        throw "ignored"
+    } catch {
+        std.io.println("caught without binding")
+    }
+    try {
+        std.io.println("no throw")
+    } catch (e) {
+        std.io.println("not reached " + e)
+    } finally {
+        std.io.println("finally (normal)")
+    }
+    let msg:string = "built " + 42
+    try {
+        throw msg
+    } catch (e:string) {
+        std.io.println("typed catch: " + e)
+    }
+    std.io.println("done")
+    return 0
+}

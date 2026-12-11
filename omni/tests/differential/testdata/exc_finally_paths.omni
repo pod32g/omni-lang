@@ -1,0 +1,86 @@
+// Spec 7: finally runs on normal completion, after a caught exception, when
+// an exception propagates, and when return/break/continue leave the try or
+// catch block. A return value is computed before finally runs.
+import std.io
+
+func normal():int {
+    try {
+        std.io.println("normal body")
+    } catch (e) {
+        std.io.println("unreachable")
+    } finally {
+        std.io.println("normal finally")
+    }
+    return 1
+}
+
+func caught():int {
+    try {
+        throw "x"
+    } catch (e) {
+        std.io.println("caught " + e)
+    } finally {
+        std.io.println("caught finally")
+    }
+    return 2
+}
+
+func propagated():int {
+    try {
+        throw "up"
+    } finally {
+        std.io.println("propagated finally")
+    }
+}
+
+func return_in_try():int {
+    var v:int = 10
+    try {
+        return v
+    } finally {
+        v = 99
+        std.io.println("return_in_try finally v=" + v)
+    }
+}
+
+func return_in_catch():string {
+    try {
+        throw "c"
+    } catch (e) {
+        return "from catch " + e
+    } finally {
+        std.io.println("return_in_catch finally")
+    }
+}
+
+func loops():int {
+    var total:int = 0
+    for i:int = 0; i < 5; i++ {
+        try {
+            if i == 1 {
+                continue
+            }
+            if i == 3 {
+                break
+            }
+            total = total + i
+        } finally {
+            std.io.println("loop finally " + i)
+        }
+    }
+    return total
+}
+
+func main():int {
+    std.io.println(normal())
+    std.io.println(caught())
+    try {
+        std.io.println(propagated())
+    } catch (e) {
+        std.io.println("main caught " + e)
+    }
+    std.io.println(return_in_try())
+    std.io.println(return_in_catch())
+    std.io.println(loops())
+    return 0
+}

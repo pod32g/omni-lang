@@ -1,0 +1,13 @@
+level1 start 4
+level2 got 25
+level2 finally
+level1 end
+26
+level1 start 0
+level2 finally
+main caught: zero at level 3
+level1 start 10
+level2 got 10
+level2 finally
+level1 end
+11

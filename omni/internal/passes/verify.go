@@ -93,6 +93,9 @@ var opShapes = map[string]opShape{
 		}
 		return nil
 	}},
+	"try.push":     {1, 1, literalAt(0, "try.push handler block")},
+	"try.pop":      {0, 0, nil},
+	"catch.value":  {0, 0, nil},
 	"global.load":  {1, 1, literalAt(0, "global.load global name")},
 	"global.store": {2, 2, literalAt(0, "global.store global name")},
 	"phi": {2, -1, func(inst mir.Instruction) error {
@@ -307,7 +310,14 @@ func verifyFunctionIn(fn *mir.Function, globals map[string]mir.Global) error {
 		}
 	}
 
+	if err := verifyHandlers(fn, blockNames); err != nil {
+		return err
+	}
+
 	g := buildCFG(fn)
+	if err := verifyHandlerDepth(fn, g); err != nil {
+		return err
+	}
 
 	// dominatesUse reports whether def dominates a use at (block, index);
 	// index == len(instructions) denotes the terminator.
@@ -452,6 +462,11 @@ func verifyTerminator(term mir.Terminator, blocks map[string]struct{}) error {
 			return fmt.Errorf("branch expects 1 operand, got %d", len(term.Operands))
 		}
 		return verifyBlockOperand(term.Operands[0], blocks)
+	case "throw":
+		if len(term.Operands) != 1 {
+			return fmt.Errorf("throw expects 1 operand, got %d", len(term.Operands))
+		}
+		return nil
 	case "cbr":
 		if len(term.Operands) != 3 {
 			return fmt.Errorf("conditional branch expects 3 operands, got %d", len(term.Operands))
@@ -478,6 +493,98 @@ func verifyBlockOperand(op mir.Operand, blocks map[string]struct{}) error {
 	}
 	if _, ok := blocks[op.Literal]; !ok {
 		return fmt.Errorf("branch target %q not found", op.Literal)
+	}
+	return nil
+}
+
+// verifyHandlers checks the exception handler structure: try.push is the last
+// instruction of its block and names an existing block whose first
+// instruction is catch.value, and catch.value appears only there.
+func verifyHandlers(fn *mir.Function, blocks map[string]struct{}) error {
+	handlers := map[string]bool{}
+	for _, b := range fn.Blocks {
+		for i, inst := range b.Instructions {
+			if inst.Op == "try.push" {
+				// Last in its block, so the handler's dominators are exactly
+				// the push's (the CFG gives the block an edge to the handler).
+				if i != len(b.Instructions)-1 {
+					return fmt.Errorf("mir verifier: function %s block %s: try.push must be the last instruction of its block", fn.Name, b.Name)
+				}
+				if err := verifyBlockOperand(inst.Operands[0], blocks); err != nil {
+					return fmt.Errorf("mir verifier: function %s block %s: try.push: %w", fn.Name, b.Name, err)
+				}
+				handlers[inst.Operands[0].Literal] = true
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		for i, inst := range b.Instructions {
+			if inst.Op != "catch.value" {
+				continue
+			}
+			if i != 0 || !handlers[b.Name] {
+				return fmt.Errorf("mir verifier: function %s block %s: catch.value must be the first instruction of a try.push handler block", fn.Name, b.Name)
+			}
+		}
+		if handlers[b.Name] && (len(b.Instructions) == 0 || b.Instructions[0].Op != "catch.value") {
+			return fmt.Errorf("mir verifier: function %s block %s: handler block must start with catch.value", fn.Name, b.Name)
+		}
+	}
+	return nil
+}
+
+// verifyHandlerDepth checks that the number of active handlers is the same on
+// every path into a block, never negative, and zero at every ret. A handler
+// block is entered with the depth before its try.push (the runtime pops the
+// handler when it transfers control to it).
+func verifyHandlerDepth(fn *mir.Function, g *cfg) error {
+	depth := make([]int, len(fn.Blocks))
+	for i := range depth {
+		depth[i] = -1
+	}
+	if len(fn.Blocks) == 0 {
+		return nil
+	}
+	depth[0] = 0
+	work := []int{0}
+	enter := func(b, d int, from string) error {
+		switch depth[b] {
+		case -1:
+			depth[b] = d
+			work = append(work, b)
+		case d:
+		default:
+			return fmt.Errorf("mir verifier: function %s: block %s entered with %d active handlers from %s but %d elsewhere", fn.Name, fn.Blocks[b].Name, d, from, depth[b])
+		}
+		return nil
+	}
+	for len(work) > 0 {
+		bi := work[len(work)-1]
+		work = work[:len(work)-1]
+		b := fn.Blocks[bi]
+		d := depth[bi]
+		for _, inst := range b.Instructions {
+			switch inst.Op {
+			case "try.push":
+				if err := enter(g.index[inst.Operands[0].Literal], d, b.Name); err != nil {
+					return err
+				}
+				d++
+			case "try.pop":
+				d--
+				if d < 0 {
+					return fmt.Errorf("mir verifier: function %s block %s: try.pop without an active handler", fn.Name, b.Name)
+				}
+			}
+		}
+		if b.Terminator.Op == "ret" && d != 0 {
+			return fmt.Errorf("mir verifier: function %s block %s: ret with %d active handlers", fn.Name, b.Name, d)
+		}
+		for _, name := range successorNames(b.Terminator) {
+			if err := enter(g.index[name], d, b.Name); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

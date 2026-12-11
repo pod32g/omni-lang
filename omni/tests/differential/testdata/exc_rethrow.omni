@@ -1,0 +1,54 @@
+// Spec 7: rethrowing from a catch block (with and without finally), nested
+// try statements, and an exception thrown by a finally block.
+import std.io
+
+func inner(n:int):int {
+    try {
+        if n > 0 {
+            throw "inner " + n
+        }
+        return 0
+    } catch (e) {
+        std.io.println("inner caught " + e)
+        throw "re: " + e
+    } finally {
+        std.io.println("inner finally")
+    }
+}
+
+func nested():string {
+    try {
+        try {
+            throw "deep"
+        } catch (e) {
+            std.io.println("level 2 caught " + e)
+            throw e + "!"
+        }
+    } catch (e) {
+        return "level 1 caught " + e
+    }
+}
+
+func finally_throws():int {
+    try {
+        throw "first"
+    } finally {
+        throw "second"
+    }
+}
+
+func main():int {
+    std.io.println(inner(0))
+    try {
+        std.io.println(inner(7))
+    } catch (e) {
+        std.io.println("main caught " + e)
+    }
+    std.io.println(nested())
+    try {
+        std.io.println(finally_throws())
+    } catch (e) {
+        std.io.println("finally replaced it: " + e)
+    }
+    return 0
+}

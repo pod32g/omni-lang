@@ -46,6 +46,7 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 		if err != nil {
 			return nil, err
 		}
+		copyAssignedParamsForTry(mirFunc)
 		mb.module.Functions = append(mb.module.Functions, mirFunc)
 	}
 
@@ -77,11 +78,15 @@ type functionBuilder struct {
 	// lambdaCaptures maps a lambda's func.ref value to the variables it
 	// captures (passed as trailing arguments when it is called).
 	lambdaCaptures map[mir.ValueID][]symbol
+	// tryStack lists the try/catch regions enclosing the current point
+	// (innermost last); see exceptions.go.
+	tryStack []tryContext
 }
 
 type loopContext struct {
 	continueBlock *mir.BasicBlock
 	breakBlock    *mir.BasicBlock
+	tryDepth      int // len(tryStack) when the loop was entered
 }
 
 type symbol struct {
@@ -250,6 +255,20 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 			}
 		} else {
 			value = mirValue{ID: mir.InvalidValue, Type: "void"}
+		}
+		if len(fb.tryStack) > 0 {
+			// Leaving try regions: the value is computed first (and copied,
+			// so a finally block assigning the variable cannot change it),
+			// then handlers are popped and finally blocks run.
+			if value.ID != mir.InvalidValue {
+				value = fb.copyIfAliased(value, true)
+			}
+			if err := fb.unwindTry(0); err != nil {
+				return err
+			}
+			if !fb.open() {
+				return nil
+			}
 		}
 		operands := []mir.Operand{}
 		if value.ID != mir.InvalidValue {
@@ -659,6 +678,7 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	// body falls through to it and `continue` targets it.
 	latchBlock := fb.newBlock("range_loop_latch")
 	fb.loopStack = append(fb.loopStack, loopContext{
+		tryDepth:      len(fb.tryStack),
 		continueBlock: latchBlock,
 		breakBlock:    exitBlock,
 	})
@@ -816,6 +836,7 @@ func (fb *functionBuilder) lowerClassicFor(stmt *ast.ForStmt) error {
 
 	// Push loop context for break/continue
 	fb.loopStack = append(fb.loopStack, loopContext{
+		tryDepth:      len(fb.tryStack),
 		continueBlock: continueBlock,
 		breakBlock:    exitBlock,
 	})
@@ -908,6 +929,7 @@ func (fb *functionBuilder) lowerWhileStmt(stmt *ast.WhileStmt) error {
 
 	// Push loop context for break/continue
 	fb.loopStack = append(fb.loopStack, loopContext{
+		tryDepth:      len(fb.tryStack),
 		continueBlock: headerBlock,
 		breakBlock:    exitBlock,
 	})
@@ -972,6 +994,12 @@ func (fb *functionBuilder) lowerBreakStmt(stmt *ast.BreakStmt) error {
 	}
 	// Get the current loop context
 	loopCtx := fb.loopStack[len(fb.loopStack)-1]
+	if err := fb.unwindTry(loopCtx.tryDepth); err != nil {
+		return err
+	}
+	if !fb.open() {
+		return nil
+	}
 	// Branch to the break block
 	fb.block.Terminator = mir.Terminator{
 		Op:       "br",
@@ -988,6 +1016,12 @@ func (fb *functionBuilder) lowerContinueStmt(stmt *ast.ContinueStmt) error {
 	}
 	// Get the current loop context
 	loopCtx := fb.loopStack[len(fb.loopStack)-1]
+	if err := fb.unwindTry(loopCtx.tryDepth); err != nil {
+		return err
+	}
+	if !fb.open() {
+		return nil
+	}
 	// Branch to the continue block
 	fb.block.Terminator = mir.Terminator{
 		Op:       "br",
@@ -2527,73 +2561,4 @@ func (fb *functionBuilder) emitStringConcatenation(left, right mirValue) (mirVal
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: "string"}, nil
-}
-
-// lowerTryStmt handles try-catch-finally statements
-func (fb *functionBuilder) lowerTryStmt(stmt *ast.TryStmt) error {
-	// Create a new exception handling context
-	exceptionContext := &exceptionContext{
-		tryBlock:     stmt.TryBlock,
-		catchClauses: stmt.CatchClauses,
-		finallyBlock: stmt.FinallyBlock,
-	}
-
-	return fb.emitExceptionHandling(exceptionContext)
-}
-
-// lowerThrowStmt handles throw statements
-func (fb *functionBuilder) lowerThrowStmt(stmt *ast.ThrowStmt) error {
-	// Evaluate the expression to throw
-	exprValue, err := fb.lowerExpr(stmt.Expr)
-	if err != nil {
-		return err
-	}
-
-	// Emit a throw instruction
-	id := fb.fn.NextValue()
-	inst := mir.Instruction{
-		ID:   id,
-		Op:   "throw",
-		Type: "void",
-		Operands: []mir.Operand{
-			valueOperand(exprValue.ID, exprValue.Type),
-		},
-	}
-	fb.block.Instructions = append(fb.block.Instructions, inst)
-
-	return nil
-}
-
-// exceptionContext holds information about a try-catch-finally block
-type exceptionContext struct {
-	tryBlock     *ast.BlockStmt
-	catchClauses []*ast.CatchClause
-	finallyBlock *ast.BlockStmt
-}
-
-// emitExceptionHandling generates MIR for exception handling
-func (fb *functionBuilder) emitExceptionHandling(ctx *exceptionContext) error {
-	// For now, implement a simplified version that just executes the blocks sequentially
-	// This is a placeholder for proper exception handling implementation
-
-	// Execute try block
-	if err := fb.lowerBlock(ctx.tryBlock); err != nil {
-		return err
-	}
-
-	// Execute catch blocks (simplified - no actual exception catching yet)
-	for _, catchClause := range ctx.catchClauses {
-		// For now, we'll skip catch blocks since we don't have proper exception handling
-		// In a full implementation, these would only execute when an exception is thrown
-		_ = catchClause
-	}
-
-	// Execute finally block
-	if ctx.finallyBlock != nil {
-		if err := fb.lowerBlock(ctx.finallyBlock); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }

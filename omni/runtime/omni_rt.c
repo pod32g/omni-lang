@@ -7634,3 +7634,62 @@ char* omni_coverage_export(void) {
     
     return json;
 }
+
+// ---------------------------------------------------------------- exceptions
+// See omni_rt.h. The handler stack holds pointers to jmp_bufs living in the
+// frames of the functions with active try regions; generated code pops its
+// entries before leaving a region normally, and omni_throw pops the entry it
+// jumps to, so the stack never refers to a dead frame.
+
+static _Thread_local void** omni_handlers = NULL;
+static _Thread_local size_t omni_handler_count = 0;
+static _Thread_local size_t omni_handler_cap = 0;
+static _Thread_local char* omni_current_exception = NULL;
+
+void omni_try_push(void* env) {
+    if (omni_handler_count == omni_handler_cap) {
+        size_t cap = omni_handler_cap ? omni_handler_cap * 2 : 16;
+        void** grown = (void**)realloc(omni_handlers, cap * sizeof(void*));
+        if (grown == NULL) {
+            fflush(stdout);
+            fputs("panic: out of memory\n", stderr);
+            exit(OMNI_PANIC_EXIT_CODE);
+        }
+        omni_handlers = grown;
+        omni_handler_cap = cap;
+    }
+    omni_handlers[omni_handler_count++] = env;
+}
+
+void omni_try_pop(void) {
+    if (omni_handler_count > 0) {
+        omni_handler_count--;
+    }
+}
+
+void omni_throw(const char* message) {
+    if (message == NULL) {
+        message = "";
+    }
+    if (omni_handler_count == 0) {
+        fflush(stdout);
+        fprintf(stderr, "panic: uncaught exception: %s\n", message);
+        exit(OMNI_PANIC_EXIT_CODE);
+    }
+    // Keep a private copy: the thrown string may live in a frame or buffer
+    // that the jump discards. Copies are never freed, because a catch block
+    // may still hold an earlier message (exceptions are rare).
+    size_t n = strlen(message);
+    char* copy = (char*)malloc(n + 1);
+    if (copy != NULL) {
+        memcpy(copy, message, n + 1);
+    }
+    omni_current_exception = copy;
+    void* env = omni_handlers[--omni_handler_count];
+    longjmp(*(jmp_buf*)env, 1);
+}
+
+const char* omni_exception_message(void) {
+    return omni_current_exception != NULL ? omni_current_exception : "";
+}
+

@@ -220,7 +220,7 @@ func SimplifyJumps(fn *mir.Function) bool {
 				continue
 			}
 			b := fn.Blocks[bi]
-			if hasPhi(b) {
+			if hasPhi(b) || endsWithTryPush(a) {
 				continue
 			}
 			a.Instructions = append(a.Instructions, b.Instructions...)
@@ -338,4 +338,11 @@ func EliminateDeadCode(fn *mir.Function) bool {
 		}
 		changed = true
 	}
+}
+
+// endsWithTryPush reports whether b's last instruction is a try.push, which
+// must stay last in its block (see the verifier).
+func endsWithTryPush(b *mir.BasicBlock) bool {
+	n := len(b.Instructions)
+	return n > 0 && b.Instructions[n-1].Op == "try.push"
 }

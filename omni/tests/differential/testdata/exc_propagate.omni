@@ -1,0 +1,39 @@
+// Spec 7: exceptions propagate through calls; finally blocks of every frame
+// they leave run on the way; the caller continues after its catch.
+import std.io
+
+func level3(n:int):int {
+    if n == 0 {
+        throw "zero at level 3"
+    }
+    return 100 / n
+}
+
+func level2(n:int):int {
+    try {
+        let r:int = level3(n)
+        std.io.println("level2 got " + r)
+        return r + 1
+    } finally {
+        std.io.println("level2 finally")
+    }
+}
+
+func level1(n:int):int {
+    std.io.println("level1 start " + n)
+    let r:int = level2(n)
+    std.io.println("level1 end")
+    return r
+}
+
+func main():int {
+    try {
+        std.io.println(level1(4))
+        std.io.println(level1(0))
+        std.io.println("not reached")
+    } catch (e) {
+        std.io.println("main caught: " + e)
+    }
+    std.io.println(level1(10))
+    return 0
+}

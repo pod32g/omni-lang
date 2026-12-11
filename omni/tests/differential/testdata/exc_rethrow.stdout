@@ -1,0 +1,8 @@
+inner finally
+0
+inner caught inner 7
+inner finally
+main caught re: inner 7
+level 2 caught deep
+level 1 caught deep!
+finally replaced it: second

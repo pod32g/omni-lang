@@ -777,6 +777,12 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 	case *ast.ThrowStmt:
 		// Check the expression being thrown
 		c.checkExpr(s.Expr)
+		// Like return, throw leaves the function, so a function that ends
+		// in throw is not missing a return (the MIR builder still rejects
+		// paths that fall off the end).
+		if ctx := c.currentFunctionContext(); ctx != nil {
+			ctx.HasReturn = true
+		}
 	}
 }
 

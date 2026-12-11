@@ -128,6 +128,41 @@ string early, and C's greedy `\x` parsing misreads `"\x41B"`.
   panics:
   * `panic: integer division by zero`. Raised by `/` and `%` on integer types.
   * `panic: index out of range [i] with length n`. Raised by array indexing.
+  * `panic: uncaught exception: <message>`. An exception (section 6a) that
+    no `catch` handles.
+
+## 6a. Exceptions
+
+* **What is thrown.** `throw e` requires `e` to be a `string`; the string is
+  the exception's message. There are no exception types or hierarchies.
+* **Catching.** `try { ... } catch (e) { ... }` binds the message to `e`, an
+  immutable `string`. `catch (e:string)` is the same; any other annotated type
+  is a compile-time error. `catch { ... }` (no binding) catches and discards
+  it. A try statement has at most one `catch` clause (a second one could
+  never run, so it is a compile-time error). A `throw` inside the `catch`
+  block is not caught by the same try statement.
+* **finally.** `finally { ... }` runs exactly once whenever control leaves
+  the try statement: after the `try` block completes, after the `catch` block
+  completes, when an exception propagates out of the `try` block (no catch)
+  or out of the `catch` block, and when `return`, `break` or `continue`
+  leaves the `try` or `catch` block. For `return v` the value `v` is
+  evaluated before `finally` runs (assignments in `finally` do not change
+  it). An exception thrown by the `finally` block replaces the one being
+  propagated. `return` inside `finally`, and `break`/`continue` that would
+  leave it, are compile-time errors (they would silently drop an exception).
+* **Propagation.** An exception not caught in a function propagates to its
+  caller, as if the call had thrown it, running the `finally` blocks of every
+  try statement it leaves, innermost first. Values of variables are those of
+  the latest assignments before the throw.
+* **Uncaught.** An exception that leaves `main` is a runtime panic: stdout is
+  flushed, `panic: uncaught exception: <message>` goes to stderr, and the
+  process exits with status 101.
+* **Runtime panics are not exceptions.** Division by zero and out-of-range
+  indexing (section 6) cannot be caught: `catch` does not see them and
+  `finally` blocks do not run, like Go's panics versus errors. They indicate
+  bugs, not recoverable conditions, and making them catchable would require
+  checks in every backend at every potential panic site.
+* **Freestanding targets** reject `throw` and `try` at compile time.
 
 ## 7. Evaluation order
 

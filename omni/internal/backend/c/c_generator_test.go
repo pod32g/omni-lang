@@ -891,14 +891,17 @@ func TestCGenerator(t *testing.T) {
 			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "\"error\"", Type: "string"}},
 		})
 
-		// Test throw instruction
-		err := generator.generateInstruction(&mir.Instruction{
-			ID: 2, Op: "throw", Type: "void",
+		// throw is a terminator (docs/spec/mir.md); it calls omni_throw.
+		err := generator.generateTerminator(&mir.Terminator{
+			Op:       "throw",
 			Operands: []mir.Operand{{Kind: mir.OperandValue, Value: 1, Type: "string"}},
-		})
+		}, "f", "int")
 
 		if err != nil {
-			t.Errorf("generateInstruction failed for throw: %v", err)
+			t.Errorf("generateTerminator failed for throw: %v", err)
+		}
+		if !strings.Contains(generator.output.String(), "omni_throw(") {
+			t.Errorf("throw did not call omni_throw:\n%s", generator.output.String())
 		}
 	})
 
