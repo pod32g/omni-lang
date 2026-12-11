@@ -1631,14 +1631,14 @@ func (p *Parser) parseTypeExprWithNestedGenerics() (*ast.TypeExpr, error) {
 
 // parseSingleTypeWithNestedGenerics handles >> tokens in generic contexts
 func (p *Parser) parseSingleTypeWithNestedGenerics() (*ast.TypeExpr, error) {
+	p.enter(nestingCost)
+	defer p.leave(nestingCost)
 	// Handle array types: []Type
 	if p.match(lexer.TokenLBracket) {
 		start := p.previous().Span.Start
 		p.expect(lexer.TokenRBracket)
 		elementType, err := p.parseSingleTypeWithNestedGenerics()
 		if err != nil {
-	p.enter(nestingCost)
-	defer p.leave(nestingCost)
 			return nil, err
 		}
 		span := lexer.Span{Start: start, End: elementType.SpanInfo.End}
@@ -1778,14 +1778,14 @@ func (p *Parser) parseSingleTypeWithNestedGenerics() (*ast.TypeExpr, error) {
 // parseSingleType parses a single type (not a union)
 // This function now handles nested generics properly
 func (p *Parser) parseSingleType() (*ast.TypeExpr, error) {
+	p.enter(nestingCost)
+	defer p.leave(nestingCost)
 	// Handle array types: []Type
 	if p.match(lexer.TokenLBracket) {
 		start := p.previous().Span.Start
 		p.expect(lexer.TokenRBracket)
 		elementType, err := p.parseSingleType()
 		if err != nil {
-	p.enter(nestingCost)
-	defer p.leave(nestingCost)
 			return nil, err
 		}
 		span := lexer.Span{Start: start, End: elementType.SpanInfo.End}
@@ -2153,15 +2153,15 @@ func (p *Parser) parseStringInterpolation(tok lexer.Token) (ast.Expr, error) {
 		return nil, fmt.Errorf("invalid string interpolation token: %s", content)
 	}
 
+	if p.interpDepth >= maxInterpolationDepth {
+		return nil, p.errorAt(tok, "string interpolation nested too deeply (maximum nesting depth is %d)", maxInterpolationDepth)
+	}
+
 	// Remove the outer quotes
 	content = content[1 : len(content)-1]
 
 	var parts []ast.StringInterpolationPart
 	current := ""
-
-	if p.interpDepth >= maxInterpolationDepth {
-		return nil, p.errorAt(tok, "string interpolation nested too deeply (maximum nesting depth is %d)", maxInterpolationDepth)
-	}
 
 	for i := 0; i < len(content); i++ {
 		if content[i] == '$' && i+1 < len(content) && content[i+1] == '{' {
