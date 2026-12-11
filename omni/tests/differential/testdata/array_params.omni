@@ -1,0 +1,68 @@
+// Arrays carry their length (ADR-004): len and range-for over parameters,
+// arrays returned from functions, element writes through a parameter (the
+// buffer is shared), arrays of every element type, nested arrays.
+// known-issue(vm): the VM has no len() for strings
+import std.io
+
+func total(a:array<int>):int {
+    var t:int = 0
+    for x in a {
+        t = t + x
+    }
+    return t
+}
+
+func size(a:array<int>):int {
+    return len(a)
+}
+
+func make(n:int):array<int> {
+    return [n, n + 1, n + 2, n + 3]
+}
+
+func bump(a:array<int>) {
+    for i:int = 0; i < len(a); i++ {
+        a[i] = a[i] * 10
+    }
+}
+
+func longest(words:array<string>):string {
+    var best:string = ""
+    for w in words {
+        if len(w) > len(best) {
+            best = w
+        }
+    }
+    return best
+}
+
+func sum_rows(m:array<array<int>>):array<int> {
+    var out:array<int> = [0, 0, 0]
+    for i:int = 0; i < len(m); i++ {
+        out[i] = total(m[i])
+    }
+    return out
+}
+
+func main():int {
+    std.io.println(total([4, 5, 6]))
+    std.io.println(size([4, 5, 6]))
+    let xs:array<int> = make(7)
+    std.io.println(len(xs))
+    std.io.println(total(xs))
+    bump(xs)
+    std.io.println(xs[3])
+    std.io.println(longest(["a", "abc", "ab"]))
+    let fs:array<float> = [1.5, 2.25]
+    std.io.println(fs[0] + fs[1])
+    let bs:array<bool> = [true, false]
+    std.io.println(bs[1])
+    let m:array<array<int>> = [[1, 2], [3], [4, 5, 6]]
+    let rows:array<int> = sum_rows(m)
+    std.io.println(rows[0] + rows[1] * 10 + rows[2] * 100)
+    std.io.println(len(m[2]))
+    let empty:array<int> = []
+    std.io.println(len(empty))
+    std.io.println(total(empty))
+    return 0
+}

@@ -30,7 +30,6 @@ type CGenerator struct {
 	// Track map types by value ID (more reliable)
 	mapTypes map[mir.ValueID]string
 	// Track array lengths by value ID (for runtime bounds checking and len())
-	arrayLengths map[mir.ValueID]int
 	// Debug symbol tracking
 	sourceMap map[string]int // Maps source locations to line numbers
 	lineMap   map[int]string // Maps line numbers to source locations
@@ -48,9 +47,8 @@ type CGenerator struct {
 	returnedValueID mir.ValueID
 	// Program-defined (non-extern, non-std) functions; see isUserFunction.
 	userFuncs map[string]bool
-	// Values returned by some ret terminator of the current function; array
-	// literals among them must not live on the stack.
-	returnedValues map[mir.ValueID]bool
+	// Structs lowered as C structs with value semantics; see isValueStruct.
+	valueStructs map[string]*mir.Struct
 	// Track which variables were declared at the top of the function
 	declaredVariables map[mir.ValueID]bool
 }
@@ -67,7 +65,6 @@ func NewCGenerator(module *mir.Module) *CGenerator {
 		mutableVars:       make(map[mir.ValueID]bool),
 		mapVars:           make(map[string]bool),
 		mapTypes:          make(map[mir.ValueID]string),
-		arrayLengths:      make(map[mir.ValueID]int),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -92,7 +89,6 @@ func NewCGeneratorWithOptLevel(module *mir.Module, optLevel string) *CGenerator 
 		mutableVars:       make(map[mir.ValueID]bool),
 		mapVars:           make(map[string]bool),
 		mapTypes:          make(map[mir.ValueID]string),
-		arrayLengths:      make(map[mir.ValueID]int),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -117,7 +113,6 @@ func NewCGeneratorWithDebug(module *mir.Module, optLevel string, debugInfo bool,
 		mutableVars:       make(map[mir.ValueID]bool),
 		mapVars:           make(map[string]bool),
 		mapTypes:          make(map[mir.ValueID]string),
-		arrayLengths:      make(map[mir.ValueID]int),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -157,6 +152,7 @@ func (g *CGenerator) Generate() (string, error) {
 func (g *CGenerator) generate() (string, error) {
 	g.writeHeader()
 	g.writeStdLibFunctions()
+	g.writeStructTypes()
 	g.writeGlobals()
 
 	// Generate function declarations first
@@ -413,12 +409,6 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 	g.promisesToFree = make(map[mir.ValueID]bool)
 	g.tempStringsToFree = []string{}
 	g.returnedValueID = mir.InvalidValue
-	g.returnedValues = make(map[mir.ValueID]bool)
-	for _, block := range fn.Blocks {
-		if block.Terminator.Op == "ret" && len(block.Terminator.Operands) > 0 && block.Terminator.Operands[0].Kind == mir.OperandValue {
-			g.returnedValues[block.Terminator.Operands[0].Value] = true
-		}
-	}
 	g.declaredVariables = make(map[mir.ValueID]bool)
 	// mapVars tracks names that were bound to map literals in the *current*
 	// function; don't let it leak across functions (e.g. if one function
@@ -430,7 +420,6 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 	// drive wrong codegen (map dispatch on an array parameter, etc).
 	g.mapTypes = make(map[mir.ValueID]string)
 	g.valueTypes = make(map[mir.ValueID]string)
-	g.arrayLengths = make(map[mir.ValueID]int)
 
 	// Map parameter SSA values to their names and types so downstream codegen
 	// (e.g. string concat) can pick the right conversion helper instead of
@@ -500,7 +489,6 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		if _, isParam := g.variables[id]; !isParam {
 			// Determine the type based on the instruction that produces this value
 			var varType string
-			var isArrayInit bool
 			// Use the instruction map for O(1) lookup instead of scanning all instructions
 			if inst, found := instructionMap[id]; found {
 				// Special case for read_line() - always returns string
@@ -769,35 +757,24 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 						varType = g.mapType(inst.Type)
 					}
 				}
-				// Check if this is an array.init instruction
-				if inst.Op == "array.init" {
-					isArrayInit = true
-					// For struct arrays, the type should be omni_struct_t*
-					var elementTypeStr string
-					if strings.HasPrefix(inst.Type, "array<") && strings.HasSuffix(inst.Type, ">") {
-						elementTypeStr = inst.Type[6 : len(inst.Type)-1]
-					} else if strings.HasPrefix(inst.Type, "[]<") && strings.HasSuffix(inst.Type, ">") {
-						elementTypeStr = inst.Type[3 : len(inst.Type)-1]
-					} else {
-						elementTypeStr = inst.Type
-					}
-					// Check if element type is a struct
-					if !g.isPrimitiveType(elementTypeStr) && !strings.Contains(elementTypeStr, "<") && !strings.Contains(elementTypeStr, "(") {
-						varType = "omni_struct_t*"
-					}
-				}
 				// Check if this is a struct.init instruction
 				if inst.Op == "struct.init" {
 					varType = "omni_struct_t*"
+				}
+				// Arrays are omni_slice_t values and program structs are C
+				// structs (ADR-004), whatever the heuristics above guessed.
+				if _, ok := arrayElem(inst.Type); ok || inst.Op == "array.init" {
+					varType = "omni_slice_t"
+				} else if g.isValueStruct(inst.Type) {
+					varType = valueStructCType(inst.Type)
 				}
 			}
 			if varType == "" {
 				varType = "int32_t" // default type
 			}
 			// Skip declaring void variables (they don't produce values)
-			// Skip declaring array variables (they're declared in array.init)
 			// For string constants, we'll initialize them in the const instruction
-			if varType != "void" && !isArrayInit {
+			if varType != "void" {
 				// Check if this is a const instruction with a string literal
 				// Use instruction map for O(1) lookup
 				isStringConst := false
@@ -1238,7 +1215,10 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				targetType = g.mapType(storedType)
 			}
 			// Type cast - assign to already declared variable
-			if conv := floatToIntHelper(targetType); conv != "" && g.isFloatType(g.operandType(inst.Operands[0])) {
+			if targetType == "omni_slice_t" || g.isValueStruct(inst.Type) {
+				// Identity cast (a value copy, ADR-004); C can't cast structs.
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n", varName, operand))
+			} else if conv := floatToIntHelper(targetType); conv != "" && g.isFloatType(g.operandType(inst.Operands[0])) {
 				g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n",
 					varName, conv, operand))
 			} else {
@@ -1278,54 +1258,15 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				funcName = g.getOperandValue(inst.Operands[0])
 			}
 
-			// Special handling for len() function
-			if funcName == "len" && len(inst.Operands) == 2 {
+			// len(x): arrays carry their length; strings use strlen.
+			if (funcName == "len" || funcName == "std.array.length" || funcName == "array.length") && len(inst.Operands) == 2 && inst.ID != mir.InvalidValue {
 				varName := g.getVariableName(inst.ID)
-				arrayVar := g.getOperandValue(inst.Operands[1])
-				// Get array length from tracked array lengths
-				arrayLength := -1 // Use -1 as sentinel for "unknown length"
-				if inst.Operands[1].Kind == mir.OperandValue {
-					arrayOperandID := inst.Operands[1].Value
-					if length, ok := g.arrayLengths[arrayOperandID]; ok {
-						arrayLength = length
-					} else {
-						// Array length not found - this might be a parameter or passed array
-						// For function parameters, we need to track array lengths separately
-						// For now, fail loudly to prevent silent bugs
-						g.errors = append(g.errors, fmt.Sprintf("WARNING: array length not known for variable %s (ID: %d) - len() requires compile-time known array length or explicit length parameter", arrayVar, arrayOperandID))
-						// Still emit code with -1 so the program fails at runtime rather than silently returning 0
-						arrayLength = -1
-					}
+				arg := g.getOperandValue(inst.Operands[1])
+				if g.operandType(inst.Operands[1]) == "string" {
+					g.output.WriteString(fmt.Sprintf("  %s = (int32_t)strlen(%s);\n", varName, arg))
+				} else {
+					g.output.WriteString(fmt.Sprintf("  %s = (int32_t)(%s).len;\n", varName, arg))
 				}
-				// Get array type to determine element size
-				arrayType := "int" // Default element type
-				if inst.Operands[1].Kind == mir.OperandValue {
-					arrayOperandID := inst.Operands[1].Value
-					if arrType, ok := g.valueTypes[arrayOperandID]; ok && arrType != "" && arrType != "<infer>" {
-						// Extract element type from array type (e.g., "[]<int>" -> "int")
-						if strings.HasPrefix(arrType, "[]<") && strings.HasSuffix(arrType, ">") {
-							arrayType = arrType[3 : len(arrType)-1]
-						} else if strings.HasPrefix(arrType, "array<") && strings.HasSuffix(arrType, ">") {
-							arrayType = arrType[6 : len(arrType)-1]
-						}
-						// Handle cases where element type is still <infer>
-						if arrayType == "<infer>" || arrayType == "" {
-							arrayType = "int"
-						}
-					}
-				}
-				// Map element type to C type to get element size
-				elementCType := g.mapType(arrayType)
-				// Calculate element size
-				elementSize := "sizeof(" + elementCType + ")"
-				// Use runtime function omni_len with explicit length
-				// If length is -1 (unknown), the runtime should handle it (currently returns -1, which is wrong)
-				// TODO: Implement proper array length tracking through function parameters
-				if arrayLength < 0 {
-					g.output.WriteString(fmt.Sprintf("  // WARNING: Array length unknown for %s, len() may return incorrect value\n", arrayVar))
-				}
-				g.output.WriteString(fmt.Sprintf("  %s = omni_len((void*)%s, %s, %d);\n",
-					varName, arrayVar, elementSize, arrayLength))
 				return nil
 			}
 
@@ -1594,32 +1535,11 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				g.valueTypes[inst.ID] = recordType
 				return nil
 			} else if isArrayPassthroughFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-				// Passthrough: return the input array unchanged. Good enough for
-				// tests that only exercise the stub's presence, not its behavior.
-				// Preserve the input element type so string arrays don't get
-				// mis-typed as int arrays downstream.
-				varName := g.getVariableName(inst.ID)
-				arr := g.getOperandValue(inst.Operands[1])
-				elemCType := "int32_t"
-				if inst.Operands[1].Kind == mir.OperandValue {
-					if t, ok := g.valueTypes[inst.Operands[1].Value]; ok && t != "" {
-						if strings.HasPrefix(t, "array<") && strings.HasSuffix(t, ">") {
-							elemCType = g.mapType(t[6 : len(t)-1])
-						} else if strings.HasPrefix(t, "[]<") && strings.HasSuffix(t, ">") {
-							elemCType = g.mapType(t[3 : len(t)-1])
-						}
-					}
-				}
-				if g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  %s = %s;\n", varName, arr))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s* %s = %s;\n", elemCType, varName, arr))
-					g.declaredVariables[inst.ID] = true
-				}
-				if inst.Operands[1].Kind == mir.OperandValue {
-					if t, ok := g.valueTypes[inst.Operands[1].Value]; ok {
-						g.valueTypes[inst.ID] = t
-					}
+				// Placeholder: returns the input array (header copy). These std
+				// functions have no runtime implementation yet.
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), g.getOperandValue(inst.Operands[1])))
+				if t := g.operandType(inst.Operands[1]); t != "" {
+					g.valueTypes[inst.ID] = t
 				}
 				return nil
 			} else if isArrayContainsFunc && inst.ID != mir.InvalidValue {
@@ -1675,34 +1595,14 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", helper, expected, actual, msg))
 				return nil
 			} else if isArrayGetFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
-				varName := g.getVariableName(inst.ID)
-				arr := g.getOperandValue(inst.Operands[1])
-				idx := g.getOperandValue(inst.Operands[2])
-				length := -1
-				if inst.Operands[1].Kind == mir.OperandValue {
-					if l, ok := g.arrayLengths[inst.Operands[1].Value]; ok {
-						length = l
-					}
-				}
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_array_get_int(%s, %s, %d);\n", varName, arr, idx, length))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_array_get_int(%s, %s, %d);\n", varName, arr, idx, length))
-				}
-				g.valueTypes[inst.ID] = "int"
+				ct := g.arrayElemCType(inst.Operands[1], inst.Type)
+				g.output.WriteString(fmt.Sprintf("  %s = OMNI_SLICE_AT(%s, %s, %s);\n", g.getVariableName(inst.ID),
+					ct, g.getOperandValue(inst.Operands[1]), g.getOperandValue(inst.Operands[2])))
 				return nil
 			} else if isArraySetFunc && len(inst.Operands) >= 4 {
-				arr := g.getOperandValue(inst.Operands[1])
-				idx := g.getOperandValue(inst.Operands[2])
-				val := g.getOperandValue(inst.Operands[3])
-				length := -1
-				if inst.Operands[1].Kind == mir.OperandValue {
-					if l, ok := g.arrayLengths[inst.Operands[1].Value]; ok {
-						length = l
-					}
-				}
-				g.output.WriteString(fmt.Sprintf("  omni_array_set_int(%s, %s, %s, %d);\n", arr, idx, val, length))
+				ct := g.arrayElemCType(inst.Operands[1], g.operandType(inst.Operands[3]))
+				g.output.WriteString(fmt.Sprintf("  OMNI_SLICE_AT(%s, %s, %s) = %s;\n", ct,
+					g.getOperandValue(inst.Operands[1]), g.getOperandValue(inst.Operands[2]), g.getOperandValue(inst.Operands[3])))
 				return nil
 			} else if isServerGroupFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
 				varName := g.getVariableName(inst.ID)
@@ -2017,38 +1917,26 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 							g.stringsToFree[inst.ID] = true
 						}
 					} else if funcName == "omni_dns_lookup" && inst.Type != "" && strings.HasPrefix(inst.Type, "array<") {
-						// DNS lookup returns array of IPAddress
-						// For now, return empty array (stub implementation)
 						varName := g.getVariableName(inst.ID)
 						if len(inst.Operands) >= 2 {
 							hostname := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  // DNS lookup stub - returns empty array\n"))
 							g.output.WriteString(fmt.Sprintf("  int32_t %s_count = 0;\n", varName))
-							g.output.WriteString(fmt.Sprintf("  omni_ip_address_t** %s = omni_dns_lookup(%s, &%s_count);\n", varName, hostname, varName))
+							g.output.WriteString(fmt.Sprintf("  omni_ip_address_t** %s_items = omni_dns_lookup(%s, &%s_count);\n", varName, hostname, varName))
+							g.output.WriteString(fmt.Sprintf("  %s = (omni_slice_t){%s_items, %s_items ? %s_count : 0, %s_items ? %s_count : 0};\n", varName, varName, varName, varName, varName, varName))
 						}
-					} else if funcName == "omni_map_keys_string_int" && inst.Type != "" && strings.HasPrefix(inst.Type, "array<") {
-						// Map keys returns array of strings
-						// For now, use a fixed-size buffer (limitation)
+					} else if (funcName == "omni_map_keys_string_int" || funcName == "omni_map_values_string_int") && inst.Type != "" && strings.HasPrefix(inst.Type, "array<") {
+						// Copy up to 256 keys/values into a fresh array.
 						varName := g.getVariableName(inst.ID)
 						if len(inst.Operands) >= 2 {
 							mapVar := g.getOperandValue(inst.Operands[1])
-							bufferVar := fmt.Sprintf("_keys_buffer_%d", inst.ID)
-							g.output.WriteString(fmt.Sprintf("  char* %s[256];\n", bufferVar))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s_count = omni_map_keys_string_int(%s, %s, 256);\n", varName, mapVar, bufferVar))
-							// Note: The array would need to be constructed from the buffer
-							// For now, just track the count
-						}
-					} else if funcName == "omni_map_values_string_int" && inst.Type != "" && strings.HasPrefix(inst.Type, "array<") {
-						// Map values returns array of ints
-						// For now, use a fixed-size buffer (limitation)
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							mapVar := g.getOperandValue(inst.Operands[1])
-							bufferVar := fmt.Sprintf("_values_buffer_%d", inst.ID)
-							g.output.WriteString(fmt.Sprintf("  int32_t %s[256];\n", bufferVar))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s_count = omni_map_values_string_int(%s, %s, 256);\n", varName, mapVar, bufferVar))
-							// Note: The array would need to be constructed from the buffer
-							// For now, just track the count
+							elem := "char*"
+							if funcName == "omni_map_values_string_int" {
+								elem = "int32_t"
+							}
+							g.output.WriteString(fmt.Sprintf("  %s %s_buf[256];\n", elem, varName))
+							g.output.WriteString(fmt.Sprintf("  int32_t %s_count = %s(%s, %s_buf, 256);\n", varName, funcName, mapVar, varName))
+							g.output.WriteString(fmt.Sprintf("  %s = omni_slice_new(%s_count, sizeof(%s));\n", varName, varName, elem))
+							g.output.WriteString(fmt.Sprintf("  if (%s_count > 0) memcpy(%s.data, %s_buf, sizeof(%s) * (size_t)%s_count);\n", varName, varName, varName, elem, varName))
 						}
 					} else if funcName == "omni_map_copy_string_int" && inst.Type != "" && strings.HasPrefix(inst.Type, "map<") {
 						// Map copy returns a new map
@@ -2477,182 +2365,25 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					g.output.WriteString(fmt.Sprintf("  // ERROR: Unsupported map get for %s\n", mapType))
 				}
 			} else {
-				// Array indexing - assign to already declared variable
-				// Get the element type from the array type
-				var elementType string
-				if inst.Operands[0].Kind == mir.OperandValue {
-					arrayOperandID := inst.Operands[0].Value
-					if arrType, ok := g.valueTypes[arrayOperandID]; ok {
-						// Extract element type from array type (e.g., "array<string>" -> "string")
-						if strings.HasPrefix(arrType, "array<") && strings.HasSuffix(arrType, ">") {
-							elementType = arrType[6 : len(arrType)-1]
-						} else if strings.HasPrefix(arrType, "[]<") && strings.HasSuffix(arrType, ">") {
-							elementType = arrType[3 : len(arrType)-1]
-						}
-					}
-				}
-				// Fallback to result type if element type not found
-				if elementType == "" {
-					elementType = inst.Type
-				}
-
-				// Check if result type is a struct (array of structs)
-				resultType := inst.Type
-				if storedType, ok := g.valueTypes[inst.ID]; ok && storedType != "" {
-					resultType = storedType
-				}
-				isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(")
-
-				if isStruct {
-					// For struct arrays, the element is already a pointer, so just index
-					g.output.WriteString(fmt.Sprintf("  %s = %s[%s];\n", varName, target, index))
-					// Store the struct type
-					g.valueTypes[inst.ID] = resultType
-				} else if elementType == "string" {
-					// For string arrays, use direct indexing (strings are const char*)
-					arrayLength := -1
-					if inst.Operands[0].Kind == mir.OperandValue {
-						arrayOperandID := inst.Operands[0].Value
-						if length, ok := g.arrayLengths[arrayOperandID]; ok {
-							arrayLength = length
-						}
-					}
-					if arrayLength >= 0 {
-						// Use bounds checking for string arrays
-						g.output.WriteString(fmt.Sprintf("  if (%s < 0 || %s >= %d) { fprintf(stderr, \"Array index out of bounds: %%d (length: %%d)\\n\", %s, %d); exit(1); }\n",
-							index, index, arrayLength, index, arrayLength))
-					}
-					g.output.WriteString(fmt.Sprintf("  %s = %s[%s];\n", varName, target, index))
-				} else if elementType == "int" || elementType == "int32" {
-					// For int arrays, use runtime function with bounds checking if length is known
-					arrayLength := -1
-					if inst.Operands[0].Kind == mir.OperandValue {
-						arrayOperandID := inst.Operands[0].Value
-						if length, ok := g.arrayLengths[arrayOperandID]; ok {
-							arrayLength = length
-						}
-					}
-					if arrayLength >= 0 {
-						// Use runtime function with bounds checking
-						g.output.WriteString(fmt.Sprintf("  %s = omni_array_get_int(%s, %s, %d);\n",
-							varName, target, index, arrayLength))
-					} else {
-						// Length unknown (might be parameter) - still use runtime function but with -1
-						// This will cause a runtime error rather than silent memory corruption
-						g.errors = append(g.errors, fmt.Sprintf("WARNING: array length not known for indexing %s (ID: %d) - bounds checking disabled, may cause memory corruption", target, inst.Operands[0].Value))
-						g.output.WriteString(fmt.Sprintf("  // WARNING: Array length unknown, bounds checking disabled\n"))
-						g.output.WriteString(fmt.Sprintf("  %s = %s[%s]; // UNSAFE: No bounds check\n", varName, target, index))
-					}
-				} else {
-					// For other types (float, bool, etc.), use direct indexing
-					arrayLength := -1
-					if inst.Operands[0].Kind == mir.OperandValue {
-						arrayOperandID := inst.Operands[0].Value
-						if length, ok := g.arrayLengths[arrayOperandID]; ok {
-							arrayLength = length
-						}
-					}
-					if arrayLength >= 0 {
-						// Use bounds checking
-						g.output.WriteString(fmt.Sprintf("  if (%s < 0 || %s >= %d) { fprintf(stderr, \"Array index out of bounds: %%d (length: %%d)\\n\", %s, %d); exit(1); }\n",
-							index, index, arrayLength, index, arrayLength))
-					}
-					g.output.WriteString(fmt.Sprintf("  %s = %s[%s];\n", varName, target, index))
+				// Array element (bounds-checked, see OMNI_SLICE_AT).
+				ct := g.arrayElemCType(inst.Operands[0], inst.Type)
+				g.output.WriteString(fmt.Sprintf("  %s = OMNI_SLICE_AT(%s, %s, %s);\n", varName, ct, target, index))
+				if inst.Type != "" && inst.Type != inferTypePlaceholder {
+					g.valueTypes[inst.ID] = inst.Type
 				}
 			}
 		}
 	case "array.init":
-		// Handle array literal initialization
-		// WARNING: Arrays are currently allocated on the stack, which means:
-		// - They cannot be returned from functions (dangling pointers)
-		// - They cannot be stored in longer-lived variables
-		// - They decay to pointers when passed around
-		// TODO: Implement heap allocation for arrays to support proper value semantics
-		if len(inst.Operands) == 0 {
-			// Empty array literal — emit as a pointer so the variable is
-			// reassignable (for loops that rebind through std.array.append),
-			// and length() sees 0 via arrayLengths.
+		// Array literal: a fresh heap buffer of exactly len(operands) elements.
+		{
 			varName := g.getVariableName(inst.ID)
-			g.arrayLengths[inst.ID] = 0
-			var elementTypeStr string
-			if strings.HasPrefix(inst.Type, "array<") && strings.HasSuffix(inst.Type, ">") {
-				elementTypeStr = inst.Type[6 : len(inst.Type)-1]
-			} else if strings.HasPrefix(inst.Type, "[]<") && strings.HasSuffix(inst.Type, ">") {
-				elementTypeStr = inst.Type[3 : len(inst.Type)-1]
-			}
-			if elementTypeStr == "" || elementTypeStr == inferTypePlaceholder || elementTypeStr == "<infer>" {
-				elementTypeStr = "int"
-			}
-			elementType := g.mapType(elementTypeStr)
-			if !g.isPrimitiveType(elementTypeStr) && !strings.Contains(elementTypeStr, "<") && !strings.Contains(elementTypeStr, "(") {
-				elementType = "omni_struct_t*"
-			}
-			g.output.WriteString(fmt.Sprintf("  // Empty array literal — reassignable pointer (len tracked as 0)\n"))
-			if g.declaredVariables[inst.ID] {
-				g.output.WriteString(fmt.Sprintf("  %s = NULL;\n", varName))
-			} else {
-				g.output.WriteString(fmt.Sprintf("  %s* %s = NULL;\n", elementType, varName))
-				g.declaredVariables[inst.ID] = true
+			elem, _ := arrayElem(inst.Type)
+			ct := g.elemCType(elem)
+			g.output.WriteString(fmt.Sprintf("  %s = omni_slice_new(%d, sizeof(%s));\n", varName, len(inst.Operands), ct))
+			for i, op := range inst.Operands {
+				g.output.WriteString(fmt.Sprintf("  ((%s*)%s.data)[%d] = %s;\n", ct, varName, i, g.getOperandValue(op)))
 			}
 			g.valueTypes[inst.ID] = inst.Type
-			return nil
-		}
-		if len(inst.Operands) > 0 {
-			varName := g.getVariableName(inst.ID)
-			arrayLength := len(inst.Operands)
-			// Store array length for later use in len() and bounds checking
-			g.arrayLengths[inst.ID] = arrayLength
-
-			// Extract element type from array type
-			var elementTypeStr string
-			if strings.HasPrefix(inst.Type, "array<") && strings.HasSuffix(inst.Type, ">") {
-				elementTypeStr = inst.Type[6 : len(inst.Type)-1] // Extract "int" from "array<int>"
-			} else if strings.HasPrefix(inst.Type, "[]<") && strings.HasSuffix(inst.Type, ">") {
-				elementTypeStr = inst.Type[3 : len(inst.Type)-1] // Extract "int" from "[]<int>"
-			} else {
-				elementTypeStr = inst.Type // fallback
-			}
-
-			// Check if element type is a struct (not a primitive)
-			isStruct := !g.isPrimitiveType(elementTypeStr) && !strings.Contains(elementTypeStr, "<") && !strings.Contains(elementTypeStr, "(")
-
-			if isStruct {
-				// For struct arrays, create array of pointers
-				elementType := "omni_struct_t*"
-				if g.returnedValues[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  %s* %s = malloc(sizeof(%s) * %d);\n", elementType, varName, elementType, arrayLength))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  // WARNING: Stack-allocated array, cannot be returned or stored long-term\n"))
-					g.output.WriteString(fmt.Sprintf("  %s %s[%d];\n", elementType, varName, arrayLength))
-				}
-				// Initialize each struct element
-				for i, op := range inst.Operands {
-					// Each operand should be a struct.init instruction result
-					// Get the variable name for this struct
-					structVar := g.getOperandValue(op)
-					g.output.WriteString(fmt.Sprintf("  %s[%d] = %s;\n", varName, i, structVar))
-				}
-			} else {
-				// For primitive types, create simple array
-				elementType := g.mapType(elementTypeStr) // Map "int" to "int32_t"
-				if g.returnedValues[inst.ID] {
-					// Returned from the function: allocate on the heap.
-					g.output.WriteString(fmt.Sprintf("  %s* %s = malloc(sizeof(%s) * %d);\n", elementType, varName, elementType, arrayLength))
-					for i, op := range inst.Operands {
-						g.output.WriteString(fmt.Sprintf("  %s[%d] = %s;\n", varName, i, g.getOperandValue(op)))
-					}
-				} else {
-					g.output.WriteString(fmt.Sprintf("  // WARNING: Stack-allocated array, cannot be returned or stored long-term\n"))
-					g.output.WriteString(fmt.Sprintf("  %s %s[] = {", elementType, varName))
-					for i, op := range inst.Operands {
-						if i > 0 {
-							g.output.WriteString(", ")
-						}
-						g.output.WriteString(g.getOperandValue(op))
-					}
-					g.output.WriteString("};\n")
-				}
-			}
 		}
 	case "map.init":
 		// Handle map initialization
@@ -2882,6 +2613,10 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			g.mapTypes[inst.ID] = inst.Type
 		}
 	case "struct.init":
+		if g.isValueStruct(inst.Type) {
+			g.emitValueStructInit(inst)
+			return nil
+		}
 		// Handle struct initialization
 		varName := g.getVariableName(inst.ID)
 		// Assign to already declared variable
@@ -3098,25 +2833,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 						default:
 							// Check for complex types
 							if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-								// Array type - extract element type
-								var elementTypeStr string
-								if strings.HasPrefix(fieldType, "array<") {
-									elementTypeStr = fieldType[6 : len(fieldType)-1]
-								} else if strings.HasPrefix(fieldType, "[]<") {
-									elementTypeStr = fieldType[3 : len(fieldType)-1]
-								}
-								elementTypeConstant := g.getOmniTypeConstant(elementTypeStr)
-								// Get array length if available
-								arrayLength := -1
-								if fieldValueOp.Kind == mir.OperandValue {
-									if length, ok := g.arrayLengths[fieldValueOp.Value]; ok {
-										arrayLength = length
-									}
-								}
-								if arrayLength < 0 {
-									arrayLength = 0 // Default to 0 if unknown
-								}
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_array_field(%s, \"%s\", %s, %s, %d);\n", varName, fieldName, fieldValue, elementTypeConstant, arrayLength))
+								// Arrays are stored as a boxed omni_slice_t header.
+								g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
 							} else if strings.HasPrefix(fieldType, "map<") {
 								// Map type
 								g.output.WriteString(fmt.Sprintf("  omni_struct_set_map_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
@@ -3188,25 +2906,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					default:
 						// Check for complex types
 						if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-							// Array type - extract element type
-							var elementTypeStr string
-							if strings.HasPrefix(fieldType, "array<") {
-								elementTypeStr = fieldType[6 : len(fieldType)-1]
-							} else if strings.HasPrefix(fieldType, "[]<") {
-								elementTypeStr = fieldType[3 : len(fieldType)-1]
-							}
-							elementTypeConstant := g.getOmniTypeConstant(elementTypeStr)
-							// Get array length if available
-							arrayLength := -1
-							if fieldValueOp.Kind == mir.OperandValue {
-								if length, ok := g.arrayLengths[fieldValueOp.Value]; ok {
-									arrayLength = length
-								}
-							}
-							if arrayLength < 0 {
-								arrayLength = 0 // Default to 0 if unknown
-							}
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_array_field(%s, \"%s\", %s, %s, %d);\n", varName, fieldName, fieldValue, elementTypeConstant, arrayLength))
+							// Arrays are stored as a boxed omni_slice_t header.
+							g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
 						} else if strings.HasPrefix(fieldType, "map<") {
 							// Map type
 							g.output.WriteString(fmt.Sprintf("  omni_struct_set_map_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
@@ -3225,6 +2926,20 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			}
 		}
 	case "member":
+		if len(inst.Operands) >= 2 && inst.ID != mir.InvalidValue {
+			base := inst.Operands[0]
+			if g.isValueStruct(g.operandType(base)) {
+				g.output.WriteString(fmt.Sprintf("  %s = %s.%s;\n", g.getVariableName(inst.ID), g.getOperandValue(base), inst.Operands[1].Literal))
+				if ft, ok := g.structFieldType(g.operandType(base), inst.Operands[1].Literal); ok {
+					g.valueTypes[inst.ID] = ft
+				}
+				return nil
+			}
+			if _, isArray := arrayElem(inst.Type); isArray {
+				g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_slice_field(%s, \"%s\");\n", g.getVariableName(inst.ID), g.getOperandValue(base), inst.Operands[1].Literal))
+				return nil
+			}
+		}
 		// Handle struct member access
 		if len(inst.Operands) >= 2 {
 			structVar := g.getOperandValue(inst.Operands[0])
@@ -3464,10 +3179,25 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", setFn, target, index, value))
 				}
 			} else {
-				g.output.WriteString(fmt.Sprintf("  %s[%s] = %s;\n", target, index, value))
+				ct := g.arrayElemCType(inst.Operands[0], g.operandType(inst.Operands[2]))
+				g.output.WriteString(fmt.Sprintf("  OMNI_SLICE_AT(%s, %s, %s) = %s;\n", ct, target, index, value))
 			}
 		}
 	case "member.assign":
+		if len(inst.Operands) >= 3 && g.isValueStruct(g.operandType(inst.Operands[0])) {
+			// The operand holds a struct value: update that copy only.
+			value := g.getOperandValue(inst.Operands[2])
+			g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", g.getOperandValue(inst.Operands[0]), inst.Operands[1].Literal, value))
+			if inst.ID != mir.InvalidValue {
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), value))
+			}
+			return nil
+		}
+		if len(inst.Operands) >= 3 && g.isArrayOperand(inst.Operands[2]) {
+			g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n",
+				g.getOperandValue(inst.Operands[0]), inst.Operands[1].Literal, g.getOperandValue(inst.Operands[2])))
+			return nil
+		}
 		// Handle struct field assignment: obj.field = value
 		if len(inst.Operands) >= 3 {
 			structVar := g.getOperandValue(inst.Operands[0])
@@ -4153,6 +3883,9 @@ func (g *CGenerator) generateTerminator(term *mir.Terminator, funcName string, o
 						delete(g.stringsToFree, term.Operands[0].Value)
 					}
 				}
+				if g.mapType(originalReturnType) == "void*" && g.isArrayOperand(term.Operands[0]) {
+					value = "omni_slice_box(" + value + ")" // array as `any`
+				}
 				g.output.WriteString(fmt.Sprintf("  return %s;\n", value))
 			}
 		} else {
@@ -4374,25 +4107,12 @@ func (g *CGenerator) mapType(omniType string) string {
 		return "omni_promise_t*"
 	}
 
-	// Handle array types: []<ElementType>
-	if strings.HasPrefix(omniType, "[]<") && strings.HasSuffix(omniType, ">") {
-		elementType := omniType[3 : len(omniType)-1]
-		// Handle <infer> element type
-		if elementType == "<infer>" || elementType == inferTypePlaceholder || elementType == "infer" {
-			elementType = "int"
-		}
-		// Arrays in C are represented as pointers to the element type
-		return g.mapType(elementType) + "*"
+	// Arrays ([]<T>, array<T>) are fat values {data, len, cap} (ADR-004).
+	if _, ok := arrayElem(omniType); ok {
+		return "omni_slice_t"
 	}
-	// Handle old array syntax: array<ElementType>
-	if strings.HasPrefix(omniType, "array<") && strings.HasSuffix(omniType, ">") {
-		elementType := omniType[6 : len(omniType)-1]
-		// Handle <infer> element type
-		if elementType == "<infer>" || elementType == inferTypePlaceholder || elementType == "infer" {
-			elementType = "int"
-		}
-		// Arrays in C are represented as pointers to the element type
-		return g.mapType(elementType) + "*"
+	if g.isValueStruct(omniType) {
+		return valueStructCType(omniType)
 	}
 
 	// Handle pointer types: *Type
@@ -6702,4 +6422,159 @@ func (g *CGenerator) writeGlobals() {
 	if len(g.module.Globals) > 0 {
 		g.output.WriteString("\n")
 	}
+}
+
+// arrayElem returns T for the array types "array<T>" and "[]<T>".
+func arrayElem(t string) (string, bool) {
+	t = strings.TrimSpace(t)
+	switch {
+	case strings.HasPrefix(t, "array<") && strings.HasSuffix(t, ">"):
+		return t[6 : len(t)-1], true
+	case strings.HasPrefix(t, "[]<") && strings.HasSuffix(t, ">"):
+		return t[3 : len(t)-1], true
+	}
+	return "", false
+}
+
+// elemCType is the C type of an array element of OmniLang type elem.
+func (g *CGenerator) elemCType(elem string) string {
+	if elem == "" || elem == inferTypePlaceholder || elem == "<infer>" || elem == "infer" {
+		return "int32_t"
+	}
+	return g.mapType(elem)
+}
+
+// arrayElemCType returns the C element type of the array operand op (falling
+// back to fallbackElem, the OmniLang element type, when op's type is unknown).
+func (g *CGenerator) arrayElemCType(op mir.Operand, fallbackElem string) string {
+	if elem, ok := arrayElem(g.operandType(op)); ok && elem != inferTypePlaceholder && elem != "<infer>" {
+		return g.elemCType(elem)
+	}
+	return g.elemCType(fallbackElem)
+}
+
+// isArrayOperand reports whether op is known to be an array.
+func (g *CGenerator) isArrayOperand(op mir.Operand) bool {
+	_, ok := arrayElem(g.operandType(op))
+	return ok
+}
+
+// valueStructCType is the C type of a value struct (ADR-004).
+func valueStructCType(name string) string { return "omni_s_" + name }
+
+// isValueStruct reports whether t names a struct declared by the program that
+// is lowered as a C struct with value semantics (ADR-004). Structs declared by
+// std modules (qualified names; several are backed by runtime handles), generic
+// structs and user structs whose name shadows a std struct keep the legacy
+// omni_struct_t* representation.
+func (g *CGenerator) isValueStruct(t string) bool {
+	if g.valueStructs == nil {
+		g.valueStructs = map[string]*mir.Struct{}
+		if g.module == nil {
+			return false
+		}
+		shadowed := map[string]bool{}
+		for _, st := range g.module.Structs {
+			if i := strings.LastIndex(st.Name, "."); i >= 0 {
+				shadowed[st.Name[i+1:]] = true
+			}
+		}
+		for i := range g.module.Structs {
+			st := &g.module.Structs[i]
+			if strings.Contains(st.Name, ".") || len(st.TypeParams) > 0 || shadowed[st.Name] || legacyStructNames[st.Name] {
+				continue
+			}
+			g.valueStructs[st.Name] = st
+		}
+	}
+	_, ok := g.valueStructs[strings.TrimSpace(t)]
+	return ok
+}
+
+// legacyStructNames are type names the backend maps to runtime handles.
+var legacyStructNames = map[string]bool{
+	"Server": true, "Handler": true, "Middleware": true, "Context": true,
+	"HTTPResponse": true, "HTTPRequest": true, "IPAddress": true, "URL": true,
+}
+
+// writeStructTypes emits the C definitions of the value structs: typedefs
+// first, then the definitions in dependency order (a struct field of struct
+// type needs the complete type).
+func (g *CGenerator) writeStructTypes() {
+	if g.module == nil {
+		return
+	}
+	var names []string
+	for _, st := range g.module.Structs {
+		if g.isValueStruct(st.Name) {
+			names = append(names, st.Name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	for _, n := range names {
+		g.output.WriteString(fmt.Sprintf("typedef struct %s %s;\n", valueStructCType(n), valueStructCType(n)))
+	}
+	done := map[string]bool{}
+	visiting := map[string]bool{}
+	var emit func(name string)
+	emit = func(name string) {
+		if done[name] || visiting[name] {
+			return
+		}
+		visiting[name] = true
+		st := g.valueStructs[name]
+		for _, f := range st.Fields {
+			if g.isValueStruct(f.Type) {
+				emit(f.Type)
+			}
+		}
+		g.output.WriteString(fmt.Sprintf("struct %s {\n", valueStructCType(name)))
+		if len(st.Fields) == 0 {
+			g.output.WriteString("  char _unused;\n")
+		}
+		for _, f := range st.Fields {
+			if strings.Contains(f.Type, ") -> ") {
+				g.output.WriteString("  " + g.mapFunctionTypeWithName(f.Type, f.Name) + ";\n")
+				continue
+			}
+			g.output.WriteString(fmt.Sprintf("  %s %s;\n", g.mapType(f.Type), f.Name))
+		}
+		g.output.WriteString("};\n")
+		visiting[name] = false
+		done[name] = true
+	}
+	for _, n := range names {
+		emit(n)
+	}
+	g.output.WriteString("\n")
+}
+
+// structFieldType returns the declared type of field in value struct st.
+func (g *CGenerator) structFieldType(st, field string) (string, bool) {
+	if !g.isValueStruct(st) {
+		return "", false
+	}
+	for _, f := range g.valueStructs[strings.TrimSpace(st)].Fields {
+		if f.Name == field {
+			return f.Type, true
+		}
+	}
+	return "", false
+}
+
+// emitValueStructInit lowers struct.init of a value struct: the variable is
+// zero-initialised, then every given field is assigned.
+func (g *CGenerator) emitValueStructInit(inst *mir.Instruction) {
+	varName := g.getVariableName(inst.ID)
+	g.output.WriteString(fmt.Sprintf("  %s = (%s){0};\n", varName, valueStructCType(inst.Type)))
+	start := 0
+	if len(inst.Operands)%2 == 1 {
+		start = 1 // leading struct type name
+	}
+	for i := start; i+1 < len(inst.Operands); i += 2 {
+		g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", varName, inst.Operands[i].Literal, g.getOperandValue(inst.Operands[i+1])))
+	}
+	g.valueTypes[inst.ID] = inst.Type
 }

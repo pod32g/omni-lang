@@ -3,20 +3,35 @@
 // a ring-buffer queue and an open-addressing int->int hash table.
 //
 // Arrays can only be created from literals (no `array<int>(n)`, no append),
-// so all buffers are fixed-size literals. Array element assignment is not
-// supported by the VM, so this project only runs on the C backend.
+// so all buffers are fixed-size literals. Arrays carry their length and share
+// their elements when copied; structs are values (ADR-004), so the stack and
+// queue operations return the updated struct.
 import std
 
-// Intended: pass the array alone and use len(a).
-// Workaround: len() of an array parameter returns -1 on the C backend, and
-// `for x in a` over a parameter runs exactly once on both backends, so the
-// element count is passed explicitly and loops are index-based.
-
-func to_int(b:bool):int {
-    if b {
-        return 1
+func show(label:string, a:array<int>) {
+    var s:string = label + " ["
+    for i:int = 0; i < len(a); i++ {
+        s = s + a[i]
+        if i < len(a) - 1 {
+            s = s + ", "
+        }
     }
-    return 0
+    std.io.println(s + "]")
+}
+
+func is_sorted(a:array<int>):bool {
+    for i:int = 1; i < len(a); i++ {
+        if a[i - 1] > a[i] {
+            return false
+        }
+    }
+    return true
+}
+
+func copy_into(src:array<int>, dst:array<int>) {
+    for i:int = 0; i < len(src); i++ {
+        dst[i] = src[i]
+    }
 }
 
 func swap(a:array<int>, i:int, j:int) {
@@ -25,85 +40,31 @@ func swap(a:array<int>, i:int, j:int) {
     a[j] = t
 }
 
-func show(label:string, a:array<int>, n:int) {
-    var s:string = label + " ["
-    var i:int = 0
-    while i < n {
-        s = s + a[i] + sep(i, n)
-        i = i + 1
-    }
-    std.io.println(s + "]")
-}
-
-func sep(i:int, n:int):string {
-    if i == n - 1 {
-        return ""
-    }
-    return ", "
-}
-
-func is_sorted(a:array<int>, n:int):bool {
-    var bad:int = 0
-    var i:int = 1
-    while i < n {
-        bad = bad + to_int(a[i - 1] > a[i])
-        i = i + 1
-    }
-    return bad == 0
-}
-
-func copy_into(src:array<int>, dst:array<int>, n:int) {
-    var i:int = 0
-    while i < n {
-        dst[i] = src[i]
-        i = i + 1
-    }
-}
-
 // ------------------------------------------------------- insertion sort
 
-// Intended: while j >= 0 && a[j] > key { a[j+1] = a[j]; j = j - 1 }
-// Workaround: && is not short-circuit, so a[-1] would be read; the guard is a
-// helper that returns early.
-func shifts_left(a:array<int>, j:int, key:int):bool {
-    if j < 0 {
-        return false
-    }
-    return a[j] > key
-}
-
-func insertion_sort(a:array<int>, n:int) {
-    var i:int = 1
-    while i < n {
+func insertion_sort(a:array<int>) {
+    for i:int = 1; i < len(a); i++ {
         let key:int = a[i]
         var j:int = i - 1
-        while shifts_left(a, j, key) {
+        while j >= 0 && a[j] > key {
             a[j + 1] = a[j]
             j = j - 1
         }
         a[j + 1] = key
-        i = i + 1
     }
 }
 
 // ------------------------------------------------------------ quicksort
 
 // Lomuto partition.
-// Intended:  if a[j] < pivot { i = i + 1; swap(a, i, j) }   then swap(a, i + 1, hi)
-// Workaround: `i` assigned inside the if and read after the loop is the MIR
-// rebinding bug: on C the read after the loop uses an uninitialised temporary
-// (v13 in the generated C), so swap() indexes garbage and the program dies
-// with SIGBUS. The update is made unconditional: element j is swapped with
-// slot i+1 only when it is smaller, otherwise with itself.
 func partition(a:array<int>, lo:int, hi:int):int {
     let pivot:int = a[hi]
     var i:int = lo - 1
-    var j:int = lo + 0
-    while j < hi {
-        let smaller:int = to_int(a[j] < pivot)
-        i = i + smaller
-        swap(a, i * smaller + j * (1 - smaller), j)
-        j = j + 1
+    for j:int = lo; j < hi; j++ {
+        if a[j] < pivot {
+            i = i + 1
+            swap(a, i, j)
+        }
     }
     swap(a, i + 1, hi)
     return i + 1
@@ -120,14 +81,10 @@ func quicksort(a:array<int>, lo:int, hi:int) {
 // ----------------------------------------------------------- merge sort
 
 // Merges a[lo..mid) and a[mid..hi) through tmp.
-// Intended: var i:int = lo, var k:int = lo, ... and later `k = lo`.
-// Workaround: `var k = lo` makes k an alias of the parameter lo (known MIR
-// bug), so after the first loop `k = lo` yields hi and the copy-back loop
-// never runs (the array comes back unmerged). `lo + 0` forces a copy.
 func merge(a:array<int>, tmp:array<int>, lo:int, mid:int, hi:int) {
-    var i:int = lo + 0
-    var j:int = mid + 0
-    var k:int = lo + 0
+    var i:int = lo
+    var j:int = mid
+    var k:int = lo
     while k < hi {
         if j >= hi || (i < mid && a[i] <= a[j]) {
             tmp[k] = a[i]
@@ -138,7 +95,7 @@ func merge(a:array<int>, tmp:array<int>, lo:int, mid:int, hi:int) {
         }
         k = k + 1
     }
-    k = lo + 0
+    k = lo
     while k < hi {
         a[k] = tmp[k]
         k = k + 1
@@ -157,9 +114,7 @@ func merge_sort(a:array<int>, tmp:array<int>, lo:int, hi:int) {
 
 // -------------------------------------------------------- binary search
 
-// Intended name: bsearch. Workaround: user functions are emitted unmangled in C,
-// so `bsearch` collides with <stdlib.h> and the C compile fails.
-func binary_search(a:array<int>, lo:int, hi:int, target:int):int {
+func bsearch(a:array<int>, lo:int, hi:int, target:int):int {
     if lo > hi {
         return -1
     }
@@ -168,84 +123,94 @@ func binary_search(a:array<int>, lo:int, hi:int, target:int):int {
         return mid
     }
     if a[mid] < target {
-        return binary_search(a, mid + 1, hi, target)
+        return bsearch(a, mid + 1, hi, target)
     }
-    return binary_search(a, lo, mid - 1, target)
+    return bsearch(a, lo, mid - 1, target)
 }
 
 // ---------------------------------------------------------------- stack
 
-// Intended: struct Stack { items:array<int>  top:int } with s.items[s.top] = v.
-// Workaround: on C an array-typed struct field is read back through
-// omni_struct_get_int_field (an int), so the C compile fails. The storage is
-// passed alongside the struct instead. (Field assignment itself works on C
-// only; the VM rejects member.assign.)
 struct Stack {
+    items:array<int>
     top:int
-    cap:int
 }
 
-func stack_push(s:Stack, items:array<int>, v:int):bool {
-    if s.top >= s.cap {
-        return false
+func stack_full(s:Stack):bool {
+    return s.top >= len(s.items)
+}
+
+func stack_push(s:Stack, v:int):Stack {
+    if !stack_full(s) {
+        s.items[s.top] = v
+        s.top = s.top + 1
     }
-    items[s.top] = v
-    s.top = s.top + 1
-    return true
+    return s
 }
 
-func stack_pop(s:Stack, items:array<int>):int {
+func stack_peek(s:Stack):int {
+    return s.items[s.top - 1]
+}
+
+func stack_pop(s:Stack):Stack {
     s.top = s.top - 1
-    return items[s.top]
+    return s
 }
 
 // ---------------------------------------------------------------- queue
 
 struct Queue {
+    items:array<int>
     head:int
     count:int
-    cap:int
 }
 
-func queue_push(q:Queue, items:array<int>, v:int):bool {
-    if q.count >= q.cap {
-        return false
+func queue_push(q:Queue, v:int):Queue {
+    if q.count < len(q.items) {
+        q.items[(q.head + q.count) % len(q.items)] = v
+        q.count = q.count + 1
     }
-    items[(q.head + q.count) % q.cap] = v
-    q.count = q.count + 1
-    return true
+    return q
 }
 
-func queue_pop(q:Queue, items:array<int>):int {
-    let v:int = items[q.head]
-    q.head = (q.head + 1) % q.cap
+func queue_front(q:Queue):int {
+    return q.items[q.head]
+}
+
+func queue_pop(q:Queue):Queue {
+    q.head = (q.head + 1) % len(q.items)
     q.count = q.count - 1
-    return v
+    return q
 }
 
 // ----------------------------------------------------------- hash table
 
 // Open addressing with linear probing; key 0 marks an empty slot.
-func slot_for(keys:array<int>, cap:int, key:int):int {
+struct Table {
+    keys:array<int>
+    vals:array<int>
+}
+
+func slot_for(t:Table, key:int):int {
+    let cap:int = len(t.keys)
     var h:int = (key * 31) % cap
     var probes:int = 0
-    while keys[h] != 0 && keys[h] != key && probes < cap {
+    while t.keys[h] != 0 && t.keys[h] != key && probes < cap {
         h = (h + 1) % cap
         probes = probes + 1
     }
     return h
 }
 
-func ht_put(keys:array<int>, vals:array<int>, cap:int, key:int, val:int) {
-    let h:int = slot_for(keys, cap, key)
-    keys[h] = key
-    vals[h] = val
+func ht_put(t:Table, key:int, val:int) {
+    let h:int = slot_for(t, key)
+    t.keys[h] = key
+    t.vals[h] = val
 }
 
-func ht_get(keys:array<int>, vals:array<int>, cap:int, key:int):int {
-    let h:int = slot_for(keys, cap, key)
-    if keys[h] == key {
-        return vals[h]
+func ht_get(t:Table, key:int):int {
+    let h:int = slot_for(t, key)
+    if t.keys[h] == key {
+        return t.vals[h]
     }
     return -1
 }
@@ -254,63 +219,65 @@ func ht_get(keys:array<int>, vals:array<int>, cap:int, key:int):int {
 
 func main():int {
     let original:array<int> = [38, 27, 43, 3, 9, 82, 10, -5, 27, 0, 64, 1]
-    let n:int = 12
-    show("input      ", original, n)
+    show("input      ", original)
 
     let a:array<int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    copy_into(original, a, n)
-    insertion_sort(a, n)
-    show("insertion  ", a, n)
-    std.io.println("  sorted: " + is_sorted(a, n))
+    copy_into(original, a)
+    insertion_sort(a)
+    show("insertion  ", a)
+    std.io.println("  sorted: " + is_sorted(a))
 
     let b:array<int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    copy_into(original, b, n)
-    quicksort(b, 0, n - 1)
-    show("quicksort  ", b, n)
-    std.io.println("  sorted: " + is_sorted(b, n))
+    copy_into(original, b)
+    quicksort(b, 0, len(b) - 1)
+    show("quicksort  ", b)
+    std.io.println("  sorted: " + is_sorted(b))
 
     let c:array<int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     let tmp:array<int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    copy_into(original, c, n)
-    merge_sort(c, tmp, 0, n)
-    show("merge sort ", c, n)
-    std.io.println("  sorted: " + is_sorted(c, n))
+    copy_into(original, c)
+    merge_sort(c, tmp, 0, len(c))
+    show("merge sort ", c)
+    std.io.println("  sorted: " + is_sorted(c))
 
-    std.io.println("search 43 -> " + binary_search(c, 0, n - 1, 43))
-    std.io.println("search -5 -> " + binary_search(c, 0, n - 1, -5))
-    std.io.println("search 7  -> " + binary_search(c, 0, n - 1, 7))
+    std.io.println("search 43 -> " + bsearch(c, 0, len(c) - 1, 43))
+    std.io.println("search -5 -> " + bsearch(c, 0, len(c) - 1, -5))
+    std.io.println("search 7  -> " + bsearch(c, 0, len(c) - 1, 7))
 
-    let stack_items:array<int> = [0, 0, 0]
-    var st:Stack = Stack{top: 0, cap: 3}
-    stack_push(st, stack_items, 1)
-    stack_push(st, stack_items, 2)
-    stack_push(st, stack_items, 3)
-    let full:bool = stack_push(st, stack_items, 4)
-    let p1:int = stack_pop(st, stack_items)
-    let p2:int = stack_pop(st, stack_items)
-    std.io.println("stack pops: " + p1 + " " + p2 + " (size " + st.top + ", push when full: " + full + ")")
+    var st:Stack = Stack{items: [0, 0, 0], top: 0}
+    st = stack_push(st, 1)
+    st = stack_push(st, 2)
+    st = stack_push(st, 3)
+    let pushed:bool = !stack_full(st)
+    st = stack_push(st, 4)
+    let p1:int = stack_peek(st)
+    st = stack_pop(st)
+    let p2:int = stack_peek(st)
+    st = stack_pop(st)
+    std.io.println("stack pops: " + p1 + " " + p2 + " (size " + st.top + ", push when full: " + pushed + ")")
 
-    let queue_items:array<int> = [0, 0, 0, 0]
-    var q:Queue = Queue{head: 0, count: 0, cap: 4}
-    queue_push(q, queue_items, 10)
-    queue_push(q, queue_items, 20)
-    queue_push(q, queue_items, 30)
-    let d1:int = queue_pop(q, queue_items)
-    queue_push(q, queue_items, 40)
-    queue_push(q, queue_items, 50)
-    let d2:int = queue_pop(q, queue_items)
-    let d3:int = queue_pop(q, queue_items)
+    var q:Queue = Queue{items: [0, 0, 0, 0], head: 0, count: 0}
+    q = queue_push(q, 10)
+    q = queue_push(q, 20)
+    q = queue_push(q, 30)
+    let d1:int = queue_front(q)
+    q = queue_pop(q)
+    q = queue_push(q, 40)
+    q = queue_push(q, 50)
+    let d2:int = queue_front(q)
+    q = queue_pop(q)
+    let d3:int = queue_front(q)
+    q = queue_pop(q)
     std.io.println("queue pops: " + d1 + " " + d2 + " " + d3 + " (size " + q.count + ")")
 
-    let keys:array<int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    let vals:array<int> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    ht_put(keys, vals, 16, 7, 49)
-    ht_put(keys, vals, 16, 23, 529)
-    ht_put(keys, vals, 16, 39, 1521)
-    ht_put(keys, vals, 16, 7, 50)
-    std.io.println("hash 7 -> " + ht_get(keys, vals, 16, 7))
-    std.io.println("hash 23 -> " + ht_get(keys, vals, 16, 23))
-    std.io.println("hash 39 -> " + ht_get(keys, vals, 16, 39))
-    std.io.println("hash 8 -> " + ht_get(keys, vals, 16, 8))
+    let t:Table = Table{keys: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vals: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}
+    ht_put(t, 7, 49)
+    ht_put(t, 23, 529)
+    ht_put(t, 39, 1521)
+    ht_put(t, 7, 50)
+    std.io.println("hash 7 -> " + ht_get(t, 7))
+    std.io.println("hash 23 -> " + ht_get(t, 23))
+    std.io.println("hash 39 -> " + ht_get(t, 39))
+    std.io.println("hash 8 -> " + ht_get(t, 8))
     return 0
 }
