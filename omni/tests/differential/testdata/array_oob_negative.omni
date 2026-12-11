@@ -1,6 +1,5 @@
 // A negative index is out of range too, also for writes.
 // exit: 101
-// known-issue(vm): the VM reports out-of-range indexing as an error (exit 1), not a panic
 func main():int {
     var xs:array<int> = [1, 2, 3]
     xs[0 - 1] = 5
