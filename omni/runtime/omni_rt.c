@@ -500,6 +500,35 @@ void omni_panic_div_zero(void) {
     exit(OMNI_PANIC_EXIT_CODE);
 }
 
+void omni_panic_index(int64_t index, int64_t length) {
+    fflush(stdout);
+    fprintf(stderr, "panic: index out of range [%lld] with length %lld\n", (long long)index, (long long)length);
+    exit(OMNI_PANIC_EXIT_CODE);
+}
+
+omni_slice_t omni_slice_new(int64_t len, size_t elem_size) {
+    omni_slice_t s = {NULL, 0, 0};
+    if (len <= 0) {
+        return s;
+    }
+    s.data = calloc((size_t)len, elem_size);
+    if (!s.data) {
+        fprintf(stderr, "panic: out of memory\n");
+        exit(OMNI_PANIC_EXIT_CODE);
+    }
+    s.len = len;
+    s.cap = len;
+    return s;
+}
+
+omni_slice_t* omni_slice_box(omni_slice_t s) {
+    omni_slice_t* boxed = malloc(sizeof(omni_slice_t));
+    if (boxed) {
+        *boxed = s;
+    }
+    return boxed;
+}
+
 double omni_fmod(double a, double b) {
     return fmod(a, b);
 }
@@ -3324,6 +3353,22 @@ void omni_struct_set_array_field(omni_struct_t* struct_ptr, const char* field_na
     field->next = struct_ptr->fields;
     struct_ptr->fields = field;
 }
+
+void omni_struct_set_slice_field(omni_struct_t* struct_ptr, const char* field_name, omni_slice_t value) {
+    omni_struct_set_array_field(struct_ptr, field_name, omni_slice_box(value), 0, 0);
+}
+
+omni_slice_t omni_struct_get_slice_field(omni_struct_t* struct_ptr, const char* field_name) {
+    omni_slice_t empty = {NULL, 0, 0};
+    if (!struct_ptr) return empty;
+    for (omni_struct_field_t* field = struct_ptr->fields; field; field = field->next) {
+        if (strcmp(field->name, field_name) == 0 && field->value_type == OMNI_TYPE_ARRAY && field->value) {
+            return *(omni_slice_t*)field->value;
+        }
+    }
+    return empty;
+}
+
 
 void omni_struct_set_map_field(omni_struct_t* struct_ptr, const char* field_name, omni_map_t* map_value) {
     if (!struct_ptr) return;

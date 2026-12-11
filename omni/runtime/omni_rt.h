@@ -71,6 +71,29 @@ static inline uint8_t omni_mod_u8(uint8_t a, uint8_t b) {
     return (uint8_t)(a % b);
 }
 
+// Arrays (ADR-004): a fat value {data, len, cap}. Copying the header shares
+// the element buffer (like Go slices). Element access is bounds-checked: an
+// out-of-range index panics with "panic: index out of range [i] with length
+// n" and exit status 101 (docs/spec/semantics.md).
+typedef struct omni_slice {
+    void* data;
+    int64_t len;
+    int64_t cap;
+} omni_slice_t;
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
+void omni_panic_index(int64_t index, int64_t length);
+omni_slice_t omni_slice_new(int64_t len, size_t elem_size);
+omni_slice_t* omni_slice_box(omni_slice_t s);
+
+static inline int64_t omni_slice_idx(omni_slice_t s, int64_t i) {
+    if ((uint64_t)i >= (uint64_t)s.len) omni_panic_index(i, s.len);
+    return i;
+}
+#define OMNI_SLICE_AT(T, s, i) (((T*)(s).data)[omni_slice_idx((s), (int64_t)(i))])
+
 // float/double -> integer: truncate toward zero, NaN -> 0, saturate when out of range.
 static inline int32_t omni_f64_to_i32(double f) {
     if (f != f) return 0;
@@ -581,6 +604,8 @@ void omni_struct_set_array_field(omni_struct_t* struct_ptr, const char* field_na
 void omni_struct_set_map_field(omni_struct_t* struct_ptr, const char* field_name, omni_map_t* map_value);
 void omni_struct_set_struct_field(omni_struct_t* struct_ptr, const char* field_name, omni_struct_t* struct_value);
 void omni_struct_set_null_field(omni_struct_t* struct_ptr, const char* field_name);
+void omni_struct_set_slice_field(omni_struct_t* struct_ptr, const char* field_name, omni_slice_t value);
+omni_slice_t omni_struct_get_slice_field(omni_struct_t* struct_ptr, const char* field_name);
 const char* omni_struct_get_string_field(omni_struct_t* struct_ptr, const char* field_name);
 int32_t omni_struct_get_int_field(omni_struct_t* struct_ptr, const char* field_name);
 double omni_struct_get_float_field(omni_struct_t* struct_ptr, const char* field_name);
