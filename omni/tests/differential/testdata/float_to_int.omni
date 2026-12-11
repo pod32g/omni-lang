@@ -1,0 +1,18 @@
+// Spec 3: float -> integer truncates toward zero, saturates, NaN -> 0.
+import std.io
+
+func main():int {
+    std.io.println((int)3.99)
+    std.io.println((int)-3.99)
+    std.io.println((int)3.0e10)
+    std.io.println((int)-3.0e10)
+    let z:float = 0.0
+    std.io.println((int)(z / z))
+    std.io.println((long)1.0e19)
+    std.io.println((long)-1.0e19)
+    std.io.println((byte)300.5)
+    std.io.println((byte)-5.0)
+    std.io.println((byte)200.9)
+    std.io.println((float)2147483647 + 1.0)
+    return 0
+}

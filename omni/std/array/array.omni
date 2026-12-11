@@ -22,7 +22,7 @@ func get<T>(arr:array<T>, index:int):T {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
     // Note: This will need to be implemented as a generic function
-    return arr[0]
+    return arr[index]
 }
 
 // set sets the element at the given index

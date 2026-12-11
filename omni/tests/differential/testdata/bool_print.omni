@@ -1,0 +1,17 @@
+// Spec 5: bool prints as true/false.
+import std.io
+
+func gt(a:int, b:int):bool {
+    return a > b
+}
+
+func main():int {
+    let t:bool = true
+    std.io.println(t)
+    std.io.println(!t)
+    std.io.println(3 < 2)
+    std.io.println(gt(3, 2))
+    std.io.println("b=" + t)
+    std.io.println((1.0 / 0.0) > 1e308)
+    return 0
+}

@@ -147,9 +147,35 @@ func main() {
 	}
 
 	if err := runProgram(program, programArgs, *backend, *optLevel, *verbose || *verboseAlt, *stats, *coverage, *coverageOutput); err != nil {
+		if code, ok := programExitCode(err); ok {
+			if cleanup != nil {
+				cleanup()
+			}
+			os.Exit(code)
+		}
 		logger.ErrorString(err.Error())
 		os.Exit(1)
 	}
+}
+
+// programExitCode maps the outcome of running a program to the process exit
+// status (docs/spec/semantics.md): main's int return value, std.os.exit's
+// argument, or vm.PanicExitCode after printing a runtime panic to stderr.
+func programExitCode(err error) (int, bool) {
+	var exitErr vm.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.Code & 0xff, true
+	}
+	var panicErr vm.PanicError
+	if errors.As(err, &panicErr) {
+		fmt.Fprintln(os.Stderr, panicErr.Error())
+		return vm.PanicExitCode, true
+	}
+	var procErr *exec.ExitError
+	if errors.As(err, &procErr) && procErr.ExitCode() >= 0 {
+		return procErr.ExitCode(), true
+	}
+	return 0, false
 }
 
 func showUsage() {
@@ -299,6 +325,7 @@ func runNative(program string, args []string, optLevel string, verbose bool, sta
 		Emit:         "exe",
 		DebugInfo:    false,
 		DebugModules: false,
+		Verbose:      verbose,
 	}
 
 	if verbose {

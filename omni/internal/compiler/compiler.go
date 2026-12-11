@@ -33,6 +33,8 @@ type Config struct {
 	Dump         string
 	DebugInfo    bool
 	DebugModules bool
+	// Verbose echoes the C compiler's output even when it succeeds.
+	Verbose bool
 	// Target is the target triple (empty = host). See internal/target.
 	Target string
 	// Freestanding selects the freestanding profile (no OS, no libc, no
@@ -679,21 +681,21 @@ func compileCBackend(cfg Config, emit string, mod *mir.Module) error {
 		return os.WriteFile(output, []byte(cCode), 0o644)
 	case "exe":
 		if cfg.DebugInfo {
-			return compileCToExecutableWithDebug(mod, output, cfg.OptLevel, cfg.InputPath)
+			return compileCToExecutableWithDebug(mod, output, cfg.OptLevel, cfg.InputPath, cfg.Verbose)
 		} else if cfg.OptLevel != "O0" {
-			return compileCToExecutableWithOpt(mod, output, cfg.OptLevel)
+			return compileCToExecutableWithOpt(mod, output, cfg.OptLevel, cfg.Verbose)
 		} else {
-			return compileCToExecutable(mod, output)
+			return compileCToExecutable(mod, output, cfg.Verbose)
 		}
 	case "asm":
-		return compileToAssembly(mod, output)
+		return compileToAssembly(mod, output, cfg.Verbose)
 	default:
 		return fmt.Errorf("c backend: emit option %q not supported", emit)
 	}
 }
 
 // compileCToExecutable compiles MIR to executable using C backend
-func compileCToExecutable(mod *mir.Module, outputPath string) error {
+func compileCToExecutable(mod *mir.Module, outputPath string, verbose bool) error {
 	// Generate C code
 	cCode, err := cbackend.GenerateC(mod)
 	if err != nil {
@@ -707,7 +709,7 @@ func compileCToExecutable(mod *mir.Module, outputPath string) error {
 	}
 
 	// Compile C code to executable
-	if err := compileCWrapper(cPath, outputPath); err != nil {
+	if err := compileCWrapper(cPath, outputPath, verbose); err != nil {
 		return fmt.Errorf("failed to compile C code: %w", err)
 	}
 
@@ -718,7 +720,7 @@ func compileCToExecutable(mod *mir.Module, outputPath string) error {
 }
 
 // compileCToExecutableWithOpt compiles MIR to optimized executable using C backend
-func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel string) error {
+func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel string, verbose bool) error {
 	// Generate optimized C code
 	cCode, err := cbackend.GenerateCOptimized(mod, optLevel)
 	if err != nil {
@@ -732,7 +734,7 @@ func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel st
 	}
 
 	// Compile C code to executable with optimization
-	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel); err != nil {
+	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel, verbose); err != nil {
 		return fmt.Errorf("failed to compile optimized C code: %w", err)
 	}
 
@@ -743,7 +745,7 @@ func compileCToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel st
 }
 
 // compileCToExecutableWithDebug compiles MIR to debug executable using C backend
-func compileCToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel string, sourceFile string) error {
+func compileCToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel string, sourceFile string, verbose bool) error {
 	// Generate C code with debug information
 	gen := cbackend.NewCGeneratorWithDebug(mod, optLevel, true, sourceFile)
 	cCode, err := gen.Generate()
@@ -771,7 +773,7 @@ func compileCToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel 
 	}
 
 	// Compile C code to executable with debug symbols
-	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel); err != nil {
+	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel, verbose); err != nil {
 		return fmt.Errorf("failed to compile C code with debug: %w", err)
 	}
 
@@ -803,7 +805,7 @@ func compileCraneliftBackend(cfg Config, emit string, mod *mir.Module) error {
 		}
 		return compileToExecutable(mod, output)
 	case "asm":
-		return compileToAssembly(mod, output)
+		return compileToAssembly(mod, output, false)
 	default:
 		return fmt.Errorf("unsupported emit format: %s", emit)
 	}
@@ -820,6 +822,7 @@ func compileToObjectWithOpt(mod *mir.Module, outputPath string, optLevel string)
 }
 
 func compileToExecutable(mod *mir.Module, outputPath string) error {
+	const verbose = false
 	// First compile to object file
 	objPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".o"
 	if err := compileToObject(mod, objPath); err != nil {
@@ -833,7 +836,7 @@ func compileToExecutable(mod *mir.Module, outputPath string) error {
 	}
 
 	// Compile the C wrapper with the runtime
-	if err := compileCWrapper(cPath, outputPath); err != nil {
+	if err := compileCWrapper(cPath, outputPath, verbose); err != nil {
 		return fmt.Errorf("failed to compile C wrapper: %w", err)
 	}
 
@@ -845,6 +848,7 @@ func compileToExecutable(mod *mir.Module, outputPath string) error {
 }
 
 func compileToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel string) error {
+	const verbose = false
 	// First compile to object file with optimization
 	objPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".o"
 	if err := compileToObjectWithOpt(mod, objPath, optLevel); err != nil {
@@ -858,7 +862,7 @@ func compileToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel str
 	}
 
 	// Compile the C wrapper with the runtime
-	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel); err != nil {
+	if err := compileCWrapperWithOpt(cPath, outputPath, optLevel, verbose); err != nil {
 		return fmt.Errorf("failed to compile C wrapper: %w", err)
 	}
 
@@ -870,6 +874,7 @@ func compileToExecutableWithOpt(mod *mir.Module, outputPath string, optLevel str
 }
 
 func compileToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel string, sourceFile string) error {
+	const verbose = false
 	// First compile to object file
 	objPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".o"
 	if err := compileToObject(mod, objPath); err != nil {
@@ -883,7 +888,7 @@ func compileToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel s
 	}
 
 	// Compile the C wrapper with the runtime and debug symbols
-	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel); err != nil {
+	if err := compileCWrapperWithDebug(cPath, outputPath, optLevel, verbose); err != nil {
 		return fmt.Errorf("failed to compile C wrapper: %w", err)
 	}
 
@@ -894,7 +899,7 @@ func compileToExecutableWithDebug(mod *mir.Module, outputPath string, optLevel s
 	return nil
 }
 
-func compileToAssembly(mod *mir.Module, outputPath string) error {
+func compileToAssembly(mod *mir.Module, outputPath string, verbose bool) error {
 	// First generate C code
 	cPath := strings.TrimSuffix(outputPath, filepath.Ext(outputPath)) + ".c"
 	if err := generateCWrapper(mod, cPath); err != nil {
@@ -902,7 +907,7 @@ func compileToAssembly(mod *mir.Module, outputPath string) error {
 	}
 
 	// Compile C to assembly
-	if err := compileCToAssembly(cPath, outputPath); err != nil {
+	if err := compileCToAssembly(cPath, outputPath, verbose); err != nil {
 		return fmt.Errorf("failed to compile C to assembly: %w", err)
 	}
 
@@ -912,7 +917,7 @@ func compileToAssembly(mod *mir.Module, outputPath string) error {
 	return nil
 }
 
-func compileCToAssembly(cPath, asmPath string) error {
+func compileCToAssembly(cPath, asmPath string, verbose bool) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
@@ -950,10 +955,7 @@ func compileCToAssembly(cPath, asmPath string) error {
 		runtimeArgs = append(runtimeArgs, "-DARCH_ARM64")
 	}
 
-	cmd := exec.Command("gcc", runtimeArgs...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runCC(runtimeArgs, verbose); err != nil {
 		return fmt.Errorf("runtime assembly compilation failed: %w", err)
 	}
 
@@ -984,10 +986,7 @@ func compileCToAssembly(cPath, asmPath string) error {
 		mainArgs = append(mainArgs, "-DARCH_ARM64")
 	}
 
-	cmd = exec.Command("gcc", mainArgs...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runCC(mainArgs, verbose); err != nil {
 		return fmt.Errorf("main assembly compilation failed: %w", err)
 	}
 
@@ -997,7 +996,7 @@ func compileCToAssembly(cPath, asmPath string) error {
 	return nil
 }
 
-func compileCWrapperWithOpt(cPath, outputPath string, optLevel string) error {
+func compileCWrapperWithOpt(cPath, outputPath string, optLevel string, verbose bool) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
@@ -1051,17 +1050,14 @@ func compileCWrapperWithOpt(cPath, outputPath string, optLevel string) error {
 		args = append(args, "-DARCH_ARM64")
 	}
 
-	cmd := exec.Command("gcc", args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runCC(args, verbose); err != nil {
 		return fmt.Errorf("c compilation failed: %w", err)
 	}
 
 	return nil
 }
 
-func compileCWrapperWithDebug(cPath, outputPath string, optLevel string) error {
+func compileCWrapperWithDebug(cPath, outputPath string, optLevel string, verbose bool) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
@@ -1116,10 +1112,7 @@ func compileCWrapperWithDebug(cPath, outputPath string, optLevel string) error {
 		args = append(args, "-DARCH_ARM64")
 	}
 
-	cmd := exec.Command("gcc", args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runCC(args, verbose); err != nil {
 		return fmt.Errorf("c compilation with debug failed: %w", err)
 	}
 
@@ -1168,7 +1161,7 @@ func generateCWrapperWithDebug(mod *mir.Module, cPath string, optLevel string, d
 	return nil
 }
 
-func compileCWrapper(cPath, outputPath string) error {
+func compileCWrapper(cPath, outputPath string, verbose bool) error {
 	// Find the runtime directory
 	runtimeDir := findRuntimeDir()
 	if runtimeDir == "" {
@@ -1206,10 +1199,7 @@ func compileCWrapper(cPath, outputPath string) error {
 		args = append(args, "-DARCH_ARM64")
 	}
 
-	cmd := exec.Command("gcc", args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := runCC(args, verbose); err != nil {
 		return fmt.Errorf("c compilation failed: %w", err)
 	}
 
@@ -1385,4 +1375,17 @@ func defaultOutputPath(input, emit string) string {
 	default:
 		return base + ".out"
 	}
+}
+
+// runCC invokes the C compiler. Extra flags from the OMNI_CFLAGS environment
+// variable are appended (e.g. OMNI_CFLAGS="-fsanitize=address,undefined").
+// The compiler's output is captured and only shown when compilation fails or
+// verbose is set.
+func runCC(args []string, verbose bool) error {
+	args = append(args, strings.Fields(os.Getenv("OMNI_CFLAGS"))...)
+	out, err := exec.Command("gcc", args...).CombinedOutput()
+	if err != nil || verbose {
+		os.Stderr.Write(out)
+	}
+	return err
 }

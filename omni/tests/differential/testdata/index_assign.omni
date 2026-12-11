@@ -1,0 +1,26 @@
+// Element assignment on arrays (shared by reference) and maps (VM lacked
+// index.assign; C called the nonexistent omni_map_set_*).
+import std.io
+
+func fill(xs:array<int>, v:int) {
+    xs[0] = v
+}
+
+func main():int {
+    let a:array<int> = [5, 2, 9]
+    a[1] = 7
+    fill(a, 11)
+    std.io.println(a[0] + a[1] + a[2])
+    let m:map<string,int> = {"a": 1}
+    m["k"] = 3
+    m["a"] = m["a"] + 40
+    std.io.println(m["k"])
+    std.io.println(m["a"])
+    let s:array<string> = ["x", "y"]
+    s[1] = "z"
+    std.io.println(s[0] + s[1])
+    let f:array<float> = [1.5, 2.5]
+    f[0] = f[0] * 2.0
+    std.io.println(f[0] + f[1])
+    return 0
+}

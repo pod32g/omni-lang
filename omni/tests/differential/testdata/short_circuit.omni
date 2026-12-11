@@ -1,0 +1,24 @@
+// Spec 7: && and || short-circuit.
+import std.io
+
+func side(x:int):bool {
+    std.io.println("side effect")
+    return x > 0
+}
+
+func main():int {
+    let f:bool = false
+    if f && side(1) {
+        std.io.println("then")
+    }
+    let t:bool = true
+    if t || side(2) {
+        std.io.println("or-then")
+    }
+    let a:int = 10
+    let b:int = 0
+    if b != 0 && a / b > 1 {
+        std.io.println("div")
+    }
+    return 0
+}

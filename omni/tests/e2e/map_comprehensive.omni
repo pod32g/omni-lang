@@ -1,3 +1,5 @@
+import std.io
+
 func main():int {
     let scores: map<string, int> = {"alice": 95, "bob": 87, "charlie": 92}
     
@@ -12,5 +14,6 @@ func main():int {
     // Calculate total
     let total: int = alice_score + bob_score + charlie_score + dave_score
     
-    return total
+    std.io.println(total)
+    return 0
 }

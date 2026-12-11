@@ -1,0 +1,11 @@
+// A variable assigned in an if/else branch keeps its value after the branch.
+// exit: 10
+func main():int {
+    var x:int = 0
+    if true {
+        x = 10
+    } else {
+        x = 20
+    }
+    return x
+}

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,16 +13,8 @@ import (
 
 func TestHelloWorld(t *testing.T) {
 	testFile := "hello_world.omni"
-	expected := "42"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 42)
 
 	// Test MIR generation
 	if err := runCompiler(testFile, "vm", "mir", ""); err != nil {
@@ -40,58 +33,26 @@ func TestHelloWorld(t *testing.T) {
 
 func TestArithmetic(t *testing.T) {
 	testFile := "arithmetic.omni"
-	expected := "72" // 15 + 5 + 50 + 2 = 72: 10+5=15, 10-5=5, 10*5=50, 10/5=2, 15+5+50+2=72
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 72)
 }
 
 func TestConditional(t *testing.T) {
 	testFile := "conditional.omni"
-	expected := "1"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 1)
 }
 
 func TestLoop(t *testing.T) {
 	testFile := "loop.omni"
-	expected := "15" // 5 * 3
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 15)
 }
 
 func TestForClassic(t *testing.T) {
 	testFile := "for_classic.omni"
-	expected := "10" // 0 + 1 + 2 + 3 + 4 = 10
 
-	// Test C backend execution
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 10)
 
 	// Test MIR generation
 	if err := runCompiler(testFile, "vm", "mir", ""); err != nil {
@@ -101,16 +62,8 @@ func TestForClassic(t *testing.T) {
 
 func TestForRange(t *testing.T) {
 	testFile := "for_range.omni"
-	expected := "15" // 1 + 2 + 3 + 4 + 5 = 15
 
-	// Test C backend execution
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 15)
 
 	// Test MIR generation
 	if err := runCompiler(testFile, "vm", "mir", ""); err != nil {
@@ -120,119 +73,115 @@ func TestForRange(t *testing.T) {
 
 func TestForNested(t *testing.T) {
 	testFile := "for_nested.omni"
-	expected := "9" // (0+0) + (0+1) + (1+0) + (1+1) + (2+0) + (2+1) = 0+1+1+2+2+3 = 9
 
-	// Test C backend execution
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 9)
 }
 
 func TestForEmpty(t *testing.T) {
 	testFile := "for_empty.omni"
-	expected := "0" // Empty loop should return 0
 
-	// Test C backend execution
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 0)
 }
 
-func runVM(testFile string) (string, error) {
-	// Get the directory where the test files are located
-	// Use the directory containing the test file
+// progResult is what a program run produces: its stdout and exit status.
+// Per docs/spec/semantics.md main's int return value is the exit status and
+// nothing else is printed on the program's behalf.
+type progResult struct {
+	stdout string
+	exit   int
+}
 
-	// Get absolute path to the test file
+var libEnv = []string{
+	"DYLD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix",
+	"LD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix",
+}
+
+// runProg runs cmd and returns its stdout and exit status. A non-zero exit
+// status is not an error; failing to start or being killed by a signal is.
+func runProg(cmd *exec.Cmd) (progResult, error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	res := progResult{stdout: strings.TrimSuffix(stdout.String(), "\n")}
+	if err != nil {
+		exitErr, ok := err.(*exec.ExitError)
+		if !ok || exitErr.ExitCode() < 0 {
+			return res, fmt.Errorf("%w\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+		}
+		res.exit = exitErr.ExitCode()
+	}
+	return res, nil
+}
+
+func runVM(testFile string) (progResult, error) {
 	absTestFile, err := filepath.Abs(testFile)
 	if err != nil {
-		return "", fmt.Errorf("failed to get absolute path for test file: %v", err)
+		return progResult{}, fmt.Errorf("failed to get absolute path for test file: %v", err)
 	}
-
-	// Debug: Check if file exists
 	if _, err := os.Stat(absTestFile); os.IsNotExist(err) {
-		return "", fmt.Errorf("test file does not exist: %s (working directory: %s)", absTestFile, func() string {
-			wd, _ := os.Getwd()
-			return wd
-		}())
+		return progResult{}, fmt.Errorf("test file does not exist: %s", absTestFile)
 	}
-
 	cmd := exec.Command("../../bin/omnir", absTestFile)
-	// Set the working directory to tests/e2e so relative paths work correctly
 	cmd.Dir = "."
-	// Set library path for VM execution (DYLD_LIBRARY_PATH on macOS, LD_LIBRARY_PATH on Linux)
-	cmd.Env = append(os.Environ(), "DYLD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix")
-	cmd.Env = append(cmd.Env, "LD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%w\nOutput: %s", err, string(output))
-	}
-	// Remove trailing newline
-	result := string(output)
-	if len(result) > 0 && result[len(result)-1] == '\n' {
-		result = result[:len(result)-1]
-	}
-	return result, nil
+	cmd.Env = append(os.Environ(), libEnv...)
+	return runProg(cmd)
 }
 
-func runCBackend(testFile string) (string, error) {
-	// Get the directory where the test files are located
-	// Use the directory containing the test file
-
-	// Compile with C backend using the built binary
+func runCBackend(testFile string) (progResult, error) {
 	compileCmd := exec.Command("../../bin/omnic", "-backend", "c", "-emit", "exe", testFile)
-	// Set the working directory to tests/e2e so relative paths work correctly
 	compileCmd.Dir = "."
-	// Set environment variables for compilation
-	compileCmd.Env = append(os.Environ(), "DYLD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix")
-	compileCmd.Env = append(compileCmd.Env, "LD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix")
+	compileCmd.Env = append(os.Environ(), libEnv...)
 	compileCmd.Env = append(compileCmd.Env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
 	compileOutput, err := compileCmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("compilation failed: %v\nOutput: %s", err, string(compileOutput))
+		return progResult{}, fmt.Errorf("compilation failed: %v\nOutput: %s", err, string(compileOutput))
 	}
 
-	// Run the compiled executable (it's created in the same directory as the source file)
-	executableName := testFile[:len(testFile)-5] // Remove .omni extension
-	runCmd := exec.Command("./" + executableName)
-	// Set the working directory to tests/e2e so relative paths work correctly
+	// The executable is created next to the source file.
+	executable := strings.TrimSuffix(testFile, ".omni")
+	defer os.Remove(executable)
+	runCmd := exec.Command("./" + executable)
 	runCmd.Dir = "."
+	runCmd.Env = append(os.Environ(), libEnv...)
+	return runProg(runCmd)
+}
 
-	// Set environment variables to find the runtime library
-	runCmd.Env = append(os.Environ(), "DYLD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix")
-	runCmd.Env = append(runCmd.Env, "LD_LIBRARY_PATH=../../native/clift/target/release:../../runtime/posix")
-	runCmd.Env = append(runCmd.Env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
-
-	output, err := runCmd.Output()
-
-	// Always try to parse stdout first, regardless of exit code
-	result := string(output)
-	// Look for "OmniLang program result: X" pattern
-	lines := strings.Split(result, "\n")
-	for _, line := range lines {
-		if strings.HasPrefix(line, "OmniLang program result: ") {
-			return strings.TrimSpace(line[len("OmniLang program result: "):]), nil
-		}
+// expectExit runs testFile on the given backend ("vm" or "c") and checks that
+// it exits with status want (want is taken modulo 256 like the OS does).
+func expectExit(t *testing.T, backend, testFile string, want int) {
+	t.Helper()
+	res := run(t, backend, testFile)
+	if res.exit != want&0xff {
+		t.Errorf("%s: %s: expected exit status %d, got %d (stdout %q)", backend, testFile, want&0xff, res.exit, res.stdout)
 	}
+}
 
-	// If no stdout result found, check if it's an exit error with a non-zero code
+// expectStdout runs testFile on the given backend and checks that it prints
+// want (trailing newline trimmed) and exits with status 0.
+func expectStdout(t *testing.T, backend, testFile string, want string) {
+	t.Helper()
+	res := run(t, backend, testFile)
+	if res.stdout != want || res.exit != 0 {
+		t.Errorf("%s: %s: expected stdout %q (exit 0), got %q (exit %d)", backend, testFile, want, res.stdout, res.exit)
+	}
+}
+
+func run(t *testing.T, backend, testFile string) progResult {
+	t.Helper()
+	var (
+		res progResult
+		err error
+	)
+	if backend == "vm" {
+		res, err = runVM(testFile)
+	} else {
+		res, err = runCBackend(testFile)
+	}
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			// For OmniLang programs, the exit code is the return value
-			// So we should treat this as success and extract the exit code
-			return fmt.Sprintf("%d", exitErr.ExitCode()), nil
-		}
-		return "", fmt.Errorf("execution failed: %v", err)
+		t.Fatalf("%s execution of %s failed: %v", backend, testFile, err)
 	}
-
-	return "", fmt.Errorf("could not find program result in output: %s", result)
+	return res
 }
 
 func runCompiler(testFile, backend, emit, output string) error {
@@ -258,495 +207,192 @@ func runCompiler(testFile, backend, emit, output string) error {
 // Array tests (both VM and C backends now supported!)
 func TestArrayBasic(t *testing.T) {
 	testFile := "array_basic.omni"
-	expected := "20" // numbers[1] where numbers = [10, 20, 30]
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 20)
 
-	// Test C backend
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 20)
 }
 
 func TestArrayArithmetic(t *testing.T) {
 	testFile := "array_arithmetic.omni"
-	expected := "45" // 5 + 15 + 25 = 45
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 45)
 
-	// Test C backend
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 45)
 }
 
 func TestArrayStrings(t *testing.T) {
 	testFile := "array_strings.omni"
-	expected := "42" // Should return 42 if string comparisons work
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 42)
 
-	// Test C backend
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 42)
 }
 
 func TestArrayLen(t *testing.T) {
 	testFile := "array_len.omni"
-	expected := "5" // len([1, 2, 3, 4, 5]) = 5
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 5)
 
-	// Test C backend
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 5)
 }
 
 func TestArrayMethod(t *testing.T) {
 	testFile := "array_method.omni"
-	expected := "5" // numbers.len() where numbers = [1, 2, 3, 4, 5]
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 5)
 
-	// Test C backend
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 5)
 }
 
 func TestMapBasic(t *testing.T) {
 	testFile := "map_basic.omni"
-	expected := "95" // scores["alice"] where scores = {"alice": 95, "bob": 87, "charlie": 92}
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 95)
 
-	// Test C backend (with placeholder implementation)
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 95)
 }
 
 func TestMapComprehensive(t *testing.T) {
 	testFile := "map_comprehensive.omni"
-	expectedVM := "274" // 95 + 87 + 92 + 0 = 274
-	expectedC := "274"  // 95 + 87 + 92 + 0 = 274 (real map implementation)
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expectedVM {
-		t.Errorf("VM: expected %s, got %s", expectedVM, result)
-	}
+	expectStdout(t, "vm", testFile, "274")
 
-	// Test C backend (with placeholder implementation)
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expectedC {
-		t.Errorf("C backend: expected %s, got %s", expectedC, result)
-	}
+	expectStdout(t, "c", testFile, "274")
 }
 
 func TestStructBasic(t *testing.T) {
 	testFile := "struct_basic.omni"
-	expected := "10" // p.x where p = Point{x: 10, y: 20}
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 10)
 
-	// Test C backend (with placeholder implementation)
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 10)
 }
 
 func TestStructComprehensive(t *testing.T) {
 	testFile := "struct_comprehensive.omni"
-	expectedVM := "30" // 10 + 20 = 30
-	expectedC := "30"  // 10 + 20 = 30 (real struct implementation)
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expectedVM {
-		t.Errorf("VM: expected %s, got %s", expectedVM, result)
-	}
+	expectExit(t, "vm", testFile, 30)
 
-	// Test C backend (with placeholder implementation)
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expectedC {
-		t.Errorf("C backend: expected %s, got %s", expectedC, result)
-	}
+	expectExit(t, "c", testFile, 30)
 }
 
 func TestPhiLoop(t *testing.T) {
 	testFile := "phi_test.omni"
-	expected := "3" // 0 + 1 + 2 = 3
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 3)
 
-	// Test C backend
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 3)
 }
 
 func TestPhiManual(t *testing.T) {
 	testFile := "phi_manual.omni"
-	expected := "3" // 0 + 1 + 2 = 3
 
-	// Test VM backend
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("VM: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "vm", testFile, 3)
 
-	// Test C backend
-	result, err = runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 3)
 }
 
 func TestModulo(t *testing.T) {
 	testFile := "modulo_test.omni"
-	expected := "1" // 10 % 3 = 1
 
-	// Test C backend (VM backend has issues with neg/not instructions)
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 1)
 }
 
 func TestNegation(t *testing.T) {
 	testFile := "negation_test.omni"
-	expected := "-5" // -5 = -5
 
-	// Test C backend (VM backend has issues with neg/not instructions)
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "c", testFile, "-5")
 }
 
 func TestLogicalNot(t *testing.T) {
 	testFile := "logical_not_test.omni"
-	expected := "0" // !true = false = 0
 
-	// Test C backend (VM backend has issues with neg/not instructions)
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 0)
 }
 
 func TestLogicalAnd(t *testing.T) {
 	testFile := "logical_and_test.omni"
-	expected := "0" // true && false = false = 0
 
-	// Test C backend (VM backend has issues with neg/not instructions)
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 0)
 }
 
 func TestLogicalOr(t *testing.T) {
 	testFile := "logical_or_test.omni"
-	expected := "1" // true || false = true = 1
 
-	// Test C backend (VM backend has issues with neg/not instructions)
-	result, err := runCBackend(testFile)
-	if err != nil {
-		t.Fatalf("C backend execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("C backend: expected %s, got %s", expected, result)
-	}
+	expectExit(t, "c", testFile, 1)
 }
 
 // New Features Tests
 
 func TestStringOperations(t *testing.T) {
 	testFile := "new_features/test_string_operations_comprehensive.omni"
-	expected := "String length: 13\nConcatenation: Hello, World!\nSubstring (0,5): Hello\nChar at 0: 72\nStarts with 'Hello': true\nEnds with 'World!': true\nContains 'World': true\nIndex of 'World': 7\nLast index of 'l': 10\nTrim result: 'Hello World'\nTo upper: HELLO, WORLD!\nTo lower: hello, world!\nString equals: true\nString compare (Apple vs Banana): -1\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "String length: 13\nConcatenation: Hello, World!\nSubstring (0,5): Hello\nChar at 0: H\nStarts with 'Hello': true\nEnds with 'World!': true\nContains 'World': true\nIndex of 'World': 7\nLast index of 'l': 10\nTrim result: 'Hello World'\nTo upper: HELLO, WORLD!\nTo lower: hello, world!\nString equals: true\nString compare (Apple vs Banana): -1")
 }
 
 func TestMathUtilities(t *testing.T) {
 	testFile := "new_features/test_math_utilities.omni"
-	expected := "Math and utilities test passed\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "Math and utilities test passed")
 }
 
 func TestFileIO(t *testing.T) {
 	testFile := "new_features/test_file_comprehensive.omni"
-	expected := "File exists: 0\nFile size: 0\nFile open handle: 0\nBytes written: 0\nFile close result: 0\nFile exists after write: 0\nFile size after write: 0\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "File exists: 0\nFile size: 0\nFile open handle: 0\nBytes written: 0\nFile close result: 0\nFile exists after write: 0\nFile size after write: 0")
 }
 
 func TestBitwiseOperations(t *testing.T) {
 	testFile := "new_features/test_bitwise_ops.omni"
-	expected := "12 & 10 = 8\n12 | 10 = 14\n12 ^ 10 = 6\n12 << 2 = 48\n12 >> 2 = 3\n~12 = -13\n(12 & 10) | 1 = 9\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "12 & 10 = 8\n12 | 10 = 14\n12 ^ 10 = 6\n12 << 2 = 48\n12 >> 2 = 3\n~12 = -13\n(12 & 10) | 1 = 9")
 }
 
 func TestTypeCasting(t *testing.T) {
 	testFile := "new_features/test_type_casting_comprehensive.omni"
-	expected := "int to float: 42\nfloat to int: 3\nint to string: 42\nfloat to string: 3.14\nbool to string: true\nstring to int: 123\nstring to float: 3.14\nstring to bool: true\nnested cast (float)(int)3.99: 3\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "int to float: 42\nfloat to int: 3\nint to string: 42\nfloat to string: 3.14\nbool to string: true\nstring to int: 123\nstring to float: 3.14\nstring to bool: true\nnested cast (float)(int)3.99: 3")
 }
 
 func TestLexicalPrimitives(t *testing.T) {
 	testFile := "new_features/test_lexical_primitives.omni"
-	expected := "Null literal test passed\nHex 0xFF: 255\nHex 0x1A: 26\nHex 0x10_00: 4096\nBinary 0b1010: 10\nBinary 0b1111_0000: 240\nBinary 0b1: 1\nScientific 1.0e5: 100000\nScientific 2.5e-3: 0.0025\nScientific 1.23E+2: 123\nMixed sum: 100265\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "Null literal test passed\nHex 0xFF: 255\nHex 0x1A: 26\nHex 0x10_00: 4096\nBinary 0b1010: 10\nBinary 0b1111_0000: 240\nBinary 0b1: 1\nScientific 1.0e5: 100000\nScientific 2.5e-3: 0.0025\nScientific 1.23E+2: 123\nMixed sum: 100265")
 }
 
 func TestControlFlow(t *testing.T) {
 	testFile := "new_features/test_control_flow.omni"
-	expected := "Testing while loop:\n  i = 0\n  i = 1\n  i = 2\n  i = 3\n  i = 4\nTesting break:\n  j = 0\n  j = 1\n  j = 2\nTesting continue:\n  k = 1\n  k = 2\n  k = 4\n  k = 5\nTesting break in while loop:\n  m = 0\n  m = 1\n  m = 2\n  m = 3\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "Testing while loop:\n  i = 0\n  i = 1\n  i = 2\n  i = 3\n  i = 4\nTesting break:\n  j = 0\n  j = 1\n  j = 2\nTesting continue:\n  k = 1\n  k = 2\n  k = 4\n  k = 5\nTesting break in while loop:\n  m = 0\n  m = 1\n  m = 2\n  m = 3")
 }
 
 func TestVariableShadowing(t *testing.T) {
 	testFile := "new_features/test_variable_shadowing.omni"
-	expected := "Level 0 x: 1\nLevel 1 x: 2\nLevel 2 x: 3\nLevel 1 x after inner block: 2\nLevel 0 x after all blocks: 1\nOuter name: outer\nInner name (int): 42\nOuter name after block: outer\nInner mutable: 200\nInner mutable after assignment: 300\nOuter immutable: 100\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "Level 0 x: 1\nLevel 1 x: 2\nLevel 2 x: 3\nLevel 1 x after inner block: 2\nLevel 0 x after all blocks: 1\nOuter name: outer\nInner name (int): 42\nOuter name after block: outer\nInner mutable: 200\nInner mutable after assignment: 300\nOuter immutable: 100")
 }
 
 func TestFirstClassFunctions(t *testing.T) {
 	testFile := "new_features/test_first_class_complete.omni"
-	expected := "15\n50\n12\n7\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "15\n50\n12\n7")
 }
 
 func TestCollectionsOperations(t *testing.T) {
 	testFile := "new_features/test_collections_operations.omni"
-	expected := "Collections operations test passed\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "Collections operations test passed")
 }
 
 func TestArrayOperations(t *testing.T) {
 	testFile := "new_features/test_array_operations.omni"
-	expected := "Array length: 5\nFirst element: 1\nThird element: 3\nSecond element: 2\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "Array length: 5\nFirst element: 1\nThird element: 3\nSecond element: 2")
 }
 
 func TestErrorAssertions(t *testing.T) {
 	testFile := "new_features/test_errors_assertions.omni"
-	expected := "Errors and assertions test passed\n0"
 
-	// Test VM execution
-	result, err := runVM(testFile)
-	if err != nil {
-		t.Fatalf("VM execution failed: %v", err)
-	}
-	if result != expected {
-		t.Errorf("Expected %s, got %s", expected, result)
-	}
+	expectStdout(t, "vm", testFile, "Errors and assertions test passed")
 }

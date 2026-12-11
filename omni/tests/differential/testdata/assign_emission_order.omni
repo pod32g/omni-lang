@@ -1,0 +1,17 @@
+// C backend bug (fixed): a value read in a block emitted before the block
+// containing the assignment read an uninitialized C variable.
+import std.io
+
+func main():int {
+    var x:int = 1
+    var i:int = 0
+    while i < 3 {
+        if i == 1 {
+            std.io.println("one")
+        }
+        x = x * 10
+        i = i + 1
+    }
+    std.io.println(x)
+    return 0
+}

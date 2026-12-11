@@ -1,0 +1,5 @@
+// Spec 6: main's int result is the exit status (low 8 bits); nothing extra is printed.
+// exit: 44
+func main():int {
+    return 300
+}

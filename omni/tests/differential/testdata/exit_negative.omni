@@ -1,0 +1,5 @@
+// Spec 6: a negative result keeps its low 8 bits.
+// exit: 255
+func main():int {
+    return -1
+}

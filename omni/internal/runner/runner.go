@@ -60,7 +60,10 @@ func ExecuteOpt(path string, args []string, verbose bool, optLevel string) (vm.R
 	return result, nil
 }
 
-// Run wraps Execute and prints the result to stdout for CLI usage.
+// Run wraps Execute for CLI usage. Nothing is printed on behalf of the
+// program: an int returned from main becomes the process exit status, reported
+// as a vm.ExitError when non-zero. Runtime panics are returned as
+// vm.PanicError. See docs/spec/semantics.md.
 func Run(path string, args []string, verbose bool) error {
 	return RunOpt(path, args, verbose, "O0")
 }
@@ -75,17 +78,8 @@ func RunOpt(path string, args []string, verbose bool, optLevel string) error {
 		}
 		return err
 	}
-	switch v := result.Value.(type) {
-	case int:
-		fmt.Println(v)
-	case bool:
-		if v {
-			fmt.Println(1)
-		} else {
-			fmt.Println(0)
-		}
-	case string:
-		fmt.Println(v)
+	if code, ok := result.Value.(int); ok && result.Type == "int" && code != 0 {
+		return vm.ExitError{Code: code}
 	}
 	return nil
 }

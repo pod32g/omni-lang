@@ -1,0 +1,9 @@
+// omnir used to constant-fold with Go's 64-bit int, so this comparison was
+// true on the VM and false on the C backend.
+import std.io
+
+func main():int {
+    std.io.println((1073741824 * 6) >= 834)
+    std.io.println(2147483647 + 1)
+    return 0
+}

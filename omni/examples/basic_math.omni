@@ -1,4 +1,6 @@
 // Example: Basic math functions without unary expressions
+import std.io
+
 func main():int {
     let x:int = 42
     let y:int = 17
@@ -14,7 +16,8 @@ func main():int {
     let max_val:int = max(x, y)
     let min_val:int = min(x, y)
     
-    return sum + diff + prod + quot + rem + max_val + min_val
+    std.io.println(sum + diff + prod + quot + rem + max_val + min_val)
+    return 0
 }
 
 // Helper functions

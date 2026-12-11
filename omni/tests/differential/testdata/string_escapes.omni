@@ -1,0 +1,9 @@
+// String literal escapes are decoded in both backends (the VM printed them raw).
+import std.io
+
+func main():int {
+    std.io.println("a\tb")
+    std.io.println("line1\nline2")
+    std.io.println("quote \" backslash \\ end")
+    return 0
+}
