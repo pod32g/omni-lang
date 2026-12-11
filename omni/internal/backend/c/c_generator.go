@@ -1172,12 +1172,14 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			varName := g.getVariableName(inst.ID)
 
 			// Convert operands to strings if needed
+			mark := len(g.tempStringsToFree)
 			leftStr := g.convertOperandToString(inst.Operands[0])
 			rightStr := g.convertOperandToString(inst.Operands[1])
 
 			// Generate proper string concatenation using runtime function
 			g.output.WriteString(fmt.Sprintf("  %s = omni_strcat(%s, %s);\n",
 				varName, leftStr, rightStr))
+			g.freeTempStringsSince(mark) // omni_strcat copied them
 			// Track this string for cleanup (omni_strcat returns heap-allocated string)
 			if inst.ID != mir.InvalidValue {
 				g.stringsToFree[inst.ID] = true
@@ -4112,6 +4114,7 @@ func (g *CGenerator) emitPrint(op mir.Operand, newline bool) {
 	}
 
 	var arg string
+	mark := len(g.tempStringsToFree)
 	if op.Type == "string" {
 		arg = g.getOperandValue(op)
 	} else {
@@ -4119,6 +4122,17 @@ func (g *CGenerator) emitPrint(op mir.Operand, newline bool) {
 	}
 
 	g.output.WriteString(fmt.Sprintf("  %s(%s);\n", funcName, arg))
+	g.freeTempStringsSince(mark)
+}
+
+// freeTempStringsSince frees the conversion temporaries created by
+// convertOperandToString since mark, right after their single use. (The
+// function-end cleanup only runs for functions that fall off their end.)
+func (g *CGenerator) freeTempStringsSince(mark int) {
+	for i := len(g.tempStringsToFree) - 1; i >= mark; i-- {
+		g.output.WriteString(fmt.Sprintf("  free((void*)%s);\n", g.tempStringsToFree[i]))
+	}
+	g.tempStringsToFree = g.tempStringsToFree[:mark]
 }
 
 // isMapVariable checks if a variable is a map
