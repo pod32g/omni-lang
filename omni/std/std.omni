@@ -52,6 +52,7 @@ func assert(condition:bool, message:string) {
     }
 }
 
+// @unimplemented(c): generic OmniLang std functions are not compiled to C yet
 func assert_eq<T>(actual:T, expected:T, message:string) {
     if actual != expected {
         std.io.println("Assertion failed: " + message)
@@ -101,17 +102,20 @@ func string_to_bool(s:string):bool {
 }
 
 // Memory management (for future use)
+// @unimplemented: raw memory is not exposed to hosted programs
 func malloc(size:int):int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
     return 0
 }
 
+// @unimplemented: raw memory is not exposed to hosted programs
 func free(ptr:int) {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
 }
 
+// @unimplemented: raw memory is not exposed to hosted programs
 func realloc(ptr:int, size:int):int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.

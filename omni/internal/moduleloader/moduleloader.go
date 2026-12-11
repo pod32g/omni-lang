@@ -17,6 +17,8 @@ type ModuleLoader struct {
 	cache map[string]*ast.Module
 	// Search paths for finding modules
 	searchPaths []string
+	// Functions tagged @unimplemented, by module import path (see annotations.go)
+	unimplemented map[string]map[string]Unimplemented
 }
 
 // NewModuleLoader creates a new module loader with improved search paths.
@@ -135,6 +137,12 @@ func (ml *ModuleLoader) LoadModule(importPath []string) (*ast.Module, error) {
 
 	// Cache the module
 	ml.cache[pathKey] = module
+	if fns := ParseUnimplemented(string(content)); len(fns) > 0 {
+		if ml.unimplemented == nil {
+			ml.unimplemented = map[string]map[string]Unimplemented{}
+		}
+		ml.unimplemented[pathKey] = fns
+	}
 	return module, nil
 }
 

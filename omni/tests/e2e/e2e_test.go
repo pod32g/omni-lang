@@ -340,7 +340,7 @@ func TestMathUtilities(t *testing.T) {
 func TestFileIO(t *testing.T) {
 	testFile := "new_features/test_file_comprehensive.omni"
 
-	expectStdout(t, "vm", testFile, "File exists: 0\nFile size: 0\nFile open handle: 0\nBytes written: 0\nFile close result: 0\nFile exists after write: 0\nFile size after write: 0")
+	expectStdout(t, "vm", testFile, "File exists: 0\nFile size: -1\nFile open handle: 3\nBytes written: 13\nFile close result: 0\nFile exists after write: 1\nFile size after write: 13")
 }
 
 func TestBitwiseOperations(t *testing.T) {

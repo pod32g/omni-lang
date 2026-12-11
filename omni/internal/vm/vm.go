@@ -1779,6 +1779,11 @@ func execArithmetic(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 
 // arithmetic implements add/sub/mul/div/mod on evaluated operands.
 func arithmetic(inst *mir.Instruction, left, right Result) (Result, error) {
+	if inst.Op == "add" {
+		if res, ok := arrayConcat(left, right); ok {
+			return res, nil
+		}
+	}
 
 	// Handle float arithmetic
 	if left.Type == "float" || right.Type == "float" || left.Type == "double" || right.Type == "double" {
@@ -2174,6 +2179,9 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 	// Record coverage for std library functions
 	if strings.HasPrefix(callee, "std.") {
 		recordCoverage(callee, "", 0) // File path and line number not available in VM
+	}
+	if res, ok := execStdIntrinsic(callee, operands, fr); ok {
+		return res, true
 	}
 
 	switch callee {

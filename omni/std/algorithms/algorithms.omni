@@ -4,86 +4,52 @@
 // Sorting Algorithms
 // ============================================================================
 
-// bubble_sort sorts an array of integers using bubble sort
+// bubble_sort returns a sorted copy of arr (bubble sort)
 func bubble_sort(arr:array<int>):array<int> {
-    let len:int = std.array.length(arr)
-    if len <= 1 {
-        return arr
-    }
-    
-    var result:array<int> = arr
-    var i:int = 0
-    while i < len - 1 {
-        var j:int = 0
-        while j < len - i - 1 {
-            if std.array.get(result, j) > std.array.get(result, j + 1) {
-                // Swap elements
-                let temp:int = std.array.get(result, j)
-                result = std.array.set(result, j, std.array.get(result, j + 1))
-                result = std.array.set(result, j + 1, temp)
+    let result:array<int> = std.array.slice(arr, 0, len(arr))
+    let n:int = len(result)
+    for i:int = 0; i < n - 1; i++ {
+        for j:int = 0; j < n - i - 1; j++ {
+            if result[j] > result[j + 1] {
+                let temp:int = result[j]
+                result[j] = result[j + 1]
+                result[j + 1] = temp
             }
-            j = j + 1
         }
-        i = i + 1
     }
-    
     return result
 }
 
-// selection_sort sorts an array of integers using selection sort
+// selection_sort returns a sorted copy of arr (selection sort)
 func selection_sort(arr:array<int>):array<int> {
-    let len:int = std.array.length(arr)
-    if len <= 1 {
-        return arr
-    }
-    
-    var result:array<int> = arr
-    var i:int = 0
-    while i < len - 1 {
+    let result:array<int> = std.array.slice(arr, 0, len(arr))
+    let n:int = len(result)
+    for i:int = 0; i < n - 1; i++ {
         var min_idx:int = i
-        var j:int = i + 1
-        while j < len {
-            if std.array.get(result, j) < std.array.get(result, min_idx) {
+        for j:int = i + 1; j < n; j++ {
+            if result[j] < result[min_idx] {
                 min_idx = j
             }
-            j = j + 1
         }
-        
-        // Swap elements
-        if min_idx != i {
-            let temp:int = std.array.get(result, i)
-            result = std.array.set(result, i, std.array.get(result, min_idx))
-            result = std.array.set(result, min_idx, temp)
-        }
-        
-        i = i + 1
+        let temp:int = result[i]
+        result[i] = result[min_idx]
+        result[min_idx] = temp
     }
-    
     return result
 }
 
-// insertion_sort sorts an array of integers using insertion sort
+// insertion_sort returns a sorted copy of arr (insertion sort)
 func insertion_sort(arr:array<int>):array<int> {
-    let len:int = std.array.length(arr)
-    if len <= 1 {
-        return arr
-    }
-    
-    var result:array<int> = arr
-    var i:int = 1
-    while i < len {
-        let key:int = std.array.get(result, i)
+    let result:array<int> = std.array.slice(arr, 0, len(arr))
+    for i:int = 1; i < len(result); i++ {
+        let key:int = result[i]
         var j:int = i - 1
-        
-        while j >= 0 && std.array.get(result, j) > key {
-            result = std.array.set(result, j + 1, std.array.get(result, j))
+        while j >= 0 && result[j] > key {
+            result[j + 1] = result[j]
             j = j - 1
         }
-        
-        result = std.array.set(result, j + 1, key)
-        i = i + 1
+        result[j + 1] = key
     }
-    
     return result
 }
 
@@ -91,7 +57,7 @@ func insertion_sort(arr:array<int>):array<int> {
 // Searching Algorithms
 // ============================================================================
 
-// linear_search searches for a value in an array using linear search
+// linear_search returns the index of target in arr, or -1
 func linear_search(arr:array<int>, target:int):int {
     let len:int = std.array.length(arr)
     var i:int = 0
@@ -137,6 +103,7 @@ func binary_search(arr:array<int>, target:int):int {
 // ============================================================================
 
 // reverse reverses an array in place
+// @unimplemented(c): generic OmniLang std functions are not compiled to C yet
 func reverse<T>(arr:array<T>):array<T> {
     let len:int = std.array.length(arr)
     if len <= 1 {
@@ -159,6 +126,7 @@ func reverse<T>(arr:array<T>):array<T> {
 }
 
 // rotate rotates an array by k positions to the right
+// @unimplemented(c): generic OmniLang std functions are not compiled to C yet
 func rotate<T>(arr:array<T>, k:int):array<T> {
     let len:int = std.array.length(arr)
     if len <= 1 || k == 0 {
@@ -188,6 +156,7 @@ func rotate<T>(arr:array<T>, k:int):array<T> {
 }
 
 // shuffle shuffles an array using Fisher-Yates algorithm
+// @unimplemented(c): generic OmniLang std functions are not compiled to C yet
 func shuffle<T>(arr:array<T>):array<T> {
     let len:int = std.array.length(arr)
     if len <= 1 {
@@ -314,6 +283,7 @@ func find_min(arr:array<int>):int {
 }
 
 // count_occurrences counts the number of occurrences of a value in an array
+// @unimplemented(c): generic OmniLang std functions are not compiled to C yet
 func count_occurrences<T>(arr:array<T>, value:T):int {
     let len:int = std.array.length(arr)
     var count:int = 0
@@ -330,6 +300,7 @@ func count_occurrences<T>(arr:array<T>, value:T):int {
 }
 
 // unique removes duplicate elements from an array
+// @unimplemented(c): generic OmniLang std functions are not compiled to C yet
 func unique<T>(arr:array<T>):array<T> {
     let len:int = std.array.length(arr)
     if len <= 1 {

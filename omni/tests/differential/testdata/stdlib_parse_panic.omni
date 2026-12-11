@@ -1,0 +1,9 @@
+// std.string_to_int panics on invalid input (docs/STDLIB.md).
+// exit: 101
+import std
+
+func main():int {
+    std.io.println(std.string_to_int("+7"))
+    std.io.println(std.string_to_int("12x"))
+    return 0
+}

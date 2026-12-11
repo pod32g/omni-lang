@@ -154,6 +154,8 @@ func (g *CGenerator) Generate() (string, error) {
 
 // generate produces the complete C code
 func (g *CGenerator) generate() (string, error) {
+	g.module = reachableModule(g.module)
+	inferElementTypes(g.module)
 	g.writeHeader()
 	g.writeStdLibFunctions()
 	g.writeStructTypes()
@@ -272,7 +274,7 @@ func (g *CGenerator) writeStdLibFunctions() {
 func (g *CGenerator) writeFunctionDeclarations() {
 	for _, fn := range g.module.Functions {
 		// Skip functions that are provided by the runtime
-		if g.isRuntimeProvidedFunction(fn.Name) {
+		if g.isRuntimeProvidedFunction(fn.Name) || g.isRuntimeBackedStd(fn.Name) {
 			continue
 		}
 
@@ -338,11 +340,11 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		return nil
 	}
 
-	// Warn if this is a stdlib function that should be an intrinsic but isn't implemented
-	if g.isStdFunction(fn.Name) && !g.hasRuntimeImplementation(fn.Name) {
-		// This is a stdlib function without a runtime implementation
-		// It will use its stub body, which is likely wrong
-		g.errors = append(g.errors, fmt.Sprintf("WARNING: stdlib function '%s' is not implemented in the runtime. It will use a stub body that returns a default value. Consider implementing it or removing it from the stdlib.", fn.Name))
+	// Std functions with a runtime implementation are called directly; their
+	// OmniLang bodies are placeholders. Other std functions are compiled from
+	// their OmniLang bodies (see docs/STDLIB.md).
+	if g.isRuntimeBackedStd(fn.Name) {
+		return nil
 	}
 
 	// Add debug information if enabled
@@ -641,7 +643,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 				// qualify across module boundaries). If the call resolves to a
 				// user function whose return type is a non-primitive, pre-declare
 				// the result as omni_struct_t*.
-				if (inst.Op == "call" || inst.Op == "call.int" || inst.Op == "call.void") && varType == "" && len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
+				if (inst.Op == "call" || inst.Op == "call.int" || inst.Op == "call.void") && varType == "" && (inst.Type == "" || inst.Type == inferTypePlaceholder || inst.Type == "void") && len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
 					fname := inst.Operands[0].Literal
 					// Skip runtime-provided intrinsics; the call-emission path
 					// handles their specific return types.
@@ -1285,6 +1287,13 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				funcName = inst.Operands[0].Literal
 			} else {
 				funcName = g.getOperandValue(inst.Operands[0])
+			}
+
+			if strings.HasPrefix(funcName, "std.array.") && g.emitStdArrayCall(funcName, inst) {
+				return nil
+			}
+			if g.emitStdRuntimeCall(funcName, inst) {
+				return nil
 			}
 
 			// len(x): arrays carry their length; strings use strlen.
@@ -5022,8 +5031,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_escape_json"
 	case "string.escape_shell":
 		return "omni_escape_shell"
-	case "std.time.now":
-		return "omni_time_now_unix"
 	case "std.time.unix_timestamp":
 		return "omni_time_now_unix"
 	case "std.time.unix_nano":
@@ -5063,9 +5070,9 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 	case "std.bool_to_string":
 		return "omni_bool_to_string"
 	case "std.string_to_int":
-		return "omni_string_to_int"
+		return "omni_parse_int"
 	case "std.string_to_float":
-		return "omni_string_to_float"
+		return "omni_parse_float"
 	case "std.string_to_bool":
 		return "omni_string_to_bool"
 	// Array operations
@@ -5286,8 +5293,8 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.string.int_to_string": "omni_int_to_string",
 		"std.float_to_string":      "omni_float_to_string",
 		"std.bool_to_string":       "omni_bool_to_string",
-		"std.string_to_int":        "omni_string_to_int",
-		"std.string_to_float":      "omni_string_to_float",
+		"std.string_to_int":        "omni_parse_int",
+		"std.string_to_float":      "omni_parse_float",
 		"std.string_to_bool":       "omni_string_to_bool",
 
 		// Logging functions
@@ -5402,14 +5409,12 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"string.replace_regex":        "omni_string_replace_regex",
 
 		// Time functions
-		"std.time.now":                "omni_time_now_unix",
 		"std.time.unix_timestamp":     "omni_time_now_unix",
 		"std.time.unix_nano":          "omni_time_now_unix_nano",
 		"std.time.sleep_seconds":      "omni_time_sleep_seconds",
 		"std.time.sleep_milliseconds": "omni_time_sleep_milliseconds",
 		"std.time.time_zone_offset":   "omni_time_zone_offset",
 		"std.time.time_zone_name":     "omni_time_zone_name",
-		"std.time.time_from_unix":     "omni_time_from_unix",
 		"std.time.time_to_unix":       "omni_time_to_unix",
 		"std.time.time_to_string":     "omni_time_to_string",
 		"std.time.time_from_string":   "omni_time_from_string",
@@ -6351,6 +6356,11 @@ func (g *CGenerator) intOpSuffix(inst *mir.Instruction) string {
 // through the UB-free runtime helpers (omni_<op>_<suffix>); everything else
 // uses the plain C operator.
 func (g *CGenerator) binaryExpr(inst *mir.Instruction, helper, op, left, right string) string {
+	if helper == "add" {
+		if expr, ok := g.arrayConcatExpr(inst, left, right); ok {
+			return expr
+		}
+	}
 	if suffix := g.intOpSuffix(inst); suffix != "" {
 		return fmt.Sprintf("omni_%s_%s(%s, %s)", helper, suffix, left, right)
 	}
@@ -6610,4 +6620,13 @@ func (g *CGenerator) emitValueStructInit(inst *mir.Instruction) {
 		g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", varName, inst.Operands[i].Literal, g.getOperandValue(inst.Operands[i+1])))
 	}
 	g.valueTypes[inst.ID] = inst.Type
+}
+
+// isRuntimeBackedStd reports whether fn is a std function whose calls are
+// lowered to a runtime C function.
+func (g *CGenerator) isRuntimeBackedStd(name string) bool {
+	if _, ok := stdRuntimeCalls[name]; ok || strings.HasPrefix(name, "std.array.") {
+		return true
+	}
+	return g.isStdFunction(name) && g.hasRuntimeImplementation(name)
 }

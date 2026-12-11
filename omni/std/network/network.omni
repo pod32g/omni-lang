@@ -136,6 +136,7 @@ func url_is_valid(url_str:string):bool {
 
 // dns_lookup performs a DNS lookup for a hostname
 // [IMPLEMENTED] Implemented in runtime using getaddrinfo (supports IPv4 and IPv6)
+// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
 func dns_lookup(hostname:string):array<IPAddress> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -156,6 +157,7 @@ func dns_reverse_lookup(ip:IPAddress):string {
 
 // http_get performs an HTTP GET request
 // [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
+// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
 func http_get(url:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -170,6 +172,7 @@ func http_get(url:string):HTTPResponse {
 
 // http_post performs an HTTP POST request
 // [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
+// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
 func http_post(url:string, body:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -184,6 +187,7 @@ func http_post(url:string, body:string):HTTPResponse {
 
 // http_put performs an HTTP PUT request
 // [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
+// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
 func http_put(url:string, body:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -198,6 +202,7 @@ func http_put(url:string, body:string):HTTPResponse {
 
 // http_delete performs an HTTP DELETE request
 // [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
+// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
 func http_delete(url:string):HTTPResponse {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -297,6 +302,7 @@ func http_request_get_header(req:HTTPRequest, name:string):string {
 
 // socket_create creates a new socket
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): sockets are only available in compiled programs
 func socket_create():int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -305,6 +311,7 @@ func socket_create():int {
 
 // socket_connect connects a socket to an address
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): sockets are only available in compiled programs
 func socket_connect(socket:int, address:string, port:int):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -313,6 +320,7 @@ func socket_connect(socket:int, address:string, port:int):bool {
 
 // socket_bind binds a socket to an address and port
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): sockets are only available in compiled programs
 func socket_bind(socket:int, address:string, port:int):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -321,6 +329,7 @@ func socket_bind(socket:int, address:string, port:int):bool {
 
 // socket_listen starts listening on a socket
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): sockets are only available in compiled programs
 func socket_listen(socket:int, backlog:int):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -329,6 +338,7 @@ func socket_listen(socket:int, backlog:int):bool {
 
 // socket_accept accepts a connection on a socket
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): sockets are only available in compiled programs
 func socket_accept(socket:int):int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -337,6 +347,7 @@ func socket_accept(socket:int):int {
 
 // socket_send sends data on a socket
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): sockets are only available in compiled programs
 func socket_send(socket:int, data:string):int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -345,6 +356,7 @@ func socket_send(socket:int, data:string):int {
 
 // socket_receive receives data from a socket
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented: no implementation on either backend yet
 func socket_receive(socket:int, buffer_size:int):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -353,6 +365,7 @@ func socket_receive(socket:int, buffer_size:int):string {
 
 // socket_close closes a socket
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): sockets are only available in compiled programs
 func socket_close(socket:int):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -365,6 +378,7 @@ func socket_close(socket:int):bool {
 
 // network_is_connected checks if the network is connected
 // [IMPLEMENTED] Implemented in runtime (platform-specific network interface checking)
+// @unimplemented(vm): sockets are only available in compiled programs
 func network_is_connected():bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -373,6 +387,7 @@ func network_is_connected():bool {
 
 // network_get_local_ip returns the local IP address
 // [IMPLEMENTED] Implemented in runtime (returns first non-loopback IPv4 address)
+// @unimplemented(vm): only available in compiled programs
 func network_get_local_ip():IPAddress {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -385,6 +400,7 @@ func network_get_local_ip():IPAddress {
 
 // network_ping pings a host
 // [IMPLEMENTED] Implemented in runtime (ICMP on Windows, TCP fallback on POSIX)
+// @unimplemented(vm): sockets are only available in compiled programs
 func network_ping(host:string):bool {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.

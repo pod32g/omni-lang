@@ -19,13 +19,9 @@ struct Time {
 // Current Time Functions
 // ============================================================================
 
-// now returns the current time
-// [IMPLEMENTED] Implemented in runtime
+// now returns the current time (UTC, second precision)
 func now():Time {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    let unix_ts:int = unix_timestamp()
-    return time_from_unix(unix_ts)
+    return time_from_unix(unix_timestamp())
 }
 
 // unix_timestamp returns the current Unix timestamp
@@ -61,24 +57,47 @@ func time_create(year:int, month:int, day:int, hour:int, minute:int, second:int)
     }
 }
 
-// time_from_unix creates a Time from a Unix timestamp
-// [IMPLEMENTED] Implemented in runtime
+// time_from_unix converts a Unix timestamp to a UTC Time
 func time_from_unix(timestamp:int):Time {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm), UTC.
+    var days:int = timestamp / 86400
+    var secs:int = timestamp % 86400
+    if secs < 0 {
+        secs = secs + 86400
+        days = days - 1
+    }
+    let z:int = days + 719468
+    var era:int = z / 146097
+    if z < 0 {
+        era = (z - 146096) / 146097
+    }
+    let doe:int = z - era * 146097
+    let yoe:int = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy:int = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp:int = (5 * doy + 2) / 153
+    let day:int = doy - (153 * mp + 2) / 5 + 1
+    var month:int = mp + 3
+    if mp >= 10 {
+        month = mp - 9
+    }
+    var year:int = yoe + era * 400
+    if month <= 2 {
+        year = year + 1
+    }
     return Time{
-        year: 1970,
-        month: 1,
-        day: 1,
-        hour: 0,
-        minute: 0,
-        second: 0,
+        year: year,
+        month: month,
+        day: day,
+        hour: secs / 3600,
+        minute: secs % 3600 / 60,
+        second: secs % 60,
         nanosecond: 0
     }
 }
 
 // time_from_string parses a time string in RFC3339 format
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented: time parsing has no implementation yet
 func time_from_string(time_str:string):Time {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -99,6 +118,7 @@ func time_from_string(time_str:string):Time {
 
 // time_to_unix converts a Time to a Unix timestamp
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): only available in compiled programs
 func time_to_unix(t:Time):int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -107,6 +127,7 @@ func time_to_unix(t:Time):int {
 
 // time_to_string converts a Time to a string in RFC3339 format
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): only available in compiled programs
 func time_to_string(t:Time):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -115,6 +136,7 @@ func time_to_string(t:Time):string {
 
 // time_to_unix_nano converts a Time to Unix nanoseconds
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): only available in compiled programs
 func time_to_unix_nano(t:Time):int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -169,6 +191,7 @@ func time_after(t1:Time, t2:Time):bool {
 // ============================================================================
 
 // time_add_duration adds a duration to a time
+// @unimplemented: no implementation yet
 func time_add_duration(t:Time, duration:Duration):Time {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -176,6 +199,7 @@ func time_add_duration(t:Time, duration:Duration):Time {
 }
 
 // time_sub_duration subtracts a duration from a time
+// @unimplemented: no implementation yet
 func time_sub_duration(t:Time, duration:Duration):Time {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -183,6 +207,7 @@ func time_sub_duration(t:Time, duration:Duration):Time {
 }
 
 // time_sub_time calculates the duration between two times
+// @unimplemented: no implementation yet
 func time_sub_time(t1:Time, t2:Time):Duration {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -281,6 +306,7 @@ func duration_to_days(d:Duration):float {
 
 // duration_to_string converts a Duration to a string
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): only available in compiled programs
 func duration_to_string(d:Duration):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -396,6 +422,7 @@ func sleep_milliseconds(milliseconds:int) {
 
 // time_zone_offset returns the time zone offset in seconds
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): only available in compiled programs
 func time_zone_offset():int {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -404,6 +431,7 @@ func time_zone_offset():int {
 
 // time_zone_name returns the time zone name
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented(vm): only available in compiled programs
 func time_zone_name():string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
@@ -423,6 +451,7 @@ func time_format(t:Time, layout:string):string {
 
 // time_parse parses a time string according to the given layout
 // [PARTIAL] Basic RFC3339 parsing available via time_from_string, custom layouts pending
+// @unimplemented: time parsing has no implementation yet
 func time_parse(time_str:string, layout:string):Time {
     // For now, assume RFC3339 format. Full layout parsing would require more complex implementation
     return time_from_string(time_str)
