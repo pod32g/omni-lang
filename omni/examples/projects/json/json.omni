@@ -6,8 +6,7 @@
 // documents and reports the error position for each.
 //
 // The parser is recursive descent over the raw string. Every step returns a
-// Step {pos, err}; loops are tail-recursive functions because variables
-// assigned inside if/else bodies are miscompiled (MIR rebinding bug).
+// Step {pos, err}.
 import std
 
 struct Step {
@@ -24,8 +23,6 @@ func fail(p:int, msg:string):Step {
 }
 
 // The characters that need escape sequences in OmniLang source.
-// There is no other portable way to write a double quote: chars cannot be
-// converted to strings or ints.
 func dq():string { return "\"" }
 func bs():string { return "\\" }
 
@@ -48,16 +45,18 @@ func is_hex(c:string):bool {
     return c != "" && std.string.index_of("0123456789abcdefABCDEF", c) >= 0
 }
 
-func ws(s:string, i:int):int {
-    if is_ws(ch(s, i)) {
-        return ws(s, i + 1)
+func ws(s:string, start:int):int {
+    var i:int = start
+    while is_ws(ch(s, i)) {
+        i = i + 1
     }
     return i
 }
 
-func digits(s:string, i:int):int {
-    if is_digit(ch(s, i)) {
-        return digits(s, i + 1)
+func digits(s:string, start:int):int {
+    var i:int = start
+    while is_digit(ch(s, i)) {
+        i = i + 1
     }
     return i
 }
@@ -72,7 +71,7 @@ func expect_word(s:string, i:int, w:string):Step {
 }
 
 func parse_number(s:string, start:int):Step {
-    var i:int = start + 0
+    var i:int = start
     if ch(s, i) == "-" {
         return parse_unsigned(s, i + 1)
     }
@@ -245,8 +244,7 @@ func validate(s:string):Step {
 }
 
 // ---------------------------------------------------------- pretty printer
-// Only called on validated input. Output is printed line by line (building
-// one string would need "\n", which the VM does not unescape).
+// Only called on validated input. Output is printed line by line.
 
 func value_end(s:string, i:int):int {
     return parse_value(s, i, 0).pos
@@ -313,29 +311,32 @@ func key_label(s:string, i:int, is_object:bool):string {
 // ---------------------------------------------------------------- minifier
 
 // Copies s without whitespace outside strings.
-// Intended: a loop toggling `in_string` inside if/else; rewritten as
-// recursion that copies whole string tokens at once.
-func minify(s:string, i:int, acc:string):string {
-    let c:string = ch(s, i)
-    if c == "" {
-        return acc
+func minify(s:string):string {
+    var out:string = ""
+    var in_string:bool = false
+    var escaped:bool = false
+    for i:int = 0; i < std.string.length(s); i++ {
+        let c:string = ch(s, i)
+        if in_string {
+            out = out + c
+            if escaped {
+                escaped = false
+            } else if c == bs() {
+                escaped = true
+            } else if c == dq() {
+                in_string = false
+            }
+        } else if c == dq() {
+            out = out + c
+            in_string = true
+        } else if !is_ws(c) {
+            out = out + c
+        }
     }
-    if c == dq() {
-        let end:int = parse_string(s, i).pos
-        return minify(s, end, acc + std.string.substring(s, i, end))
-    }
-    if is_ws(c) {
-        return minify(s, i + 1, acc)
-    }
-    return minify(s, i + 1, acc + c)
+    return out
 }
 
 // ------------------------------------------------------------------- main
-
-func as_string(s:string):string {
-    // std.os.read_file's result is typed void on C; see wordfreq README.
-    return s
-}
 
 func check_invalid(doc:string):int {
     let r:Step = validate(doc)
@@ -348,7 +349,7 @@ func check_invalid(doc:string):int {
 }
 
 func main():int {
-    let doc:string = as_string(std.os.read_file("data.json"))
+    let doc:string = std.os.read_file("data.json")
     let r:Step = validate(doc)
     if r.err != "" {
         std.io.println("data.json is invalid: " + r.err)
@@ -357,7 +358,7 @@ func main():int {
     std.io.println("data.json is valid (" + std.string.length(doc) + " bytes)")
     std.io.println("pretty:")
     print_value(doc, 0, "", "", "")
-    let mini:string = minify(doc, 0, "")
+    let mini:string = minify(doc)
     std.io.println("minified (" + std.string.length(mini) + " bytes):")
     std.io.println(mini)
     std.io.println("minified output re-validates: " + (validate(mini).err == ""))
