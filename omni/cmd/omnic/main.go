@@ -349,6 +349,7 @@ func run(input, output, backend, optLevel, emit, dump string, verbose, debug, de
 		Dump:         dump,
 		DebugInfo:    debug,
 		DebugModules: debugModules,
+		Verbose:      verbose,
 	}
 
 	if verbose {
