@@ -19,6 +19,7 @@ import (
 	"github.com/omni-lang/omni/internal/mir/printer"
 	"github.com/omni-lang/omni/internal/parser"
 	"github.com/omni-lang/omni/internal/passes"
+	"github.com/omni-lang/omni/internal/target"
 	"github.com/omni-lang/omni/internal/types/checker"
 )
 
@@ -32,6 +33,11 @@ type Config struct {
 	Dump         string
 	DebugInfo    bool
 	DebugModules bool
+	// Target is the target triple (empty = host). See internal/target.
+	Target string
+	// Freestanding selects the freestanding profile (no OS, no libc, no
+	// OmniLang runtime) for the target architecture.
+	Freestanding bool
 }
 
 // ErrNotImplemented indicates that a requested stage has not yet been implemented.
@@ -44,6 +50,20 @@ func Compile(cfg Config) error {
 		return fmt.Errorf("input path required")
 	}
 
+	tgt, err := target.Parse(cfg.Target)
+	if err != nil {
+		return err
+	}
+	if cfg.Freestanding && !tgt.Freestanding() {
+		if cfg.Target != "" && !tgt.IsHost() {
+			return fmt.Errorf("-freestanding conflicts with hosted target %s", tgt)
+		}
+		tgt = target.Target{Arch: tgt.Arch, OS: "none"}
+	}
+	if !tgt.Freestanding() && !tgt.IsHost() {
+		return fmt.Errorf("target %s: cross-compiling hosted programs is not supported yet (host is %s); supported targets are the host and freestanding <arch>-unknown-none", tgt, target.Host())
+	}
+
 	backend := cfg.Backend
 	if backend == "" {
 		backend = "c"
@@ -53,28 +73,43 @@ func Compile(cfg Config) error {
 	}
 
 	emit := cfg.Emit
-	if emit == "" {
-		if backend == "vm" {
-			emit = "mir"
-		} else if backend == "c" {
-			emit = "exe"
-		} else {
+	if tgt.Freestanding() {
+		if backend != "c" {
+			return fmt.Errorf("target %s: only the c backend supports freestanding targets (got -backend %s)", tgt, backend)
+		}
+		switch emit {
+		case "", "obj":
 			emit = "obj"
+		case "c", "asm":
+		case "exe", "binary":
+			return fmt.Errorf("target %s: freestanding programs have no standard entry point or linker layout; use -emit obj (or c/asm) and link with your own bootstrap and linker script (see docs/freestanding.md)", tgt)
+		default:
+			return fmt.Errorf("target %s: emit option %q not supported (use obj, asm or c)", tgt, emit)
 		}
-	}
+	} else {
+		if emit == "" {
+			if backend == "vm" {
+				emit = "mir"
+			} else if backend == "c" {
+				emit = "exe"
+			} else {
+				emit = "obj"
+			}
+		}
 
-	switch backend {
-	case "vm":
-		if emit != "mir" {
-			return fmt.Errorf("vm backend: emit option %q not supported", emit)
-		}
-	case "clift":
-		if emit != "obj" && emit != "exe" && emit != "binary" && emit != "asm" {
-			return fmt.Errorf("clift backend: emit option %q not supported", emit)
-		}
-	case "c":
-		if emit != "exe" && emit != "asm" {
-			return fmt.Errorf("c backend: emit option %q not supported", emit)
+		switch backend {
+		case "vm":
+			if emit != "mir" {
+				return fmt.Errorf("vm backend: emit option %q not supported", emit)
+			}
+		case "clift":
+			if emit != "obj" && emit != "exe" && emit != "binary" && emit != "asm" {
+				return fmt.Errorf("clift backend: emit option %q not supported", emit)
+			}
+		case "c":
+			if emit != "exe" && emit != "asm" && emit != "c" {
+				return fmt.Errorf("c backend: emit option %q not supported", emit)
+			}
 		}
 	}
 
@@ -95,6 +130,10 @@ func Compile(cfg Config) error {
 	mod, err := parser.Parse(cfg.InputPath, string(src))
 	if err != nil {
 		return err
+	}
+
+	if err := processCoreImports(mod, tgt.Freestanding()); err != nil {
+		return fmt.Errorf("%s: %w", cfg.InputPath, err)
 	}
 
 	// Merge locally imported modules' functions into the main module so the VM can resolve them
@@ -123,6 +162,10 @@ func Compile(cfg Config) error {
 
 	if cfg.Dump == "mir" {
 		fmt.Println(printer.Format(mirMod))
+	}
+
+	if tgt.Freestanding() {
+		return compileFreestanding(cfg, tgt, emit, mirMod)
 	}
 
 	switch backend {
@@ -172,6 +215,10 @@ func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 
 	for _, imp := range imports {
 		if len(imp.Path) == 0 {
+			continue
+		}
+		// core modules are compiler-provided (see processCoreImports).
+		if imp.Path[0] == "core" {
 			continue
 		}
 		// Handle std imports based on backend
@@ -573,6 +620,12 @@ func compileCBackend(cfg Config, emit string, mod *mir.Module) error {
 	}
 
 	switch emit {
+	case "c":
+		cCode, err := cbackend.GenerateCOptimized(mod, cfg.OptLevel)
+		if err != nil {
+			return fmt.Errorf("failed to generate C code: %w", err)
+		}
+		return os.WriteFile(output, []byte(cCode), 0o644)
 	case "exe":
 		if cfg.DebugInfo {
 			return compileCToExecutableWithDebug(mod, output, cfg.OptLevel, cfg.InputPath)
@@ -1274,6 +1327,8 @@ func defaultOutputPath(input, emit string) string {
 		return base + ".s"
 	case "obj":
 		return base + ".o"
+	case "c":
+		return base + ".c"
 	case "exe", "binary":
 		return base
 	default:

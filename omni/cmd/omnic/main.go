@@ -75,6 +75,8 @@ func main() {
 		listBackendsSh  = flag.Bool("B", false, "alias for -list-backends")
 		listEmits       = flag.Bool("list-emits", false, "list supported emit targets and exit")
 		listEmitsShort  = flag.Bool("E", false, "alias for -list-emits")
+		targetFlag      = flag.String("target", "", "target triple (default: host), e.g. x86_64-unknown-none")
+		freestanding    = flag.Bool("freestanding", false, "compile for <host-arch>-unknown-none: no OS, libc or runtime")
 		help            = flag.Bool("help", false, "show help and exit")
 		showHelp        = flag.Bool("h", false, "show help and exit")
 	)
@@ -159,7 +161,10 @@ func main() {
 
 	input := positional[0]
 	emit := emitFlag.value
-	if !emitFlag.set {
+	isFreestanding := *freestanding || strings.HasSuffix(strings.TrimSpace(*targetFlag), "-none") || strings.HasSuffix(strings.TrimSpace(*targetFlag), "-elf")
+	if !emitFlag.set && isFreestanding {
+		emit = "obj"
+	} else if !emitFlag.set {
 		// Set appropriate defaults based on backend
 		if *backend == "vm" {
 			emit = "mir"
@@ -177,7 +182,7 @@ func main() {
 
 	compileAndReport := func() (string, error) {
 		start := time.Now()
-		outputPath, err := run(input, finalOutput, *backend, *optLevel, emit, *dump, *verbose || *verboseShort, *debug, *debugModules)
+		outputPath, err := run(input, finalOutput, *backend, *optLevel, emit, *dump, *verbose || *verboseShort, *debug, *debugModules, *targetFlag, *freestanding)
 		duration := time.Since(start)
 		if err != nil {
 			logger.ErrorString(err.Error())
@@ -268,7 +273,11 @@ func showUsage() {
 	fmt.Fprintf(os.Stderr, "  -O string\n")
 	fmt.Fprintf(os.Stderr, "        optimization level (O0-O3) (default \"O0\")\n")
 	fmt.Fprintf(os.Stderr, "  -emit, -e string\n")
-	fmt.Fprintf(os.Stderr, "        emission format (mir|obj|exe|binary|asm) (default \"exe\")\n")
+	fmt.Fprintf(os.Stderr, "        emission format (mir|obj|exe|binary|asm|c) (default \"exe\"; \"obj\" for freestanding)\n")
+	fmt.Fprintf(os.Stderr, "  -target string\n")
+	fmt.Fprintf(os.Stderr, "        target triple: host (default) or <arch>-unknown-none (x86_64, aarch64)\n")
+	fmt.Fprintf(os.Stderr, "  -freestanding\n")
+	fmt.Fprintf(os.Stderr, "        compile for <host-arch>-unknown-none (no OS, libc or OmniLang runtime)\n")
 	fmt.Fprintf(os.Stderr, "  -dump, -d string\n")
 	fmt.Fprintf(os.Stderr, "        dump intermediate representation (mir)\n")
 	fmt.Fprintf(os.Stderr, "  -o string\n")
@@ -310,9 +319,11 @@ func showUsage() {
 	fmt.Fprintf(os.Stderr, "  omnic -emit mir hello.omni          # Emit MIR instead of binary\n")
 	fmt.Fprintf(os.Stderr, "  omnic -verbose hello.omni           # Show compilation steps\n")
 	fmt.Fprintf(os.Stderr, "  omnic -dump mir hello.omni          # Dump MIR to file\n")
+	fmt.Fprintf(os.Stderr, "  omnic -target x86_64-unknown-none kernel.omni -o kernel.o  # Freestanding ELF object\n")
+	fmt.Fprintf(os.Stderr, "  omnic -emit c hello.omni            # Keep the generated C source\n")
 }
 
-func run(input, output, backend, optLevel, emit, dump string, verbose, debug, debugModules bool) (string, error) {
+func run(input, output, backend, optLevel, emit, dump string, verbose, debug, debugModules bool, targetTriple string, freestanding bool) (string, error) {
 	if filepath.Ext(input) != ".omni" {
 		return "", fmt.Errorf("%s: unsupported input (expected .omni)", input)
 	}
@@ -349,6 +360,8 @@ func run(input, output, backend, optLevel, emit, dump string, verbose, debug, de
 		Dump:         dump,
 		DebugInfo:    debug,
 		DebugModules: debugModules,
+		Target:       targetTriple,
+		Freestanding: freestanding,
 	}
 
 	if verbose {
