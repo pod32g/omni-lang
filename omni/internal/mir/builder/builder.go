@@ -200,7 +200,7 @@ func (mb *moduleBuilder) buildFunction(fn *ast.FuncDecl) (*mir.Function, error) 
 	}
 
 	if fn.ExprBody != nil {
-		value, err := fb.lowerExpr(fn.ExprBody)
+		value, err := fb.lowerExprAs(fn.ExprBody, mirFunc.ReturnType)
 		if err != nil {
 			return nil, err
 		}
@@ -251,7 +251,7 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 		var value mirValue
 		var err error
 		if s.Value != nil {
-			value, err = fb.lowerExpr(s.Value)
+			value, err = fb.lowerExprAs(s.Value, fb.fn.ReturnType)
 			if err != nil {
 				return err
 			}
@@ -279,7 +279,13 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 		fb.block.Terminator = mir.Terminator{Op: "ret", Operands: operands}
 		return nil
 	case *ast.BindingStmt:
-		val, err := fb.lowerOptionalExpr(s.Value)
+		var val mirValue
+		var err error
+		if s.Type != nil && s.Value != nil {
+			val, err = fb.lowerExprAs(s.Value, fb.mb.typeString(s.Type))
+		} else {
+			val, err = fb.lowerOptionalExpr(s.Value)
+		}
 		if err != nil {
 			return err
 		}
@@ -356,7 +362,7 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 			if !g.Mutable {
 				return mirValue{}, fmt.Errorf("mir builder: cannot assign to immutable global %q", target.Name)
 			}
-			rhs, err := fb.lowerExpr(right)
+			rhs, err := fb.lowerExprAs(right, g.Type)
 			if err != nil {
 				return mirValue{}, err
 			}
@@ -369,7 +375,7 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if !sym.Mutable {
 			return mirValue{}, fmt.Errorf("mir builder: cannot assign to immutable variable %q", target.Name)
 		}
-		rhs, err := fb.lowerExpr(right)
+		rhs, err := fb.lowerExprAs(right, sym.Type)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -641,6 +647,9 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	if isArray {
 		for i := len(fb.block.Instructions) - 1; i >= 0; i-- {
 			inst := fb.block.Instructions[i]
+			if inst.Op == "assign" && len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandValue && inst.Operands[0].Value == iterableValue.ID {
+				break // a variable reassigned since its literal initialiser
+			}
 			if inst.ID == iterableValue.ID && inst.Op == "array.init" {
 				literalLength = fmt.Sprintf("%d", len(inst.Operands))
 				break
@@ -1880,7 +1889,7 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 			resultType = "void"
 		}
 	}
-	if strings.HasPrefix(calleeName, "std.") && expr.ResultType != "" && !strings.ContainsAny(expr.ResultType, "<|") {
+	if strings.HasPrefix(calleeName, "std.") && expr.ResultType != "" && fb.concreteType(expr.ResultType) {
 		// The checker typed the call from the std module's declared
 		// signature; the name-based guesses above are only a fallback
 		// (they typed e.g. std.math.is_prime as int).
@@ -2005,6 +2014,48 @@ func (fb *functionBuilder) emitStructLiteral(expr *ast.StructLiteralExpr) (mirVa
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: expr.TypeName}, nil
+}
+
+// concreteType reports whether t (a checker type) is fully known: built
+// from primitive, array, map and declared struct types only, with no unions,
+// placeholders or type parameters.
+func (fb *functionBuilder) concreteType(t string) bool {
+	if strings.ContainsAny(t, "|?()") {
+		return false
+	}
+	for _, name := range strings.FieldsFunc(t, func(r rune) bool { return r == '<' || r == '>' || r == ',' || r == ' ' }) {
+		switch name {
+		case "int", "long", "byte", "bool", "char", "float", "double", "string", "void", "array", "[]", "map":
+			continue
+		}
+		if !fb.isStructType(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// lowerExprAs lowers e where a value of type want is expected (a declared
+// variable, assignment target or return type). An empty array or map literal
+// has no elements to infer its type from, so it takes want.
+func (fb *functionBuilder) lowerExprAs(e ast.Expr, want string) (mirValue, error) {
+	op := ""
+	switch x := e.(type) {
+	case *ast.ArrayLiteralExpr:
+		if len(x.Elements) == 0 && (strings.HasPrefix(want, "array<") || strings.HasPrefix(want, "[]<")) {
+			op = "array.init"
+		}
+	case *ast.MapLiteralExpr:
+		if len(x.Entries) == 0 && strings.HasPrefix(want, "map<") {
+			op = "map.init"
+		}
+	}
+	if op == "" || strings.Contains(want, inferTypePlaceholder) {
+		return fb.lowerExpr(e)
+	}
+	id := fb.fn.NextValue()
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{ID: id, Op: op, Type: want})
+	return mirValue{ID: id, Type: want}, nil
 }
 
 func (fb *functionBuilder) emitArrayLiteral(expr *ast.ArrayLiteralExpr) (mirValue, error) {

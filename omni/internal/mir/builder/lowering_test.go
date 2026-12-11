@@ -343,3 +343,34 @@ func TestExceptionRejections(t *testing.T) {
 		}
 	}
 }
+
+// Empty literals take the declared type (V36, V25), and the element type of
+// a range over a std call result comes from its declared return type (V35).
+func TestContextualTypes(t *testing.T) {
+	m := mustLower(t, `
+func f():map<string,int> => {}
+func g(words:array<string>):int {
+    var a:array<string> = []
+    var m:map<string,int> = {}
+    m = {}
+    a = []
+    for w in words {
+        a = a
+    }
+    return 0
+}
+`)
+	text := printer.Format(m)
+	for _, want := range []string{
+		"map.init.map<string,int>",
+		"array.init.array<string>",
+		"index.string %0",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "<infer>") {
+		t.Errorf("untyped literal left:\n%s", text)
+	}
+}

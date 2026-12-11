@@ -1,0 +1,39 @@
+// V36: an empty array literal takes the declared element type (let/var,
+// assignment and return), so appended elements keep their type.
+import std
+
+func none():array<string> {
+    return []
+}
+
+func squares(n:int):array<int> {
+    var out:array<int> = []
+    var i:int = 1
+    while i <= n {
+        out = std.array.append(out, i * i)
+        i = i + 1
+    }
+    return out
+}
+
+func main():int {
+    var a:array<string> = []
+    a = std.array.append(a, "y")
+    a = std.array.append(a, "z")
+    std.io.println(a[0])
+    std.io.println("a=" + a[0] + a[1] + " len " + std.int_to_string(len(a)))
+    var b:array<string> = none()
+    std.io.println(len(b))
+    b = []
+    b = std.array.append(b, "w")
+    std.io.println(b[0])
+    for s in a {
+        std.io.println(s)
+    }
+    let sq:array<int> = squares(4)
+    std.io.println(sq[3] + len(sq))
+    var fs:array<float> = []
+    fs = std.array.append(fs, 1.5)
+    std.io.println(fs[0] * 2.0)
+    return 0
+}

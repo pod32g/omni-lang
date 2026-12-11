@@ -21,9 +21,9 @@ Each status comes from running the repro, not from commit messages.
 | Status | Count | IDs |
 |---|---|---|
 | fixed (both backends) | 27 | V01–V23, V27, V29, V30, V33 |
+| fixed after re-verification | 3 | V25, V35, V36 |
 | partially fixed | 1 | V26 |
-| still open | 6 | V24, V25, V28, V31, V32, V34 |
-| new, open (found during re-verification) | 2 | V35, V36 |
+| still open | 5 | V24, V28, V31, V32, V34 |
 
 All six projects now pass on both backends (`omni/examples/projects/run_all.sh`
 exits 0). Most workarounds were removed and the intended code restored, with
@@ -75,8 +75,8 @@ Line numbers refer to files under `omni/`.
 | V22 | miscompile (known bug, new trigger) | VM | fixed (both backends) | `func count(n:int):int { var t:int = 0; var i:int = 0; while i < n { t = t + i; i = i + 1 }; return t }` ⏎ `func main():int { std.io.println(count(0)); return 0 }` | VM prints `<nil>`, and string variables crash with `interface conversion: interface {} is nil`. Expected: `0` (C is correct). Any loop that runs zero times leaves its variables nil. | Same rebinding bug: after the loop, `t` is read through the `assign` result id, which is only set if the body ran. |
 | V23 | missing feature | both | fixed (both backends); `K.B`, `k == K.A` and enum-typed fields work | `enum K {` ⏎ `A` ⏎ `B` ⏎ `}` ⏎ `func main():int { let k:K = K.B; return 0 }` | `undefined identifier "K"`. Expected: compiles. Enums can be declared but none of their members can be referenced. | The checker registers enum types (`checker.go:337`) but not the enum name as a value or namespace. |
 | V24 | missing feature | both | still open (same error on both backends) | `func w(x:int):string { match x {` ⏎ `0 => "zero"` ⏎ `_ => "other"` ⏎ `} }` ⏎ `func main():int { std.io.println(w(0)); return 0 }` | `[syntax] unexpected token FAT_ARROW`. The language tour documents `match`. | Not implemented in the parser. |
-| V25 | missing feature | both | still open (same error on both backends) | `func main():int { var m:map<string,int> = {}; return 0 }` | `cannot assign <empty_map> to map<string, int>`. The tour shows `let empty_map:map<int,string> = {}`. | No contextual typing of the `<empty_map>` literal. |
-| V26 | missing feature | both | partially fixed (both backends): `a = std.array.append(a, x)` grows arrays, including from a literal. Still open: `a + [x]` is rejected; there is no runtime-size allocation; `arr.append` through an import alias fails (V28); growing from `[]` prints `<unknown>` on C (V36) | `func main():int { var a:array<int> = [1, 2]; a = a + [3]; return 0 }` | `operator + requires numeric or string operands`. There is no way to grow an array or allocate one of runtime size: no `append`/`push`, and `std.array.append` and friends are stubs (`std/array/array.omni` header). The std's own `split` uses `result + [x]`. | Arrays are fixed-size literals. |
+| V25 | missing feature | both | fixed (both backends) after re-verification: `{}` takes the declared map type in `let`/`var`, assignment, `return` and `=>` bodies (corpus `empty_map_literal`) | `func main():int { var m:map<string,int> = {}; return 0 }` | `cannot assign <empty_map> to map<string, int>`. The tour shows `let empty_map:map<int,string> = {}`. | No contextual typing of the `<empty_map>` literal. |
+| V26 | missing feature | both | partially fixed (both backends): `a = std.array.append(a, x)` grows arrays, including from a literal. Still open: `a + [x]` is rejected; there is no runtime-size allocation; `arr.append` through an import alias fails (V28); growing from `[]` now works (V36 fixed) | `func main():int { var a:array<int> = [1, 2]; a = a + [3]; return 0 }` | `operator + requires numeric or string operands`. There is no way to grow an array or allocate one of runtime size: no `append`/`push`, and `std.array.append` and friends are stubs (`std/array/array.omni` header). The std's own `split` uses `result + [x]`. | Arrays are fixed-size literals. |
 | V27 | missing feature | both | fixed (both backends); `(int)c`, `(char)n`, `println(c)` and `"x" + c` work | `func main():int { let c:char = 'a'; let n:int = (int)c; return 0 }` | `cannot cast char to int`. There is no char↔int or char→string conversion, and `println(c)` is rejected. Character-level code has to use `substring(s, i, i+1)` and `index_of` lookup tables. | `canCastBetweenTypes` allows numeric↔numeric only, and `char` is not numeric (`checker.go:2515`). |
 | V28 | missing feature | both | still open (same error on both backends). It now also blocks `import std.array as arr` ⏎ `a = arr.append(a, 3)` ("expects array<T>, got array<int>"); the fully qualified `std.array.append` works | `func first<T>(a:array<T>):T { return a[0] }` ⏎ `func main():int { std.io.println(first([7, 8])); return 0 }` | `argument 1 expects array<T>, got []<int>`. Generic parameters of the form `array<T>` never unify, which also makes `std.array.*` unusable. | Generic inference does not look inside `array<…>`, and literals are typed `[]<int>`. |
 | V29 | missing feature | both | fixed (both backends); multi-line `"""` strings work | `func main():int { let s:string = """a` ⏎ `b"""; std.io.println(s); return 0 }` | `unterminated string literal`. The tour documents multi-line `"""` strings. | Not supported by the lexer. |
@@ -85,8 +85,8 @@ Line numbers refer to files under `omni/`.
 | V32 | diagnostic | both | docs fixed (tour and quick reference use `len(xs)` / `xs.len()`); was: still rejected on both backends, and the tour (`language-tour.md:493`) still uses `.length` | `func main():int { let a:array<int> = [1, 2]; std.io.println(a.length); return 0 }` | `array type array<int> has no method "length"` (hint: `len`). The tour uses `numbers.length` throughout. | Doc/implementation mismatch. |
 | V33 | ergonomics | VM | fixed (both backends); omnir exits 3 and no longer prints the value (C no longer prints `OmniLang program result`) | `func main():int { return 3 }` | `omnir` exits with status 0 (C exits 3). Scripts cannot detect a failing program; json's `return 1` path exits 0. | `runner.Run` prints the result but never uses it as the exit code. |
 | V34 | ergonomics | VM tooling | still open: an `omnir` infinite loop survives `perl -e 'alarm 3; exec ...'` and had to be killed with SIGTERM | any infinite loop under `perl -e 'alarm N; exec ...'` | `omnir` is not killed by SIGALRM (the Go runtime catches it), so the usual alarm-based timeouts do not work. `run_all.sh` uses fork + `kill -9`. | Go signal handling. |
-| V35 | miscompile (new) | both | still open | `func main():int { let words:array<string> = std.string.split("b a b", " "); for w in words { std.io.println(w) }; return 0 }` | C: the generated C fails to compile (`assigning to 'int32_t' from 'const char *'`; the loop variable is declared `int`). VM: prints only `b`. Expected: `b`, `a`, `b`. An index loop over the same array is correct on both, as are `for` loops over parameters, user-function results and literals. | The MIR for the loop has a constant trip count of 1 and `index.int`, i.e. the `default:` (non-array) branch of `lowerRangeFor` (`internal/mir/builder/builder.go:696-700`). The iterable's type for a std-call result is apparently not seen as `array<…>` there (`builder.go:678`), even though the call itself is typed `call.array<string>`. |
-| V36 | miscompile (new) | C | still open | `func main():int { var a:array<string> = []; a = std.array.append(a, "y"); std.io.println(a[0]); return 0 }` | C prints `<unknown>`; the VM prints `y` (correct). Elements of an array that started as `[]` print as `<unknown>`, in concatenation as well. Starting from `["x"]` works. | The empty literal is lowered as `array.init.array<<infer>>`, ignoring the declared `array<string>`, so `index` results are typed `<infer>` and the C print path emits the `"<unknown>"` placeholder (`c_generator.go`, `emitPrint` fallback). |
+| V35 | miscompile (new) | both | fixed (both backends) after re-verification: std calls take the checker's concrete result type (`array<string>` for `split`), so ranges iterate every element with the right element type, directly over the call or through a variable (corpus `range_std_call`) | `func main():int { let words:array<string> = std.string.split("b a b", " "); for w in words { std.io.println(w) }; return 0 }` | C: the generated C fails to compile (`assigning to 'int32_t' from 'const char *'`; the loop variable is declared `int`). VM: prints only `b`. Expected: `b`, `a`, `b`. An index loop over the same array is correct on both, as are `for` loops over parameters, user-function results and literals. | The MIR for the loop has a constant trip count of 1 and `index.int`, i.e. the `default:` (non-array) branch of `lowerRangeFor` (`internal/mir/builder/builder.go:696-700`). The iterable's type for a std-call result is apparently not seen as `array<…>` there (`builder.go:678`), even though the call itself is typed `call.array<string>`. |
+| V36 | miscompile (new) | C | fixed (both backends) after re-verification: `[]` takes the declared array type in `let`/`var`, assignment and `return`; a range over a reassigned `var` no longer uses the length of its initial literal (was 0 iterations) (corpus `empty_array_literal`) | `func main():int { var a:array<string> = []; a = std.array.append(a, "y"); std.io.println(a[0]); return 0 }` | C prints `<unknown>`; the VM prints `y` (correct). Elements of an array that started as `[]` print as `<unknown>`, in concatenation as well. Starting from `["x"]` works. | The empty literal is lowered as `array.init.array<<infer>>`, ignoring the declared `array<string>`, so `index` results are typed `<infer>` and the C print path emits the `"<unknown>"` placeholder (`c_generator.go`, `emitPrint` fallback). |
 
 ## Known issues hit (were being fixed elsewhere at the time)
 
@@ -101,16 +101,12 @@ Line numbers refer to files under `omni/`.
 
 ## Suggested priorities (remaining open items, main @ 7bb5a11)
 
-1. **V35** (`for x in` over an array from a std call: invalid C, one iteration
-   on the VM). It silently drops elements on the VM and blocks the natural
-   `for w in std.string.split(...)` idiom.
-2. **V36** (`var a:array<T> = []` loses its element type on C, so values print
-   as `<unknown>`). It blocks the natural "start empty, append" idiom.
-3. **V25** (`{}` cannot initialise a map) and the rest of **V26** (`a + [x]`,
-   runtime-size allocation).
-4. **V28** (generic `array<T>` parameters, which also breaks `std.array.*`
+1. ~~V35~~, ~~V36~~, ~~V25~~: fixed after re-verification (see the table).
+   wordfreq's string-based counting workaround is no longer required (not yet removed).
+2. The rest of **V26** (`a + [x]`, runtime-size allocation).
+3. **V28** (generic `array<T>` parameters, which also breaks `std.array.*`
    through an import alias).
-5. **V24** (`match`).
-6. **V31/V32**. Either implement `int + string` and `.length`, or correct the
+4. **V24** (`match`).
+5. **V31/V32**. Either implement `int + string` and `.length`, or correct the
    language tour.
-7. **V34** (omnir ignores SIGALRM). Tooling only.
+6. **V34** (omnir ignores SIGALRM). Tooling only.

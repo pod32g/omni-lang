@@ -1,0 +1,22 @@
+// V25: `{}` initialises a map of the declared type (let/var, assignment,
+// return and expression bodies).
+import std
+func fresh():map<string,int> {
+    return {}
+}
+func main():int {
+    var m:map<string,int> = {}
+    m["a"] = 1
+    m["b"] = 2
+    m["a"] = m["a"] + 10
+    std.io.println(m["a"] + m["b"])
+    var n:map<int,string> = fresh2()
+    n = {}
+    n[3] = "three"
+    std.io.println(n[3])
+    var f:map<string,int> = fresh()
+    f["k"] = 5
+    std.io.println(f["k"] * 2)
+    return 0
+}
+func fresh2():map<int,string> => {}
