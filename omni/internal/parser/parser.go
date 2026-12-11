@@ -120,6 +120,12 @@ func transformTokensForNestedGenerics(tokens []lexer.Token) []lexer.Token {
 						}
 					}
 
+					// Box<array<int>>{...}: type arguments of a struct
+					// literal in expression context.
+					if !inTypeContext && validTypeArgStart && structLiteralTypeArgs(tokens, i) {
+						inTypeContext = true
+					}
+
 					if inTypeContext && validTypeArgStart {
 						genericDepth++
 						result = append(result, token)
@@ -152,6 +158,12 @@ func transformTokensForNestedGenerics(tokens []lexer.Token) []lexer.Token {
 					Span:   lexer.Span{Start: secondStart, End: token.Span.End},
 				}
 				result = append(result, firstGreater, secondGreater)
+				// Both `>` close a generic level; without this a later
+				// shift (`8 >> 2`) was split into `> >` too.
+				genericDepth -= 2
+				if genericDepth < 0 {
+					genericDepth = 0
+				}
 			} else {
 				// Not in generic context, pass through as shift operator
 				result = append(result, token)
@@ -162,6 +174,42 @@ func transformTokensForNestedGenerics(tokens []lexer.Token) []lexer.Token {
 	}
 
 	return result
+}
+
+// structLiteralTypeArgs reports whether the `<` at tokens[start] opens type
+// arguments that are closed (by `>` or `>>`) directly before a `{`, i.e. the
+// type arguments of a struct literal such as Box<array<int>>{...}. Only
+// tokens that can appear in a type are allowed in between, and the scan is
+// bounded by maxGenericLookahead.
+func structLiteralTypeArgs(tokens []lexer.Token, start int) bool {
+	depth := 0
+	limit := start + maxGenericLookahead
+	if limit > len(tokens) {
+		limit = len(tokens)
+	}
+	for i := start; i < limit; i++ {
+		switch tokens[i].Kind {
+		case lexer.TokenLess:
+			depth++
+		case lexer.TokenGreater:
+			depth--
+		case lexer.TokenRShift:
+			depth -= 2
+		case lexer.TokenIdentifier, lexer.TokenOptional, lexer.TokenComma, lexer.TokenDot,
+			lexer.TokenLBracket, lexer.TokenRBracket, lexer.TokenStar, lexer.TokenQuestion,
+			lexer.TokenLParen, lexer.TokenRParen, lexer.TokenArrow, lexer.TokenPipe:
+			continue
+		default:
+			return false
+		}
+		if depth == 0 {
+			return i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenLBrace
+		}
+		if depth < 0 {
+			return false
+		}
+	}
+	return false
 }
 
 // Parse consumes the provided source and returns an abstract syntax tree.
