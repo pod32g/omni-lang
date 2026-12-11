@@ -1,6 +1,5 @@
 // Spec: structs are values; a field store through an index or a field
 // (a[i].f = v, a[i].b.f = v, w.inner.f = v) updates the element in place.
-// known-issue: the builder writes back a[i].f = v but not the nested a[i].b.f = v
 import std
 
 struct Inner { n:int }
