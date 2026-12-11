@@ -65,6 +65,16 @@ var curated = []string{
 	"examples/string_interpolation_test.omni",
 	"examples/type_alias_test.omni",
 	"examples/union_type_test.omni",
+	// std.test / std.assert print identically on both backends.
+	"examples/unit_tests_array.omni",
+	"examples/unit_tests_control_flow.omni",
+	"examples/unit_tests_functions.omni",
+	"examples/unit_tests_math.omni",
+	"examples/unit_tests_string.omni",
+	"examples/unit_tests_types.omni",
+	// std.testing: VM intrinsics and the OmniLang bodies compiled to C.
+	"tests/std/std_testing_suite.omni",
+	"tests/std/std_testing_failures.omni",
 }
 
 // TestCorpus runs testdata/*.omni and the curated programs on every backend.

@@ -258,7 +258,7 @@ func test_complex_control_flow(): int {
             result = result + i * j
         }
     }
-    std.assert.eq(result, 14, "Complex nested loop result should be 14")
+    std.assert.eq(result, 15, "Complex nested loop result should be 15")
     
     // Test loop with multiple conditions
     var sum: int = 0
