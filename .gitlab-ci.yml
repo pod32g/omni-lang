@@ -1,3 +1,7 @@
+# UNMAINTAINED: this GitLab pipeline predates the current project layout and
+# is not run or kept up to date. The supported CI is
+# .github/workflows/build.yml (build, full test suite incl. QEMU boot and
+# cross-compilation tests, validation projects). Do not rely on this file.
 stages:
   - lint
   - security

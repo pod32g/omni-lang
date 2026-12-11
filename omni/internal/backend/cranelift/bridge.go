@@ -4,7 +4,7 @@
 package cranelift
 
 /*
-#cgo LDFLAGS: -L${SRCDIR}/../../../native/clift/target/release -lomni_clift
+#cgo LDFLAGS: -L${SRCDIR}/../../../native/clift/target/release -Wl,-rpath,${SRCDIR}/../../../native/clift/target/release -lomni_clift
 #include <stdlib.h>
 int omni_clift_compile_json(const char*);
 int omni_clift_compile_to_object(const char*, const char*);
@@ -53,6 +53,9 @@ func CompileToObject(json string, outputPath string) error {
 
 // CompileModuleToObject compiles a MIR module to a native object file.
 func CompileModuleToObject(module *mir.Module, outputPath string) error {
+	if module == nil {
+		return fmt.Errorf("failed to convert MIR to JSON: nil module")
+	}
 	// Convert MIR module to JSON
 	jsonData, err := module.ToJSON()
 	if err != nil {
@@ -89,6 +92,9 @@ func CompileToObjectWithOpt(json string, outputPath string, optLevel string) err
 
 // CompileModuleToObjectWithOpt compiles a MIR module to a native object file with optimization level.
 func CompileModuleToObjectWithOpt(module *mir.Module, outputPath string, optLevel string) error {
+	if module == nil {
+		return fmt.Errorf("failed to convert MIR to JSON: nil module")
+	}
 	// Convert MIR module to JSON
 	jsonData, err := module.ToJSON()
 	if err != nil {

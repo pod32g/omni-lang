@@ -104,8 +104,8 @@ var backends = []backend{
 func baseEnv() []string {
 	rt := filepath.Join(omniRoot, "runtime", "posix")
 	env := append(os.Environ(),
-		"DYLD_LIBRARY_PATH="+rt,
-		"LD_LIBRARY_PATH="+rt,
+		"DYLD_LIBRARY_PATH="+joinPath(rt, os.Getenv("DYLD_LIBRARY_PATH")),
+		"LD_LIBRARY_PATH="+joinPath(rt, os.Getenv("LD_LIBRARY_PATH")),
 		"OMNI_STD_PATH="+omniRoot,
 		// Programs leak by design today; only report real memory errors.
 		"ASAN_OPTIONS=detect_leaks=0",
@@ -249,4 +249,12 @@ func failDir() string {
 		return d
 	}
 	return filepath.Join(os.TempDir(), "omni-diff-failures")
+}
+
+// joinPath prepends dir to a colon-separated search path.
+func joinPath(dir, path string) string {
+	if path == "" {
+		return dir
+	}
+	return dir + string(os.PathListSeparator) + path
 }

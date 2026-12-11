@@ -26,25 +26,12 @@ lint:
 		echo "golangci-lint not found, skipping advanced linting"; \
 	fi
 
-test:
-	@echo "Cleaning up generated test files..."
-	@find ./tests/e2e -name "*.c" -o -name "*.o" -o -name "*.mir" | xargs rm -f
-	@echo "Building runtime library for e2e tests..."
-	@make build-runtime
-	@echo "Building binaries for e2e tests..."
-	@make build
-	@echo "Running core tests with CGO disabled for compatibility..."
-	CGO_ENABLED=0 $(GO) test ./internal/ast ./internal/lexer ./internal/mir ./internal/packaging ./internal/passes ./internal/parser ./internal/types ./internal/backend/c -count=1 -v -coverprofile=coverage.out
-	@echo "Running VM tests (expected to have some failures)..."
-	CGO_ENABLED=0 $(GO) test ./internal/vm -count=1 -v || echo "VM tests completed with expected failures"
-	@echo "Running e2e tests with CGO enabled..."
-	export LD_LIBRARY_PATH=$$PWD/native/clift/target/release:$$PWD/runtime/posix:$$LD_LIBRARY_PATH && $(GO) test ./tests/e2e -count=1 -v
-	@if [ -f coverage.out ]; then \
-		$(GO) tool cover -html=coverage.out -o coverage.html; \
-		echo "Coverage report generated: coverage.html"; \
-	else \
-		echo "No coverage data found, skipping coverage report generation"; \
-	fi
+# Full test suite (the same command CI runs). Fails on any test or package
+# build failure; set OMNI_REQUIRE_QEMU=1 to make the QEMU boot tests fail
+# instead of skipping when qemu/lld are missing.
+test: build-runtime build
+	export LD_LIBRARY_PATH=$$PWD/native/clift/target/release:$$PWD/runtime/posix:$$LD_LIBRARY_PATH; \
+	set -o pipefail; $(GO) test ./... -count=1 -json | python3 scripts/summarize_tests.py
 
 test-coverage:
 	$(GO) test ./... -count=1 -coverprofile=coverage.out -covermode=count
