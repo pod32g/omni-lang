@@ -183,13 +183,27 @@ func buildMIR(inputPath, backend string, debugModules, freestanding bool) (*mir.
 	if err != nil {
 		return nil, fmt.Errorf("read input %s: %w", inputPath, err)
 	}
-	return runFrontendSafe(inputPath, string(src), func(mod *ast.Module) error {
+	std := newStdImports()
+	mirMod, err := runFrontendSafe(inputPath, string(src), func(mod *ast.Module) error {
 		if err := processCoreImports(mod, freestanding); err != nil {
 			return fmt.Errorf("%s: %w", inputPath, err)
 		}
 		// Merge locally imported modules' functions into the main module so the VM can resolve them
-		return MergeImportedModules(mod, filepath.Dir(inputPath), debugModules, backend)
+		return mergeImportedModules(mod, filepath.Dir(inputPath), debugModules, backend, std)
 	})
+	if err != nil {
+		return nil, err
+	}
+	canonicalizeStdAliases(mirMod, std.aliases)
+	fixStdCallResultTypes(mirMod)
+	stdBackend := "c"
+	if backend == "vm" {
+		stdBackend = "vm"
+	}
+	if err := checkUnimplementedStd(mirMod, std.unimplemented, stdBackend); err != nil {
+		return nil, fmt.Errorf("%s: %w", inputPath, err)
+	}
+	return mirMod, nil
 }
 
 // runFrontend runs parse -> import merge -> type check -> MIR build -> verify.
@@ -241,7 +255,21 @@ func runFrontendSafe(path, src string, mergeImports func(*ast.Module) error) (mi
 // `math_utils.add` resolve at runtime. std imports are ignored for C backend (handled as intrinsics)
 // but loaded for VM backend.
 func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, backend string) error {
+	return mergeImportedModules(mod, baseDir, debugModules, backend, newStdImports())
+}
+
+// mergeImportedModules is MergeImportedModules that also records std import
+// information in std: every namespace under which a std module's
+// declarations were cloned (e.g. "str" or "string" for std.string) and the
+// std functions tagged @unimplemented; see stdlib.go.
+func mergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, backend string, std *stdImports) error {
 	loader := NewModuleLoader()
+	defer func() {
+		for name, tag := range loader.Unimplemented() {
+			std.unimplemented[name] = tag
+		}
+	}()
+	stdAliases := std.aliases
 	logger := logging.Logger()
 
 	// Add the base directory for local modules
@@ -278,8 +306,10 @@ func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 		}
 		// Handle std imports based on backend
 		if len(imp.Path) > 0 && imp.Path[0] == "std" {
-			if backend == "vm" {
-				// For VM backend, load std modules
+			// Both backends load the real std declarations, so they type-check
+			// programs identically; the C backend maps runtime-provided std
+			// functions to C runtime calls and compiles the other bodies.
+			{
 				if debugModules {
 					logger.DebugFields("Loading std import for VM", logging.String("path", strings.Join(imp.Path, ".")))
 				}
@@ -306,8 +336,11 @@ func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 					aliases = append(aliases, qualified)
 				}
 
+				for _, ns := range aliases {
+					stdAliases[ns] = qualified
+				}
 				// Recursively merge nested std imports used within this module
-				if err := mergeNestedImports(imported, loader, mod, debugModules, map[string]bool{}); err != nil {
+				if err := mergeNestedImports(imported, loader, mod, debugModules, map[string]bool{}, stdAliases); err != nil {
 					return fmt.Errorf("merge nested imports for %s: %w", strings.Join(imp.Path, "."), err)
 				}
 
@@ -332,196 +365,6 @@ func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 							cloned.Name = ns + "." + decl.Name
 							mod.Decls = append(mod.Decls, &cloned)
 						}
-					}
-				}
-			} else {
-				// For C backend, most std imports are handled as intrinsics
-				// However, std.web contains many non-intrinsic functions that need to be compiled
-				qualified := strings.Join(imp.Path, ".")
-				// std submodules whose bodies (not just intrinsic signatures) need
-				// to be compiled into the output. Pure-intrinsic modules like
-				// std.math or std.io can stay on the "handled as intrinsic" path.
-				needsBodyLoad := qualified == "std.web" ||
-					qualified == "std" ||
-					qualified == "std.testing" ||
-					qualified == "std.math" ||
-					qualified == "std.collections"
-				if needsBodyLoad {
-					// Load std or std.web module to include its functions (many are not intrinsics)
-					if debugModules {
-						logger.DebugFields("Loading std import for C backend", logging.String("path", strings.Join(imp.Path, ".")))
-					}
-					imported, err := loader.LoadModule(imp.Path)
-					if err != nil {
-						return fmt.Errorf("load std import %s: %w", strings.Join(imp.Path, "."), err)
-					}
-
-					// If importing std, also load std submodules whose bodies are needed.
-					var webImported *ast.Module
-					var extraSubmodules []struct {
-						prefix string
-						module *ast.Module
-					}
-					if qualified == "std" {
-						webPath := []string{"std", "web"}
-						var err error
-						webImported, err = loader.LoadModule(webPath)
-						if err != nil {
-							webImported = nil
-						}
-						for _, name := range []string{"testing", "math", "collections"} {
-							sub, err := loader.LoadModule([]string{"std", name})
-							if err == nil && sub != nil {
-								extraSubmodules = append(extraSubmodules, struct {
-									prefix string
-									module *ast.Module
-								}{prefix: "std." + name, module: sub})
-							}
-						}
-					}
-
-					aliases := make([]string, 0, 2)
-					if imp.Alias != "" {
-						aliases = append(aliases, imp.Alias)
-					} else if len(imp.Path) > 0 {
-						aliases = append(aliases, imp.Path[len(imp.Path)-1])
-					}
-					additional := true
-					for _, a := range aliases {
-						if a == qualified {
-							additional = false
-							break
-						}
-					}
-					if qualified != "" && additional {
-						aliases = append(aliases, qualified)
-					}
-
-					// For std.web, also add "web" alias
-					if qualified == "std.web" {
-						aliases = append(aliases, "web")
-					}
-
-					// Append cloned declarations with namespaced names for each alias
-					for _, ns := range aliases {
-						for _, d := range imported.Decls {
-							switch decl := d.(type) {
-							case *ast.FuncDecl:
-								qname := ns + "." + decl.Name
-								if isStdFunctionRuntimeProvided(qname) {
-									continue
-								}
-								cloned := *decl
-								cloned.Name = qname
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.StructDecl:
-								cloned := *decl
-								cloned.Name = ns + "." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.EnumDecl:
-								cloned := *decl
-								cloned.Name = ns + "." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.TypeAliasDecl:
-								cloned := *decl
-								cloned.Name = ns + "." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							}
-						}
-					}
-
-					// If we loaded std.web, also add its declarations with std.web prefix
-					if webImported != nil {
-						// Collect web module types for qualification (both structs and type aliases)
-						webTypes := make(map[string]bool)
-						for _, d := range webImported.Decls {
-							if structDecl, ok := d.(*ast.StructDecl); ok {
-								webTypes[structDecl.Name] = true
-							}
-							if typeAlias, ok := d.(*ast.TypeAliasDecl); ok {
-								webTypes[typeAlias.Name] = true
-							}
-						}
-
-						for _, d := range webImported.Decls {
-							switch decl := d.(type) {
-							case *ast.FuncDecl:
-								cloned := *decl
-								cloned.Name = "std.web." + decl.Name
-								// Update parameter types - qualify any web module types
-								for i := range cloned.Params {
-									if cloned.Params[i].Type != nil {
-										typeName := cloned.Params[i].Type.Name
-										// Check if this is a web module type (struct or type alias)
-										if webTypes[typeName] {
-											// Create a new TypeExpr with qualified name
-											newType := *cloned.Params[i].Type
-											newType.Name = "std.web." + typeName
-											cloned.Params[i].Type = &newType
-										}
-									}
-								}
-								// Update return type - qualify any web module types
-								if cloned.Return != nil {
-									returnTypeName := cloned.Return.Name
-									if webTypes[returnTypeName] {
-										// Create a new TypeExpr with qualified name
-										newReturn := *cloned.Return
-										newReturn.Name = "std.web." + returnTypeName
-										cloned.Return = &newReturn
-									}
-								}
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.StructDecl:
-								cloned := *decl
-								cloned.Name = "std.web." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.EnumDecl:
-								cloned := *decl
-								cloned.Name = "std.web." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.TypeAliasDecl:
-								cloned := *decl
-								cloned.Name = "std.web." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							}
-						}
-					}
-					// Emit declarations for any additional submodules we loaded
-					// transitively (std.testing, etc). Skip functions that are
-					// already runtime-provided intrinsics to avoid duplicate
-					// symbol errors at link time.
-					for _, sub := range extraSubmodules {
-						prefix := sub.prefix
-						for _, d := range sub.module.Decls {
-							switch decl := d.(type) {
-							case *ast.FuncDecl:
-								qname := prefix + "." + decl.Name
-								if isStdFunctionRuntimeProvided(qname) {
-									continue
-								}
-								cloned := *decl
-								cloned.Name = qname
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.StructDecl:
-								cloned := *decl
-								cloned.Name = prefix + "." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.EnumDecl:
-								cloned := *decl
-								cloned.Name = prefix + "." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							case *ast.TypeAliasDecl:
-								cloned := *decl
-								cloned.Name = prefix + "." + decl.Name
-								mod.Decls = append(mod.Decls, &cloned)
-							}
-						}
-					}
-				} else {
-					// For other std imports, skip (handled as intrinsics)
-					if debugModules {
-						logger.DebugFields("Skipping std import (handled as intrinsic)", logging.String("path", strings.Join(imp.Path, ".")))
 					}
 				}
 			}
@@ -566,7 +409,7 @@ func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 }
 
 // mergeNestedImports recursively processes nested imports in std modules
-func mergeNestedImports(module *ast.Module, loader *ModuleLoader, targetMod *ast.Module, debugModules bool, visited map[string]bool) error {
+func mergeNestedImports(module *ast.Module, loader *ModuleLoader, targetMod *ast.Module, debugModules bool, visited map[string]bool, stdAliases map[string]string) error {
 	// Collect imports from both Module.Imports and top-level decls
 	imports := make([]*ast.ImportDecl, 0, len(module.Imports))
 	imports = append(imports, module.Imports...)
@@ -595,7 +438,7 @@ func mergeNestedImports(module *ast.Module, loader *ModuleLoader, targetMod *ast
 			}
 
 			// Recursively process its nested imports
-			if err := mergeNestedImports(imported, loader, targetMod, debugModules, visited); err != nil {
+			if err := mergeNestedImports(imported, loader, targetMod, debugModules, visited, stdAliases); err != nil {
 				return fmt.Errorf("merge nested imports for %s: %w", strings.Join(imp.Path, "."), err)
 			}
 
@@ -616,6 +459,9 @@ func mergeNestedImports(module *ast.Module, loader *ModuleLoader, targetMod *ast
 			}
 			if qualified != "" && additional {
 				aliases = append(aliases, qualified)
+			}
+			for _, ns := range aliases {
+				stdAliases[ns] = qualified
 			}
 
 			for _, ns := range aliases {

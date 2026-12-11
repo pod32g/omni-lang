@@ -521,6 +521,82 @@ omni_slice_t omni_slice_new(int64_t len, size_t elem_size) {
     return s;
 }
 
+static void omni_panic_slice_bounds(int64_t lo, int64_t hi, int64_t length) {
+    fflush(stdout);
+    fprintf(stderr, "panic: slice bounds out of range [%lld:%lld] with length %lld\n", (long long)lo, (long long)hi, (long long)length);
+    exit(OMNI_PANIC_EXIT_CODE);
+}
+
+omni_slice_t omni_slice_concat(omni_slice_t a, omni_slice_t b, size_t size) {
+    omni_slice_t out = omni_slice_new(a.len + b.len, size);
+    if (a.len > 0) memcpy(out.data, a.data, (size_t)a.len * size);
+    if (b.len > 0) memcpy((char*)out.data + (size_t)a.len * size, b.data, (size_t)b.len * size);
+    return out;
+}
+
+omni_slice_t omni_slice_insert(omni_slice_t s, int64_t index, const void* elem, size_t size) {
+    if (index < 0 || index > s.len) omni_panic_index(index, s.len);
+    omni_slice_t out = omni_slice_new(s.len + 1, size);
+    char* d = (char*)out.data;
+    if (index > 0) memcpy(d, s.data, (size_t)index * size);
+    memcpy(d + (size_t)index * size, elem, size);
+    if (s.len > index) memcpy(d + (size_t)(index + 1) * size, (char*)s.data + (size_t)index * size, (size_t)(s.len - index) * size);
+    return out;
+}
+
+omni_slice_t omni_slice_remove(omni_slice_t s, int64_t index, size_t size) {
+    omni_slice_idx(s, index);
+    omni_slice_t out = omni_slice_new(s.len - 1, size);
+    char* d = (char*)out.data;
+    if (index > 0) memcpy(d, s.data, (size_t)index * size);
+    if (s.len - index - 1 > 0) memcpy(d + (size_t)index * size, (char*)s.data + (size_t)(index + 1) * size, (size_t)(s.len - index - 1) * size);
+    return out;
+}
+
+omni_slice_t omni_slice_sub(omni_slice_t s, int64_t start, int64_t end, size_t size) {
+    if (start < 0 || end < start || end > s.len) omni_panic_slice_bounds(start, end, s.len);
+    omni_slice_t out = omni_slice_new(end - start, size);
+    if (end > start) memcpy(out.data, (char*)s.data + (size_t)start * size, (size_t)(end - start) * size);
+    return out;
+}
+
+omni_slice_t omni_slice_reverse(omni_slice_t s, size_t size) {
+    omni_slice_t out = omni_slice_new(s.len, size);
+    for (int64_t i = 0; i < s.len; i++) {
+        memcpy((char*)out.data + (size_t)i * size, (char*)s.data + (size_t)(s.len - 1 - i) * size, size);
+    }
+    return out;
+}
+
+void omni_slice_fill(omni_slice_t s, const void* elem, size_t size) {
+    for (int64_t i = 0; i < s.len; i++) {
+        memcpy((char*)s.data + (size_t)i * size, elem, size);
+    }
+}
+
+void omni_slice_copy(omni_slice_t src, omni_slice_t dst, int64_t count, size_t size) {
+    if (count < 0 || count > src.len || count > dst.len) {
+        omni_panic_index(count - 1, count > src.len ? src.len : dst.len);
+    }
+    if (count > 0) memmove(dst.data, src.data, (size_t)count * size);
+}
+
+int32_t omni_slice_index_of(omni_slice_t s, const void* elem, size_t size, int32_t kind) {
+    for (int64_t i = 0; i < s.len; i++) {
+        const char* item = (const char*)s.data + (size_t)i * size;
+        if (kind == 2) {
+            if (*(const double*)item == *(const double*)elem) return (int32_t)i;
+        } else if (kind == 1) {
+            const char* a = *(const char* const*)item;
+            const char* b = *(const char* const*)elem;
+            if ((a == b) || (a && b && strcmp(a, b) == 0)) return (int32_t)i;
+        } else if (memcmp(item, elem, size) == 0) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
 omni_slice_t* omni_slice_box(omni_slice_t s) {
     omni_slice_t* boxed = malloc(sizeof(omni_slice_t));
     if (boxed) {
@@ -831,54 +907,75 @@ int32_t omni_len(void* array, size_t element_size, int32_t array_length) {
     return array_length;
 }
 
-// File I/O operations
-intptr_t omni_file_open(const char* filename, const char* mode) {
-    FILE* file = fopen(filename, mode);
-    if (file == NULL) {
-        return (intptr_t)-1; // Error: file could not be opened
+// File I/O operations. Handles are small integers (3, 4, ...) indexing a
+// table of FILE*, the same numbering as the VM; -1 means failure.
+#define OMNI_MAX_FILES 256
+#define OMNI_FIRST_FILE_HANDLE 3
+static FILE* omni_files[OMNI_MAX_FILES];
+
+static FILE* omni_file_get(intptr_t handle) {
+    intptr_t i = handle - OMNI_FIRST_FILE_HANDLE;
+    if (i < 0 || i >= OMNI_MAX_FILES) {
+        return NULL;
     }
-    return (intptr_t)file; // Cast FILE* to intptr_t handle (safe on 64-bit)
+    return omni_files[i];
+}
+
+intptr_t omni_file_open(const char* filename, const char* mode) {
+    if (!filename || !mode) {
+        return -1;
+    }
+    for (int i = 0; i < OMNI_MAX_FILES; i++) {
+        if (omni_files[i] == NULL) {
+            FILE* file = fopen(filename, mode);
+            if (file == NULL) {
+                return -1;
+            }
+            omni_files[i] = file;
+            return (intptr_t)i + OMNI_FIRST_FILE_HANDLE;
+        }
+    }
+    return -1;
 }
 
 int32_t omni_file_close(intptr_t file_handle) {
-    if (file_handle == (intptr_t)-1) {
-        return -1; // Error: invalid handle
+    FILE* file = omni_file_get(file_handle);
+    if (!file) {
+        return -1;
     }
-    FILE* file = (FILE*)(intptr_t)file_handle;
+    omni_files[file_handle - OMNI_FIRST_FILE_HANDLE] = NULL;
     return fclose(file) == 0 ? 0 : -1;
 }
 
 int32_t omni_file_read(intptr_t file_handle, char* buffer, int32_t size) {
-    if (file_handle == (intptr_t)-1 || buffer == NULL || size <= 0) {
-        return -1; // Error: invalid parameters
+    FILE* file = omni_file_get(file_handle);
+    if (!file || buffer == NULL || size <= 0) {
+        return -1;
     }
-    FILE* file = (FILE*)file_handle;
-    size_t bytes_read = fread(buffer, 1, (size_t)size, file);
-    return (int32_t)bytes_read;
+    return (int32_t)fread(buffer, 1, (size_t)size, file);
 }
 
 int32_t omni_file_write(intptr_t file_handle, const char* buffer, int32_t size) {
-    if (file_handle == (intptr_t)-1 || buffer == NULL || size <= 0) {
-        return -1; // Error: invalid parameters
+    FILE* file = omni_file_get(file_handle);
+    if (!file || buffer == NULL || size <= 0) {
+        return -1;
     }
-    FILE* file = (FILE*)file_handle;
-    size_t bytes_written = fwrite(buffer, 1, (size_t)size, file);
-    return (int32_t)bytes_written;
+    return (int32_t)fwrite(buffer, 1, (size_t)size, file);
 }
 
 int32_t omni_file_seek(intptr_t file_handle, int32_t offset, int32_t whence) {
-    if (file_handle == (intptr_t)-1) {
-        return -1; // Error: invalid handle
+    FILE* file = omni_file_get(file_handle);
+    if (!file) {
+        return -1;
     }
-    FILE* file = (FILE*)file_handle;
     return fseek(file, offset, whence) == 0 ? 0 : -1;
 }
 
 int32_t omni_file_tell(intptr_t file_handle) {
-    if (file_handle == (intptr_t)-1) {
-        return -1; // Error: invalid handle
+    FILE* file = omni_file_get(file_handle);
+    if (!file) {
+        return -1;
     }
-    FILE* file = (FILE*)file_handle;
     long pos = ftell(file);
     return pos >= 0 ? (int32_t)pos : -1;
 }
@@ -1226,27 +1323,29 @@ char* omni_encode_url(const char* str) {
     return result;
 }
 
+static int omni_hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// %XX (two hex digits) decodes to the byte, '+' to a space; anything else,
+// including a malformed escape, is copied.
 char* omni_decode_url(const char* str) {
-    if (!str) return NULL;
-    size_t len = strlen(str);
+    const char* in = str ? str : "";
+    size_t len = strlen(in);
     char* result = (char*)malloc(len + 1);
     if (!result) return NULL;
-    
     size_t j = 0;
     for (size_t i = 0; i < len; i++) {
-        if (str[i] == '%' && i + 2 < len) {
-            char hex[3] = {str[i+1], str[i+2], '\0'};
-            int value;
-            if (sscanf(hex, "%x", &value) == 1) {
-                result[j++] = (char)value;
-                i += 2;
-            } else {
-                result[j++] = str[i];
-            }
-        } else if (str[i] == '+') {
+        if (in[i] == '%' && i + 2 < len && omni_hex_value(in[i + 1]) >= 0 && omni_hex_value(in[i + 2]) >= 0) {
+            result[j++] = (char)(omni_hex_value(in[i + 1]) << 4 | omni_hex_value(in[i + 2]));
+            i += 2;
+        } else if (in[i] == '+') {
             result[j++] = ' ';
         } else {
-            result[j++] = str[i];
+            result[j++] = in[i];
         }
     }
     result[j] = '\0';
@@ -1310,14 +1409,14 @@ char* omni_unescape_html(const char* str) {
 }
 
 char* omni_escape_json(const char* str) {
-    if (!str) return NULL;
-    size_t len = strlen(str);
-    char* result = (char*)malloc(len * 2 + 1);
+    const char* in = str ? str : "";
+    size_t len = strlen(in);
+    char* result = (char*)malloc(len * 6 + 1);
     if (!result) return NULL;
-    
     size_t j = 0;
     for (size_t i = 0; i < len; i++) {
-        switch (str[i]) {
+        unsigned char c = (unsigned char)in[i];
+        switch (c) {
             case '"': result[j++] = '\\'; result[j++] = '"'; break;
             case '\\': result[j++] = '\\'; result[j++] = '\\'; break;
             case '\b': result[j++] = '\\'; result[j++] = 'b'; break;
@@ -1325,7 +1424,12 @@ char* omni_escape_json(const char* str) {
             case '\n': result[j++] = '\\'; result[j++] = 'n'; break;
             case '\r': result[j++] = '\\'; result[j++] = 'r'; break;
             case '\t': result[j++] = '\\'; result[j++] = 't'; break;
-            default: result[j++] = str[i]; break;
+            default:
+                if (c < 0x20) {
+                    j += (size_t)sprintf(result + j, "\\u%04x", c);
+                } else {
+                    result[j++] = (char)c;
+                }
         }
     }
     result[j] = '\0';
@@ -1333,21 +1437,18 @@ char* omni_escape_json(const char* str) {
 }
 
 char* omni_escape_shell(const char* str) {
-    if (!str) return NULL;
-    size_t len = strlen(str);
-    char* result = (char*)malloc(len * 2 + 3); // Worst case: all chars escaped + quotes
+    const char* in = str ? str : "";
+    size_t len = strlen(in);
+    char* result = (char*)malloc(len * 4 + 3);
     if (!result) return NULL;
-    
-    result[0] = '\'';
-    size_t j = 1;
+    size_t j = 0;
+    result[j++] = '\'';
     for (size_t i = 0; i < len; i++) {
-        if (str[i] == '\'') {
-            result[j++] = '\'';
-            result[j++] = '\\';
-            result[j++] = '\'';
-            result[j++] = '\'';
+        if (in[i] == '\'') {
+            memcpy(result + j, "'\\''", 4);
+            j += 4;
         } else {
-            result[j++] = str[i];
+            result[j++] = in[i];
         }
     }
     result[j++] = '\'';
@@ -1359,38 +1460,20 @@ char* omni_escape_shell(const char* str) {
 static const char base64_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 char* omni_encode_base64(const char* str) {
-    if (!str) return NULL;
-    size_t len = strlen(str);
-    if (len == 0) {
-        char* result = (char*)malloc(1);
-        if (result) result[0] = '\0';
-        return result;
-    }
-    
-    size_t out_len = ((len + 2) / 3) * 4;
-    char* result = (char*)malloc(out_len + 1);
+    const unsigned char* in = (const unsigned char*)(str ? str : "");
+    size_t len = strlen((const char*)in);
+    char* result = (char*)malloc(((len + 2) / 3) * 4 + 1);
     if (!result) return NULL;
-    
-    size_t i = 0, j = 0;
-    for (; i < len - 2; i += 3) {
-        result[j++] = base64_chars[(str[i] >> 2) & 0x3F];
-        result[j++] = base64_chars[((str[i] & 0x3) << 4) | ((str[i+1] & 0xF0) >> 4)];
-        result[j++] = base64_chars[((str[i+1] & 0xF) << 2) | ((str[i+2] & 0xC0) >> 6)];
-        result[j++] = base64_chars[str[i+2] & 0x3F];
+    size_t j = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t n = (uint32_t)in[i] << 16;
+        if (i + 1 < len) n |= (uint32_t)in[i + 1] << 8;
+        if (i + 2 < len) n |= in[i + 2];
+        result[j++] = base64_chars[(n >> 18) & 0x3F];
+        result[j++] = base64_chars[(n >> 12) & 0x3F];
+        result[j++] = i + 1 < len ? base64_chars[(n >> 6) & 0x3F] : '=';
+        result[j++] = i + 2 < len ? base64_chars[n & 0x3F] : '=';
     }
-    
-    if (i < len) {
-        result[j++] = base64_chars[(str[i] >> 2) & 0x3F];
-        if (i == len - 1) {
-            result[j++] = base64_chars[((str[i] & 0x3) << 4)];
-            result[j++] = '=';
-        } else {
-            result[j++] = base64_chars[((str[i] & 0x3) << 4) | ((str[i+1] & 0xF0) >> 4)];
-            result[j++] = base64_chars[((str[i+1] & 0xF) << 2)];
-        }
-        result[j++] = '=';
-    }
-    
     result[j] = '\0';
     return result;
 }
@@ -1404,70 +1487,37 @@ static int base64_char_value(char c) {
     return -1;
 }
 
+// Standard base64 with padding (length a multiple of 4). Invalid input
+// decodes to "" (the VM matches this).
 char* omni_decode_base64(const char* str) {
-    if (!str) return NULL;
-    size_t len = strlen(str);
-    if (len == 0) {
-        char* result = (char*)malloc(1);
-        if (result) result[0] = '\0';
+    const char* in = str ? str : "";
+    size_t len = strlen(in);
+    char* result = (char*)malloc(len / 4 * 3 + 1);
+    if (!result) return NULL;
+    size_t j = 0;
+    if (len % 4 != 0) {
+        result[0] = '\0';
         return result;
     }
-    
-    // Calculate output length
-    size_t padding = 0;
-    if (len > 0 && str[len-1] == '=') padding++;
-    if (len > 1 && str[len-2] == '=') padding++;
-    size_t out_len = (len * 3) / 4 - padding;
-    
-    char* result = (char*)malloc(out_len + 1);
-    if (!result) return NULL;
-    
-    size_t i = 0, j = 0;
-    for (; i < len - 4; i += 4) {
-        int v1 = base64_char_value(str[i]);
-        int v2 = base64_char_value(str[i+1]);
-        int v3 = base64_char_value(str[i+2]);
-        int v4 = base64_char_value(str[i+3]);
-        
-        if (v1 < 0 || v2 < 0 || v3 < 0 || v4 < 0) {
-            free(result);
-            return NULL;
-        }
-        
-        result[j++] = (v1 << 2) | (v2 >> 4);
-        result[j++] = ((v2 & 0xF) << 4) | (v3 >> 2);
-        result[j++] = ((v3 & 0x3) << 6) | v4;
-    }
-    
-    // Handle last 4 characters
-    if (i < len) {
-        int v1 = base64_char_value(str[i]);
-        int v2 = base64_char_value(str[i+1]);
-        if (v1 < 0 || v2 < 0) {
-            free(result);
-            return NULL;
-        }
-        result[j++] = (v1 << 2) | (v2 >> 4);
-        
-        if (i + 2 < len && str[i+2] != '=') {
-            int v3 = base64_char_value(str[i+2]);
-            if (v3 < 0) {
-                free(result);
-                return NULL;
-            }
-            result[j++] = ((v2 & 0xF) << 4) | (v3 >> 2);
-            
-            if (i + 3 < len && str[i+3] != '=') {
-                int v4 = base64_char_value(str[i+3]);
-                if (v4 < 0) {
-                    free(result);
-                    return NULL;
-                }
-                result[j++] = ((v3 & 0x3) << 6) | v4;
+    for (size_t i = 0; i < len; i += 4) {
+        int v[4];
+        int pad = 0;
+        for (int k = 0; k < 4; k++) {
+            if (in[i + k] == '=' && i + 4 == len && k >= 2) {
+                v[k] = 0;
+                pad++;
+            } else if (pad > 0 || (v[k] = base64_char_value(in[i + k])) < 0) {
+                result[0] = '\0';
+                return result;
             }
         }
+        uint32_t n = ((uint32_t)v[0] << 18) | ((uint32_t)v[1] << 12) | ((uint32_t)v[2] << 6) | (uint32_t)v[3];
+        result[j++] = (char)(n >> 16);
+        if (pad < 2) result[j++] = (char)(n >> 8);
+        if (pad < 1) result[j++] = (char)n;
+        if (pad == 1 && (n & 0xFF) != 0) { result[0] = '\0'; return result; }
+        if (pad == 2 && (n & 0xFFFF) != 0) { result[0] = '\0'; return result; }
     }
-    
     result[j] = '\0';
     return result;
 }
@@ -7633,4 +7683,102 @@ char* omni_coverage_export(void) {
 #endif
     
     return json;
+}
+
+// ---------------------------------------------------------------------------
+// std library helpers (docs/STDLIB.md). The VM implements the same behaviour
+// in internal/vm/stdlib.go.
+
+static void omni_std_panic(const char* what, const char* input) {
+    fflush(stdout);
+    fprintf(stderr, "panic: %s \"%s\"\n", what, input ? input : "");
+    exit(OMNI_PANIC_EXIT_CODE);
+}
+
+// std.string_to_int: optional sign and decimal digits, in int range; anything
+// else panics.
+int32_t omni_parse_int(const char* str) {
+    const char* s = str ? str : "";
+    char* end = NULL;
+    errno = 0;
+    long long v = (*s == '\0' || isspace((unsigned char)*s)) ? 0 : strtoll(s, &end, 10);
+    if (*s == '\0' || isspace((unsigned char)*s) || end == s || *end != '\0' || errno == ERANGE || v < INT32_MIN || v > INT32_MAX) {
+        omni_std_panic("std.string_to_int: invalid integer", s);
+    }
+    return (int32_t)v;
+}
+
+// std.string_to_float: a C/Go float literal (also inf, nan); out-of-range
+// values become +-Inf or 0. Anything else panics.
+double omni_parse_float(const char* str) {
+    const char* s = str ? str : "";
+    char* end = NULL;
+    if (*s == '\0' || isspace((unsigned char)*s)) {
+        omni_std_panic("std.string_to_float: invalid float", s);
+    }
+    errno = 0;
+    double v = strtod(s, &end);
+    if (end == s || *end != '\0') {
+        omni_std_panic("std.string_to_float: invalid float", s);
+    }
+    return v;
+}
+
+void omni_map_clear(omni_map_t* map) {
+    if (!map) return;
+    for (int32_t i = 0; i < map->bucket_count; i++) {
+        omni_map_entry_t* entry = map->buckets[i];
+        while (entry) {
+            omni_map_entry_t* next = entry->next;
+            free(entry->key);
+            free(entry->value);
+            free(entry);
+            entry = next;
+        }
+        map->buckets[i] = NULL;
+    }
+    map->size = 0;
+}
+
+int32_t omni_map_remove_string(omni_map_t* map, const char* key) {
+    int32_t had = omni_map_contains_string(map, key);
+    omni_map_delete_string(map, key);
+    return had;
+}
+
+static int omni_cmp_cstr(const void* a, const void* b) {
+    return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+// Keys of a map<string, int> in ascending byte order.
+omni_slice_t omni_map_keys_sorted_string_int(omni_map_t* map) {
+    omni_slice_t out = omni_slice_new(map ? map->size : 0, sizeof(const char*));
+    int64_t n = 0;
+    for (int32_t i = 0; map && i < map->bucket_count; i++) {
+        for (omni_map_entry_t* e = map->buckets[i]; e && n < out.len; e = e->next) {
+            ((const char**)out.data)[n++] = strdup((const char*)e->key);
+        }
+    }
+    if (n > 1) qsort(out.data, (size_t)n, sizeof(const char*), omni_cmp_cstr);
+    return out;
+}
+
+// Values of a map<string, int> in the order of omni_map_keys_sorted_string_int.
+omni_slice_t omni_map_values_sorted_string_int(omni_map_t* map) {
+    omni_slice_t keys = omni_map_keys_sorted_string_int(map);
+    omni_slice_t out = omni_slice_new(keys.len, sizeof(int32_t));
+    for (int64_t i = 0; i < keys.len; i++) {
+        ((int32_t*)out.data)[i] = omni_map_get_string_int(map, ((const char**)keys.data)[i]);
+    }
+    return out;
+}
+
+// std.os.args: the program arguments (without the program name).
+omni_slice_t omni_args_slice(void) {
+    int32_t n = omni_args_count() > 0 ? omni_args_count() - 1 : 0;
+    omni_slice_t out = omni_slice_new(n, sizeof(const char*));
+    for (int32_t i = 0; i < n; i++) {
+        ((const char**)out.data)[i] = omni_args_get(i + 1);
+    }
+    return out;
 }

@@ -88,6 +88,20 @@ void omni_panic_index(int64_t index, int64_t length);
 omni_slice_t omni_slice_new(int64_t len, size_t elem_size);
 omni_slice_t* omni_slice_box(omni_slice_t s);
 
+// std.array helpers (element size in bytes; results are fresh arrays unless
+// noted). Out-of-range indexes panic like a[i]; bad slice bounds panic with
+// "panic: slice bounds out of range [lo:hi] with length n".
+omni_slice_t omni_slice_concat(omni_slice_t a, omni_slice_t b, size_t size);
+omni_slice_t omni_slice_insert(omni_slice_t s, int64_t index, const void* elem, size_t size);
+omni_slice_t omni_slice_remove(omni_slice_t s, int64_t index, size_t size);
+omni_slice_t omni_slice_sub(omni_slice_t s, int64_t start, int64_t end, size_t size);
+omni_slice_t omni_slice_reverse(omni_slice_t s, size_t size);
+void omni_slice_fill(omni_slice_t s, const void* elem, size_t size);
+void omni_slice_copy(omni_slice_t src, omni_slice_t dst, int64_t count, size_t size);
+// Index of the first element equal to *elem, or -1. kind: 0 compares bytes,
+// 1 strings by content, 2 doubles with ==.
+int32_t omni_slice_index_of(omni_slice_t s, const void* elem, size_t size, int32_t kind);
+
 static inline int64_t omni_slice_idx(omni_slice_t s, int64_t i) {
     if ((uint64_t)i >= (uint64_t)s.len) omni_panic_index(i, s.len);
     return i;
@@ -112,6 +126,16 @@ static inline uint8_t omni_f64_to_u8(double f) {
     if (f >= 256.0) return 255;
     return (uint8_t)f;
 }
+
+// std library helpers (see the end of omni_rt.c).
+int32_t omni_parse_int(const char* str);
+double omni_parse_float(const char* str);
+struct omni_map;
+void omni_map_clear(struct omni_map* map);
+int32_t omni_map_remove_string(struct omni_map* map, const char* key);
+omni_slice_t omni_map_keys_sorted_string_int(struct omni_map* map);
+omni_slice_t omni_map_values_sorted_string_int(struct omni_map* map);
+omni_slice_t omni_args_slice(void);
 
 // float % float (C fmod semantics).
 double omni_fmod(double a, double b);
