@@ -1,0 +1,18 @@
+// A call through a function-typed value has the function type's result type.
+import std
+
+func twice(x:int):int { return x * 2 }
+func is_even(x:int):bool { return x % 2 == 0 }
+func greet(name:string):string { return "hi " + name }
+
+func main():int {
+    let g:(int) -> int = twice
+    std.io.println(g(10))
+    let p:(int) -> bool = is_even
+    std.io.println(p(3))
+    let h:(string) -> string = greet
+    std.io.println(h("omni"))
+    let r:int = g(g(1)) + 1
+    std.io.println(r)
+    return 0
+}

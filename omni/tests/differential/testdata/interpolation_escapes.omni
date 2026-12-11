@@ -1,0 +1,10 @@
+// Escapes in the literal text of an interpolated string are decoded like in
+// plain string literals.
+import std
+
+func main():int {
+    let x = 1
+    std.io.println("[\t${x}\"q\"]")
+    std.io.println("a\\b ${x}\n${x} end")
+    return 0
+}

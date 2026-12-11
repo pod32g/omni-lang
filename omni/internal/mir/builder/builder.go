@@ -21,6 +21,7 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 		structFields: make(map[string]map[string]string),
 		structDefs:   make(map[string]mir.Struct),
 	}
+	mb.collectEnums(mod)
 	mb.collectFunctionSignatures(mod)
 	mb.collectStructDefinitions(mod)
 	if err := mb.collectGlobals(mod); err != nil {
@@ -63,6 +64,7 @@ type moduleBuilder struct {
 	globals      map[string]mir.Global        // module-level let/var by name
 	structFields map[string]map[string]string // struct type name -> field name -> field type
 	structDefs   map[string]mir.Struct        // struct type name -> definition
+	enums        map[string]map[string]int    // enum name -> member -> ordinal
 }
 
 type functionBuilder struct {
@@ -104,7 +106,7 @@ func (mb *moduleBuilder) collectFunctionSignatures(mod *ast.Module) {
 		}
 		sig := FunctionSignature{Return: "void"}
 		if fn.Return != nil {
-			sig.Return = typeExprToString(fn.Return)
+			sig.Return = mb.typeString(fn.Return)
 		}
 		// If function is async, wrap return type in Promise<T>
 		if fn.IsAsync {
@@ -116,7 +118,7 @@ func (mb *moduleBuilder) collectFunctionSignatures(mod *ast.Module) {
 		}
 		sig.Params = make([]string, len(fn.Params))
 		for i, param := range fn.Params {
-			sig.Params[i] = typeExprToString(param.Type)
+			sig.Params[i] = mb.typeString(param.Type)
 		}
 		mb.signatures[fn.Name] = sig
 	}
@@ -137,7 +139,7 @@ func (mb *moduleBuilder) collectStructDefinitions(mod *ast.Module) {
 			def.TypeParams = append(def.TypeParams, tp.Name)
 		}
 		for _, field := range structDecl.Fields {
-			ft := typeExprToString(field.Type)
+			ft := mb.typeString(field.Type)
 			fields[field.Name] = ft
 			def.Fields = append(def.Fields, mir.StructField{Name: field.Name, Type: ft})
 		}
@@ -150,11 +152,11 @@ func (mb *moduleBuilder) collectStructDefinitions(mod *ast.Module) {
 func (mb *moduleBuilder) buildFunction(fn *ast.FuncDecl) (*mir.Function, error) {
 	params := make([]mir.Param, len(fn.Params))
 	for i, p := range fn.Params {
-		params[i] = mir.Param{Name: p.Name, Type: typeExprToString(p.Type)}
+		params[i] = mir.Param{Name: p.Name, Type: mb.typeString(p.Type)}
 	}
 	returnType := "void"
 	if fn.Return != nil {
-		returnType = typeExprToString(fn.Return)
+		returnType = mb.typeString(fn.Return)
 	}
 	if fn.IsExtern {
 		ext := mir.NewFunction(fn.Name, returnType, params)
@@ -266,7 +268,7 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 		if s.Type != nil && (val.Type == inferTypePlaceholder || val.Type == "") {
 			// The builder could not type the initialiser (e.g. a call it
 			// cannot resolve); the checker validated the declared type.
-			val.Type = typeExprToString(s.Type)
+			val.Type = fb.mb.typeString(s.Type)
 		}
 		fb.env[s.Name] = symbol{Value: val.ID, Type: val.Type, Mutable: s.Mutable}
 		return nil
@@ -1249,6 +1251,9 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 	case *ast.MapLiteralExpr:
 		return fb.emitMapLiteral(e)
 	case *ast.MemberExpr:
+		if ordinal, ok := fb.enumMember(e); ok {
+			return fb.emitEnumMember(ordinal), nil
+		}
 		return fb.emitMemberAccess(e)
 	case *ast.IndexExpr:
 		return fb.emitIndexAccess(e)
@@ -1258,7 +1263,7 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 	case *ast.NewExpr:
 		// Implement actual memory allocation
 		// new Type allocates memory for Type and returns a pointer to it
-		targetType := typeExprToString(e.Type)
+		targetType := fb.mb.typeString(e.Type)
 		pointerType := "*" + targetType
 
 		// Call malloc to allocate memory (size 1 for now - should calculate actual size)
@@ -1673,14 +1678,19 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 			}
 		}
 
+		// The result type: the checker's, else the callee's function type.
+		callType := expr.ResultType
+		if callType == "" {
+			callType = functionReturnType(funcType)
+		}
 		inst := mir.Instruction{
 			ID:       id,
 			Op:       "func.call",
-			Type:     inferTypePlaceholder,
+			Type:     callType,
 			Operands: operands,
 		}
 		fb.block.Instructions = append(fb.block.Instructions, inst)
-		return mirValue{ID: id, Type: inferTypePlaceholder}, nil
+		return mirValue{ID: id, Type: callType}, nil
 	}
 
 	// Normal function call
@@ -1805,6 +1815,14 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 		} else {
 			resultType = "void"
 		}
+	}
+	if strings.HasPrefix(calleeName, "std.") && expr.ResultType != "" && !strings.ContainsAny(expr.ResultType, "<|") {
+		// The checker typed the call from the std module's declared
+		// signature; the name-based guesses above are only a fallback
+		// (they typed e.g. std.math.is_prime as int).
+		resultType = expr.ResultType
+	} else if strings.HasPrefix(calleeName, "std.") {
+		// typed above
 	} else if strings.Contains(calleeName, ".") {
 		// For imported module functions, try to get signature from function signatures
 		if sig, exists := fb.sigs[calleeName]; exists {
@@ -2129,6 +2147,30 @@ func isLogical(op string) bool {
 	return op == "&&" || op == "||"
 }
 
+// functionReturnType returns R for a function type "(A, B) -> R", or the
+// inference placeholder.
+func functionReturnType(funcType string) string {
+	if !strings.HasPrefix(funcType, "(") {
+		return inferTypePlaceholder
+	}
+	depth := 0
+	for i, r := range funcType {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				if rest := funcType[i+1:]; strings.HasPrefix(rest, " -> ") {
+					return strings.TrimSpace(rest[len(" -> "):])
+				}
+				return inferTypePlaceholder
+			}
+		}
+	}
+	return inferTypePlaceholder
+}
+
 func valueOperand(id mir.ValueID, typ string) mir.Operand {
 	return mir.Operand{Kind: mir.OperandValue, Value: id, Type: typ}
 }
@@ -2411,7 +2453,7 @@ func (fb *functionBuilder) emitCast(expr *ast.CastExpr) (mirValue, error) {
 	// An integer literal cast directly to an integer type becomes a constant
 	// of that type (the checker has validated the range).
 	if lit, neg, ok := ast.CastIntLiteral(expr); ok {
-		targetType := typeExprToString(expr.Type)
+		targetType := fb.mb.typeString(expr.Type)
 		if v, err := types.IntLiteralValue(lit.Value, targetType, neg); err == nil {
 			id := fb.fn.NextValue()
 			literal := strconv.FormatInt(v, 10)
@@ -2431,7 +2473,7 @@ func (fb *functionBuilder) emitCast(expr *ast.CastExpr) (mirValue, error) {
 	}
 
 	// Get the target type
-	targetType := typeExprToString(expr.Type)
+	targetType := fb.mb.typeString(expr.Type)
 
 	// For now, we'll use a simple approach where we just pass through the value
 	// In a full implementation, we'd generate actual conversion instructions

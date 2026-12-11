@@ -1,0 +1,36 @@
+// Enums (semantics.md 1a): members are int32 ordinals of a nominal type;
+// == and != only, (int)e is the ordinal, printing gives the member name.
+import std
+enum Color { Red Green Blue }
+struct Pixel { c: Color x: int }
+func next(c: Color): Color {
+  if c == Color.Red { return Color.Green }
+  if c == Color.Green { return Color.Blue }
+  return Color.Red
+}
+func main():int {
+  var c: Color = Color.Red
+  c = next(next(c))
+  std.io.println((int)c)
+  let p = Pixel{c: Color.Green, x: 3}
+  std.io.println(p.c == Color.Green)
+  std.io.println(p.c != Color.Green)
+  let cs: array<Color> = [Color.Blue, Color.Red]
+  std.io.println((int)cs[0] + (int)cs[1])
+  var n = 0
+  for i: int = 0; i < 5; i++ {
+    c = next(c)
+    if c == Color.Blue { n = n + 1 }
+  }
+  std.io.println(n)
+  show()
+  return 0
+}
+func show() {
+  let c = Color.Blue
+  std.io.println(c)
+  std.io.println("c=" + c)
+  std.io.println("c=${c} and ${Color.Red}")
+  std.io.print(Color.Green)
+  std.io.println("")
+}
