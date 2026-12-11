@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/omni-lang/omni/internal/ast"
 	cbackend "github.com/omni-lang/omni/internal/backend/c"
@@ -1383,9 +1385,102 @@ func defaultOutputPath(input, emit string) string {
 // verbose is set.
 func runCC(args []string, verbose bool) error {
 	args = append(args, strings.Fields(os.Getenv("OMNI_CFLAGS"))...)
+	args = withCachedRuntime(args, verbose)
 	out, err := exec.Command("gcc", args...).CombinedOutput()
 	if err != nil || verbose {
 		os.Stderr.Write(out)
 	}
 	return err
+}
+
+// withCachedRuntime replaces the runtime source (omni_rt.c) in a C compiler
+// invocation by an object file compiled once with the same flags and cached
+// in os.UserCacheDir()/omni/runtime. The cache key hashes omni_rt.c,
+// omni_rt.h, the C compiler's version and the compile flags (including
+// OMNI_CFLAGS), so a changed runtime, compiler or flag set gets a new object.
+// On any error, or with OMNI_NO_RUNTIME_CACHE=1, args are returned unchanged.
+func withCachedRuntime(args []string, verbose bool) []string {
+	if os.Getenv("OMNI_NO_RUNTIME_CACHE") == "1" {
+		return args
+	}
+	src := -1
+	var flags, keyFlags []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-S" || a == "-c" || a == "-E":
+			return args // not a link step
+		case a == "-o":
+			i++
+		case filepath.Base(a) == "omni_rt.c":
+			src = i
+		case strings.HasSuffix(a, ".c") || strings.HasPrefix(a, "-l"):
+		case a == "-I" && i+1 < len(args):
+			flags = append(flags, a, args[i+1])
+			i++
+		default:
+			flags = append(flags, a)
+			keyFlags = append(keyFlags, a)
+		}
+	}
+	if src < 0 {
+		return args
+	}
+	rtSource, err := os.ReadFile(args[src])
+	if err != nil {
+		return args
+	}
+	rtHeader, err := os.ReadFile(filepath.Join(filepath.Dir(args[src]), "omni_rt.h"))
+	if err != nil {
+		return args
+	}
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return args
+	}
+	h := sha256.New()
+	for _, part := range [][]byte{rtSource, rtHeader, []byte(ccVersion()), []byte(strings.Join(keyFlags, "\x00"))} {
+		fmt.Fprintf(h, "%d:", len(part))
+		h.Write(part)
+	}
+	dir := filepath.Join(cacheDir, "omni", "runtime")
+	obj := filepath.Join(dir, fmt.Sprintf("omni_rt-%x.o", h.Sum(nil)[:12]))
+	if _, err := os.Stat(obj); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return args
+		}
+		tmp := fmt.Sprintf("%s.%d.tmp", obj, os.Getpid())
+		ccArgs := append([]string{"-c", "-o", tmp, args[src]}, flags...)
+		out, err := exec.Command("gcc", ccArgs...).CombinedOutput()
+		if verbose {
+			os.Stderr.Write(out)
+		}
+		if err != nil {
+			os.Remove(tmp)
+			return args
+		}
+		// Atomic publish: concurrent builds race benignly on the same content.
+		if err := os.Rename(tmp, obj); err != nil {
+			os.Remove(tmp)
+			return args
+		}
+	}
+	out := append([]string(nil), args...)
+	out[src] = obj
+	return out
+}
+
+var (
+	ccVersionOnce sync.Once
+	ccVersionText string
+)
+
+// ccVersion identifies the C compiler for the runtime cache key.
+func ccVersion() string {
+	ccVersionOnce.Do(func() {
+		path, _ := exec.LookPath("gcc")
+		out, _ := exec.Command("gcc", "--version").CombinedOutput()
+		ccVersionText = path + "\n" + string(out)
+	})
+	return ccVersionText
 }

@@ -98,6 +98,23 @@ String literals support the escapes `\n \t \r \\ \" \' \0 \xHH \uHHHH`,
 and both backends decode them. Known C-backend limitations: `\0` ends the
 string early, and C's greedy `\x` parsing misreads `"\x41B"`.
 
+## 5a. Arrays and structs (ADR-004)
+
+* `array<T>` is a value holding `{data, len, cap}`; `len(a)` is always
+  correct, including for parameters, struct fields and returned arrays.
+  Copying an array (assignment, argument, return, struct field) copies the
+  header and **shares the elements**, like Go slices: `b = a; b[0] = 9`
+  changes `a[0]`, and a callee can update its argument's elements.
+* Indexing is bounds-checked. `a[i]` with `i < 0` or `i >= len(a)` is a
+  runtime panic: `panic: index out of range [i] with length n`.
+* Structs declared by the program are values: assignment, parameter passing
+  and returns copy them (fields are copied the same way, so an array field
+  still shares its elements). `var q = p; q.x = 5` leaves `p` unchanged, and
+  a callee's changes to a struct parameter are not visible to the caller.
+  The hosted C backend lays them out as C structs (`omni_s_<Name>`, fields in
+  declaration order). Structs declared by std modules (several are runtime
+  handles, e.g. `Server`, `Context`) keep reference semantics for now.
+
 ## 6. Program termination
 
 * A program's stdout contains only what the program itself prints.
@@ -110,6 +127,7 @@ string early, and C's greedy `\x` parsing misreads `"\x41B"`.
   exits with status 101. Stdout written before the panic is flushed. Current
   panics:
   * `panic: integer division by zero`. Raised by `/` and `%` on integer types.
+  * `panic: index out of range [i] with length n`. Raised by array indexing.
 
 ## 7. Evaluation order
 

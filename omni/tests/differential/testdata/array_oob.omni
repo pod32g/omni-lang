@@ -1,0 +1,15 @@
+// Out-of-range array indexing panics (docs/spec/semantics.md).
+// exit: 101
+// known-issue(vm): the VM reports out-of-range indexing as an error (exit 1), not a panic
+import std.io
+
+func at(a:array<int>, i:int):int {
+    return a[i]
+}
+
+func main():int {
+    let xs:array<int> = [1, 2, 3]
+    std.io.println(at(xs, 2))
+    std.io.println(at(xs, 3))
+    return 0
+}

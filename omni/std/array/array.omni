@@ -9,12 +9,9 @@
 // NOTE: Use the built-in `len()` function for array length, and direct indexing
 // for array access. Dynamic array operations are not available.
 
-// length returns the length of an array
-// [NOTE] Use the built-in `len()` function instead. This function is a stub.
-// The compiler will emit a warning when this function is called.
+// length returns the length of an array (same as the built-in `len()`)
 func length<T>(arr:array<T>):int {
-    // STUB: Use built-in len() function instead. Returns 0 and emits a warning.
-    return 0
+    return len(arr)
 }
 
 // get returns the element at the given index

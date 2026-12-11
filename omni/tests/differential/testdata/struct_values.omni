@@ -1,0 +1,50 @@
+// Structs are values (ADR-004): copies on assignment, parameter passing and
+// return; arrays and structs as fields; arrays of structs.
+// known-issue(vm): the VM does not implement member.assign
+import std.io
+
+struct Point {
+    x:int
+    y:int
+}
+
+struct Shape {
+    name:string
+    points:array<Point>
+    origin:Point
+    tags:array<string>
+}
+
+func moved(p:Point, dx:int):Point {
+    p.x = p.x + dx
+    return p
+}
+
+func area(s:Shape):int {
+    var total:int = 0
+    for p in s.points {
+        total = total + p.x * p.y
+    }
+    return total
+}
+
+func main():int {
+    var p:Point = Point{x: 1, y: 2}
+    var q = p
+    q.x = 5
+    let r:Point = moved(p, 100)
+    std.io.println(p.x)
+    std.io.println(q.x)
+    std.io.println(r.x)
+    var s:Shape = Shape{name: "tri", points: [p, q, r], origin: q, tags: ["a", "b"]}
+    s.origin.y = 9
+    std.io.println(q.y)
+    std.io.println(s.origin.y)
+    std.io.println(area(s))
+    std.io.println(len(s.points))
+    std.io.println(s.tags[1])
+    std.io.println(s.points[2].x)
+    let t:Shape = s
+    std.io.println(t.name + "/" + t.origin.x)
+    return 0
+}

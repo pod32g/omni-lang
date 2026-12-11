@@ -74,6 +74,8 @@ var curated = []string{
 // docs/spec/semantics.md. A `// known-issue: <text>` directive marks a program
 // that currently fails for a reason tracked elsewhere: the test is skipped
 // with the details instead of failing, and reports when the issue is gone.
+// `// known-issue(vm): <text>` limits that to the backends whose name starts
+// with "vm"; the other backends must still produce the expected outcome.
 func TestCorpus(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.omni")
 	if err != nil {
@@ -102,12 +104,21 @@ func TestCorpus(t *testing.T) {
 			src := string(srcBytes)
 			want := expectedOutcome(t, abs, src)
 			outs, errs := runAll(t, abs)
+			issue, known := directive(src, "known-issue")
+			if scopedIssue, ok := directive(src, "known-issue(vm)"); ok {
+				// Check the VM separately; it may not block the others.
+				vmOuts, vmErrs := splitBackends(outs, errs, "vm")
+				if vmDiff := diffOutcomes(vmOuts, vmErrs, want); vmDiff != "" {
+					t.Logf("known VM issue: %s\n%s", scopedIssue, vmDiff)
+				} else {
+					t.Logf("known VM issue %q no longer reproduces; remove the directive", scopedIssue)
+				}
+			}
 			diff := diffOutcomes(outs, errs, want)
 			if want == nil && diff == "" {
 				// Without a golden file the backends must at least agree.
 				diff = diffOutcomes(outs, errs, nil)
 			}
-			issue, known := directive(src, "known-issue")
 			switch {
 			case diff != "" && known:
 				t.Skipf("known issue: %s\n%s", issue, diff)
@@ -118,4 +129,23 @@ func TestCorpus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// splitBackends moves the results of backends whose name starts with prefix
+// out of outs/errs and returns them.
+func splitBackends(outs map[string]outcome, errs map[string]error, prefix string) (map[string]outcome, map[string]error) {
+	mo, me := map[string]outcome{}, map[string]error{}
+	for name, o := range outs {
+		if strings.HasPrefix(name, prefix) {
+			mo[name] = o
+			delete(outs, name)
+		}
+	}
+	for name, e := range errs {
+		if strings.HasPrefix(name, prefix) {
+			me[name] = e
+			delete(errs, name)
+		}
+	}
+	return mo, me
 }

@@ -529,16 +529,15 @@ func TestCGenerator(t *testing.T) {
 			omniType string
 			expected string
 		}{
-			{"array<int>", "int32_t*"},
-			{"[]<int>", "int32_t*"},
-			{"array<string>", "const char**"},
-			{"[]<string>", "const char**"},
+			{"array<int>", "omni_slice_t"},
+			{"[]<int>", "omni_slice_t"},
+			{"array<string>", "omni_slice_t"},
+			{"[]<string>", "omni_slice_t"},
 		}
 
 		for _, tc := range testCases {
-			result := generator.mapType(tc.omniType)
-			if !strings.HasSuffix(result, "*") {
-				t.Errorf("mapType(%q) = %q, expected pointer type", tc.omniType, result)
+			if result := generator.mapType(tc.omniType); result != tc.expected {
+				t.Errorf("mapType(%q) = %q, expected %q (arrays are fat values, ADR-004)", tc.omniType, result, tc.expected)
 			}
 		}
 	})
@@ -1009,7 +1008,6 @@ func TestCGenerator(t *testing.T) {
 
 		// Set array type and length for proper code generation
 		generator.valueTypes[1] = "array<int>"
-		generator.arrayLengths[1] = 2
 
 		// Test array indexing
 		err := generator.generateInstruction(&mir.Instruction{
@@ -2169,7 +2167,6 @@ func TestCGenerator(t *testing.T) {
 				},
 			})
 			generator.valueTypes[1] = tc.arrayType
-			generator.arrayLengths[1] = 2
 
 			// Create index
 			generator.generateInstruction(&mir.Instruction{
@@ -2192,7 +2189,7 @@ func TestCGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("GenerateInstructionArrayIndexingUnknownLength", func(t *testing.T) {
+	t.Run("GenerateInstructionArrayIndexingParameter", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
 		// Create array without known length (simulating parameter array)
@@ -2201,7 +2198,7 @@ func TestCGenerator(t *testing.T) {
 			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "NULL", Type: "array<int>"}},
 		})
 		generator.valueTypes[1] = "array<int>"
-		// Don't set arrayLengths[1] to simulate unknown length
+		// Arrays carry their own length (omni_slice_t)
 
 		// Create index
 		generator.generateInstruction(&mir.Instruction{
@@ -2222,9 +2219,13 @@ func TestCGenerator(t *testing.T) {
 			t.Errorf("generateInstruction failed for array indexing (unknown length): %v", err)
 		}
 
-		// Should have a warning about unknown length
-		if len(generator.errors) == 0 {
-			t.Error("Expected warning about unknown array length")
+		// Arrays carry their length, so even a parameter array is indexed
+		// with a bounds check and without warnings.
+		if len(generator.errors) != 0 {
+			t.Errorf("unexpected diagnostics: %v", generator.errors)
+		}
+		if !strings.Contains(generator.output.String(), "OMNI_SLICE_AT(int32_t, v1, v2)") {
+			t.Errorf("expected a bounds-checked slice access, got:\n%s", generator.output.String())
 		}
 	})
 
@@ -2240,7 +2241,6 @@ func TestCGenerator(t *testing.T) {
 			},
 		})
 		generator.valueTypes[1] = "array<Point>"
-		generator.arrayLengths[1] = 1
 
 		// Create index
 		generator.generateInstruction(&mir.Instruction{
@@ -2274,7 +2274,6 @@ func TestCGenerator(t *testing.T) {
 			},
 		})
 		generator.valueTypes[1] = "array<int>"
-		generator.arrayLengths[1] = 2
 
 		err := generator.generateInstruction(&mir.Instruction{
 			ID: 2, Op: "call", Type: "int",
@@ -2294,7 +2293,7 @@ func TestCGenerator(t *testing.T) {
 			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "NULL", Type: "array<int>"}},
 		})
 		generator.valueTypes[3] = "array<int>"
-		// Don't set arrayLengths[3]
+		// Arrays carry their own length (omni_slice_t)
 
 		err = generator.generateInstruction(&mir.Instruction{
 			ID: 4, Op: "call", Type: "int",
@@ -3132,7 +3131,6 @@ func TestCGenerator(t *testing.T) {
 
 		generator := NewCGenerator(complexModule)
 		// Set array length for len() call
-		generator.arrayLengths[1] = 3
 		generator.valueTypes[1] = "array<int>"
 
 		result, err := GenerateC(complexModule)
