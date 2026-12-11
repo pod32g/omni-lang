@@ -1,111 +1,59 @@
 // codec - run-length encoding and Base64, implemented in OmniLang,
 // with encode/decode round-trip checks.
-//
-// Characters are handled as one-character strings, and byte values are
-// looked up in an ASCII table, because `char` is unusable (see README.md).
 import std
-
-// Printable ASCII 32..126 in code order. '"' (34) and '\' (92) are replaced
-// by a space: the VM does not process escape sequences in string literals,
-// so "\"" and "\\" would shift every later index on the VM.
-// Intended: let code:int = (int)std.string.char_at(s, i)   (cast rejected)
-func ascii_table():string {
-    return " ! #$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[ ]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-}
 
 func b64_table():string {
     return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }
 
-func ch(s:string, i:int):string {
-    if i >= std.string.length(s) {
-        return ""
-    }
-    return std.string.substring(s, i, i + 1)
-}
-
-func byte_of(c:string):int {
-    return std.string.index_of(ascii_table(), c) + 32
+func byte_at(s:string, i:int):int {
+    return (int)std.string.char_at(s, i)
 }
 
 func char_of(code:int):string {
-    return ch(ascii_table(), code - 32)
+    return "" + (char)code
 }
 
 // ---------------------------------------------------------------- RLE
 
 func run_length(s:string, i:int):int {
-    // Intended: `var j:int = i` and a while loop with `if s[j] != c { break }`.
-    // Workarounds: variables updated in a loop containing `break` are
-    // garbage after the loop on C (and nil on the VM); `var j = i` aliases
-    // i (known MIR bug) so the loop never advances i - j; hence `i + 0`.
-    var j:int = i + 0
-    while j < std.string.length(s) && ch(s, j) == ch(s, i) {
+    let c:char = std.string.char_at(s, i)
+    var j:int = i
+    while j < std.string.length(s) {
+        if std.string.char_at(s, j) != c {
+            break
+        }
         j = j + 1
     }
     return j - i
 }
 
 func rle_encode(s:string):string {
-    if s == "" {
-        return "" // VM: a loop that runs zero times leaves `out` nil (MIR rebinding bug)
-    }
     var out:string = ""
     var i:int = 0
     while i < std.string.length(s) {
         let n:int = run_length(s, i)
-        out = out + n + ch(s, i)
+        out = out + n + std.string.char_at(s, i)
         i = i + n
     }
     return out
 }
 
-func is_digit(c:string):bool {
-    return c != "" && std.string.index_of("0123456789", c) >= 0
-}
-
-func digits_end(s:string, i:int):int {
-    var j:int = i + 0
-    while is_digit(ch(s, j)) {
-        j = j + 1
-    }
-    return j
-}
-
-func parse_int(s:string):int {
-    var n:int = 0
-    var i:int = 0
-    while i < std.string.length(s) {
-        n = n * 10 + std.string.index_of("0123456789", ch(s, i))
-        i = i + 1
-    }
-    return n
-}
-
-// Intended: std.string.repeat(c, n). It works on the VM, but on C the call
-// is emitted as an undeclared `std_string_repeat` (std.string bodies are not
-// compiled into C programs), so it is reimplemented here.
-func repeat(s:string, n:int):string {
-    var out:string = ""
-    var k:int = 0
-    while k < n {
-        out = out + s
-        k = k + 1
-    }
-    return out
+func is_digit(c:char):bool {
+    return c >= '0' && c <= '9'
 }
 
 func rle_decode(s:string):string {
-    if s == "" {
-        return "" // VM: a loop that runs zero times leaves `out` nil (MIR rebinding bug)
-    }
     var out:string = ""
     var i:int = 0
     while i < std.string.length(s) {
-        let end:int = digits_end(s, i)
-        let count:int = parse_int(std.string.substring(s, i, end))
-        out = out + repeat(ch(s, end), count)
-        i = end + 1
+        var count:int = 0
+        while is_digit(std.string.char_at(s, i)) {
+            count = count * 10 + ((int)std.string.char_at(s, i) - (int)'0')
+            i = i + 1
+        }
+        out = out + std.string.repeat(char_of(byte_at(s, i)), count)
+        i = i + 1
     }
     return out
 }
@@ -113,38 +61,31 @@ func rle_decode(s:string):string {
 // ------------------------------------------------------------- Base64
 
 func b64_char(n:int):string {
-    return ch(b64_table(), n % 64)
-}
-
-// Byte at i, or 0 past the end.
-func byte_at(s:string, i:int):int {
-    if i >= std.string.length(s) {
-        return 0
-    }
-    return byte_of(ch(s, i))
+    return std.string.substring(b64_table(), n % 64, n % 64 + 1)
 }
 
 // Encodes the group of up to 3 bytes starting at i.
-// Intended: compute the 4 output characters, then `if remaining < 3 { c3 = "=" }`
-// etc.  Workaround: assignments inside if blocks are miscompiled, so the
-// padding decision is made by early returns.
 func b64_group(s:string, i:int):string {
     let remaining:int = std.string.length(s) - i
-    let n:int = byte_at(s, i) * 65536 + byte_at(s, i + 1) * 256 + byte_at(s, i + 2)
-    let head:string = b64_char(n / 262144) + b64_char(n / 4096)
-    if remaining == 1 {
-        return head + "=="
+    var n:int = byte_at(s, i) * 65536
+    if remaining > 1 {
+        n = n + byte_at(s, i + 1) * 256
     }
-    if remaining == 2 {
-        return head + b64_char(n / 64) + "="
+    if remaining > 2 {
+        n = n + byte_at(s, i + 2)
     }
-    return head + b64_char(n / 64) + b64_char(n)
+    var c3:string = b64_char(n / 64)
+    var c4:string = b64_char(n)
+    if remaining < 3 {
+        c4 = "="
+    }
+    if remaining < 2 {
+        c3 = "="
+    }
+    return b64_char(n / 262144) + b64_char(n / 4096) + c3 + c4
 }
 
 func b64_encode(s:string):string {
-    if s == "" {
-        return "" // VM: a loop that runs zero times leaves `out` nil (MIR rebinding bug)
-    }
     var out:string = ""
     var i:int = 0
     while i < std.string.length(s) {
@@ -154,30 +95,27 @@ func b64_encode(s:string):string {
     return out
 }
 
-func sextet(c:string):int {
-    if c == "=" {
+func sextet(s:string, i:int):int {
+    let c:char = std.string.char_at(s, i)
+    if c == '=' {
         return 0
     }
-    return std.string.index_of(b64_table(), c)
+    return std.string.index_of(b64_table(), "" + c)
 }
 
 func b64_decode_group(s:string, i:int):string {
-    let n:int = sextet(ch(s, i)) * 262144 + sextet(ch(s, i + 1)) * 4096 + sextet(ch(s, i + 2)) * 64 + sextet(ch(s, i + 3))
-    let first:string = char_of(n / 65536)
-    if ch(s, i + 2) == "=" {
-        return first
+    let n:int = sextet(s, i) * 262144 + sextet(s, i + 1) * 4096 + sextet(s, i + 2) * 64 + sextet(s, i + 3)
+    var out:string = char_of(n / 65536)
+    if std.string.char_at(s, i + 2) != '=' {
+        out = out + char_of((n / 256) % 256)
     }
-    let second:string = char_of((n / 256) % 256)
-    if ch(s, i + 3) == "=" {
-        return first + second
+    if std.string.char_at(s, i + 3) != '=' {
+        out = out + char_of(n % 256)
     }
-    return first + second + char_of(n % 256)
+    return out
 }
 
 func b64_decode(s:string):string {
-    if s == "" {
-        return "" // VM: a loop that runs zero times leaves `out` nil (MIR rebinding bug)
-    }
     var out:string = ""
     var i:int = 0
     while i < std.string.length(s) {
@@ -232,7 +170,6 @@ func main():int {
     failures = failures + check_b64("Hello, World!", "SGVsbG8sIFdvcmxkIQ==")
     failures = failures + check_b64("OmniLang {x: [1,2,3]} ~", "T21uaUxhbmcge3g6IFsxLDIsM119IH4=")
 
-    // std.string.encode_base64 is wired to the runtime on C only.
     std.io.println("failures: " + failures)
     return 0
 }
