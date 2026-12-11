@@ -1,0 +1,89 @@
+// A bare-metal OmniLang program for AArch64 (QEMU virt), see README.md.
+// The PL011 UART is driven purely through memory-mapped I/O (core.mem);
+// kmain returns the number of failed checks, which becomes QEMU's exit status.
+
+import core.mem
+
+extern func heap_base():long
+extern func heap_limit():long
+extern func asm_call_sum10():long
+
+func uart():long => (long)0x09000000
+
+func putc(c:int) {
+    // Wait while the transmit FIFO is full (UARTFR.TXFF, bit 5).
+    while (mem.load32(uart() + (long)0x18) & 0x20) != 0 {
+    }
+    mem.store32(uart(), c)
+}
+
+func puts(s:string) {
+    var p:long = mem.str_addr(s)
+    var c:int = mem.load8(p)
+    while c != 0 {
+        putc(c)
+        p = p + (long)1
+        c = mem.load8(p)
+    }
+}
+
+func put_udec(v:long) {
+    if v >= (long)10 {
+        put_udec(v / (long)10)
+    }
+    putc((int)(v % (long)10) + 48)
+}
+
+func check(name:string, ok:bool):int {
+    if ok {
+        puts("[ ok ] ")
+        puts(name)
+        puts("\n")
+        return 0
+    }
+    puts("[FAIL] ")
+    puts(name)
+    puts("\n")
+    return 1
+}
+
+// Called from assembly: eight arguments in registers, two on the stack.
+func sum10(a:int, b:int, c:int, d:int, e:int, f:int, g:int, h:int, i:int, j:int):long {
+    return (long)(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j)
+}
+
+func fib(n:int):long {
+    if n < 2 {
+        return (long)n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func kmain():int {
+    puts("Hello from OmniLang (aarch64-unknown-none)\n")
+    var failures:int = 0
+    failures = failures + check("asm -> OmniLang call with 10 args", asm_call_sum10() == (long)385)
+    let max:int = 2147483647
+    failures = failures + check("int + wraps at 2^31", max + 1 == 0 - max - 1)
+    failures = failures + check("division truncates toward zero", (0 - 7) / 2 == 0 - 3 && (0 - 7) % 3 == 0 - 1)
+    failures = failures + check("shift count is masked", (1 << 33) == 2)
+    failures = failures + check("byte arithmetic wraps mod 256", (byte)250 + (byte)10 == (byte)4)
+
+    // Heap memory from the linker script: write a table, read it back.
+    let table:long = heap_base()
+    var i:int = 0
+    while i < 30 {
+        mem.store64(table + (long)(i * 8), fib(i))
+        i = i + 1
+    }
+    puts("fib(29) from heap = ")
+    put_udec(mem.load64(table + (long)(29 * 8)))
+    puts("\n")
+    failures = failures + check("heap table readback", mem.load64(table + (long)(29 * 8)) == (long)514229)
+    failures = failures + check("heap region is 1 MiB", heap_limit() - heap_base() == (long)1048576)
+
+    if failures == 0 {
+        puts("ALL CHECKS PASSED\n")
+    }
+    return failures
+}

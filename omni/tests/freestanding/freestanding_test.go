@@ -223,8 +223,30 @@ func findTool(names []string, globs ...string) string {
 	return ""
 }
 
-// TestBootInQEMU links kernel.omni with boot.S and boots it under QEMU,
-// comparing the serial console with expected_output.txt.
+type bootConfig struct {
+	arch, dir  string
+	qemu       string
+	qemuArgs   []string
+	needs32Bit bool // QEMU's x86 Multiboot loader only accepts ELF32 images
+	exitOK     int  // QEMU exit status when kmain returns 0
+}
+
+var bootConfigs = []bootConfig{
+	{
+		arch: "x86_64", dir: "../../examples/baremetal/x86_64-qemu", qemu: "qemu-system-x86_64",
+		qemuArgs:   []string{"-serial", "stdio", "-display", "none", "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"},
+		needs32Bit: true, exitOK: 1,
+	},
+	{
+		arch: "aarch64", dir: "../../examples/baremetal/aarch64-qemu", qemu: "qemu-system-aarch64",
+		qemuArgs: []string{"-machine", "virt", "-cpu", "cortex-a57", "-serial", "stdio", "-display", "none",
+			"-semihosting-config", "enable=on,target=native", "-no-reboot"},
+		exitOK: 0,
+	},
+}
+
+// TestBootInQEMU links each example kernel.omni with its boot.S, boots it
+// under QEMU and compares the serial console with expected_output.txt.
 func TestBootInQEMU(t *testing.T) {
 	requireClang(t)
 	clang := os.Getenv("OMNI_CC")
@@ -233,14 +255,22 @@ func TestBootInQEMU(t *testing.T) {
 	}
 	lld := findTool([]string{"ld.lld"}, "/opt/homebrew/opt/lld*/bin/ld.lld", "/usr/local/opt/lld*/bin/ld.lld", "/usr/lib/llvm-*/bin/ld.lld")
 	objcopy := findTool([]string{"llvm-objcopy"}, "/opt/homebrew/opt/llvm*/bin/llvm-objcopy", "/usr/local/opt/llvm*/bin/llvm-objcopy", "/usr/lib/llvm-*/bin/llvm-objcopy")
-	qemu := findTool([]string{"qemu-system-x86_64"})
-	if lld == "" || objcopy == "" || qemu == "" {
-		t.Skipf("QEMU boot test needs ld.lld, llvm-objcopy and qemu-system-x86_64 (found ld.lld=%q llvm-objcopy=%q qemu=%q)", lld, objcopy, qemu)
+	for _, cfg := range bootConfigs {
+		cfg := cfg
+		t.Run(cfg.arch, func(t *testing.T) {
+			qemu := findTool([]string{cfg.qemu})
+			if lld == "" || qemu == "" || (cfg.needs32Bit && objcopy == "") {
+				t.Skipf("needs ld.lld, %s and (x86 only) llvm-objcopy (found ld.lld=%q qemu=%q llvm-objcopy=%q)", cfg.qemu, lld, qemu, objcopy)
+			}
+			bootKernel(t, cfg, clang, lld, objcopy, qemu)
+		})
 	}
+}
 
+func bootKernel(t *testing.T, cfg bootConfig, clang, lld, objcopy, qemu string) {
 	dir := t.TempDir()
 	kernelObj := filepath.Join(dir, "kernel.o")
-	if err := compiler.Compile(compiler.Config{InputPath: filepath.Join(exampleDir, "kernel.omni"), OutputPath: kernelObj, Backend: "c", Emit: "obj", OptLevel: "O2", Target: "x86_64-unknown-none"}); err != nil {
+	if err := compiler.Compile(compiler.Config{InputPath: filepath.Join(cfg.dir, "kernel.omni"), OutputPath: kernelObj, Backend: "c", Emit: "obj", OptLevel: "O2", Target: cfg.arch + "-unknown-none"}); err != nil {
 		t.Fatalf("compile kernel: %v", err)
 	}
 	run := func(timeout time.Duration, name string, args ...string) ([]byte, error) {
@@ -258,10 +288,15 @@ func TestBootInQEMU(t *testing.T) {
 		}
 		return stdout.Bytes(), err
 	}
+	elfPath := filepath.Join(dir, "kernel.elf")
 	steps := [][]string{
-		{clang, "-target", "x86_64-unknown-none-elf", "-c", filepath.Join(exampleDir, "boot.S"), "-o", filepath.Join(dir, "boot.o")},
-		{lld, "-T", filepath.Join(exampleDir, "linker.ld"), "-nostdlib", "-static", filepath.Join(dir, "boot.o"), kernelObj, "-o", filepath.Join(dir, "kernel.elf")},
-		{objcopy, "-O", "elf32-i386", filepath.Join(dir, "kernel.elf"), filepath.Join(dir, "kernel32.elf")},
+		{clang, "-target", cfg.arch + "-unknown-none-elf", "-c", filepath.Join(cfg.dir, "boot.S"), "-o", filepath.Join(dir, "boot.o")},
+		{lld, "-T", filepath.Join(cfg.dir, "linker.ld"), "-nostdlib", "-static", filepath.Join(dir, "boot.o"), kernelObj, "-o", elfPath},
+	}
+	bootImage := elfPath
+	if cfg.needs32Bit {
+		bootImage = filepath.Join(dir, "kernel32.elf")
+		steps = append(steps, []string{objcopy, "-O", "elf32-i386", elfPath, bootImage})
 	}
 	for _, s := range steps {
 		if _, err := run(time.Minute, s[0], s[1:]...); err != nil {
@@ -270,7 +305,7 @@ func TestBootInQEMU(t *testing.T) {
 	}
 
 	// The linked image must be a static executable with no interpreter.
-	f, err := elf.Open(filepath.Join(dir, "kernel.elf"))
+	f, err := elf.Open(elfPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,14 +316,17 @@ func TestBootInQEMU(t *testing.T) {
 	}
 	f.Close()
 
-	out, err := run(30*time.Second, qemu, "-kernel", filepath.Join(dir, "kernel32.elf"),
-		"-serial", "stdio", "-display", "none", "-no-reboot",
-		"-device", "isa-debug-exit,iobase=0xf4,iosize=0x04")
-	exitErr, ok := err.(*exec.ExitError)
-	if !ok || exitErr.ExitCode() != 1 {
-		t.Fatalf("QEMU exit = %v, want status 1 (kmain returned 0)\nserial output:\n%s", err, out)
+	out, err := run(30*time.Second, qemu, append([]string{"-kernel", bootImage}, cfg.qemuArgs...)...)
+	status := 0
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		status = exitErr.ExitCode()
+	} else if err != nil {
+		t.Fatalf("running QEMU: %v", err)
 	}
-	want, err := os.ReadFile(filepath.Join(exampleDir, "expected_output.txt"))
+	if status != cfg.exitOK {
+		t.Fatalf("QEMU exit status %d, want %d (kmain returned 0)\nserial output:\n%s", status, cfg.exitOK, out)
+	}
+	want, err := os.ReadFile(filepath.Join(cfg.dir, "expected_output.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}

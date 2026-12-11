@@ -1,8 +1,8 @@
 # Freestanding compilation
 
-Status: **implemented and verified** for `x86_64-unknown-none` (boots in QEMU,
-see `omni/tests/freestanding`); `aarch64-unknown-none` objects are generated
-and inspected but not executed yet.
+Status: **implemented and verified** for `x86_64-unknown-none` and
+`aarch64-unknown-none`. Both example kernels boot in QEMU and pass their
+self-checks (`omni/tests/freestanding`, `TestBootInQEMU`).
 
 A freestanding program has no operating system, no libc, no OmniLang runtime
 and no implicit entry point. The compiler still runs on a normal host; only the
@@ -109,7 +109,12 @@ All loads and stores are volatile, which is correct for MMIO and conservative
 (slower) for ordinary memory. Typed pointers with dereference are future work
 (see `docs/BACKLOG.md`).
 
-## Example: booting in QEMU
+## Examples: booting in QEMU
+
+`omni/examples/baremetal/aarch64-qemu` is the AArch64 counterpart: it runs on
+QEMU `virt`, drives the PL011 UART only through `core.mem` MMIO, checks
+AAPCS64 calls with stack-passed arguments, and reports `kmain`'s result as
+QEMU's exit status through Arm semihosting.
 
 `omni/examples/baremetal/x86_64-qemu` contains a Multiboot bootstrap
 (`boot.S`, 32→64-bit transition, identity-mapped 1 GiB), a linker script with a

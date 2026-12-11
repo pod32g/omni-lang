@@ -1,0 +1,10 @@
+Hello from OmniLang (aarch64-unknown-none)
+[ ok ] asm -> OmniLang call with 10 args
+[ ok ] int + wraps at 2^31
+[ ok ] division truncates toward zero
+[ ok ] shift count is masked
+[ ok ] byte arithmetic wraps mod 256
+fib(29) from heap = 514229
+[ ok ] heap table readback
+[ ok ] heap region is 1 MiB
+ALL CHECKS PASSED
