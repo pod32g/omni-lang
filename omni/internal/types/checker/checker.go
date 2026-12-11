@@ -3013,14 +3013,6 @@ func (c *Checker) isAssignable(fromType, toType string) bool {
 		return true
 	}
 
-	// Narrow float-returning stdlib calls to int for common patterns like
-	// `let n: int = std.math.pow(2, 3)`. Truncation matches Python/int() but
-	// may lose precision — we accept it to match users' expectations for the
-	// integer math builtins.
-	if (toType == "int" || toType == "int32" || toType == "int32_t" || toType == "int64" || toType == "int64_t") && (fromType == "float" || fromType == "double") {
-		return true
-	}
-
 	// Handle function types: (A) -> B is assignable to (A) -> B | C (covariant return)
 	// and (A) -> B is assignable to (A | C) -> B (contravariant parameters)
 	if strings.Contains(fromType, ") -> ") && strings.Contains(toType, ") -> ") {

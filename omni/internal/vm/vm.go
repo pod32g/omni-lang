@@ -1660,6 +1660,12 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 				}
 				return Result{Type: "int", Value: result}, true
 			}
+			// std.math.pow is declared (x:float, y:float):float.
+			if bf, ok := toFloat64(base); ok {
+				if ef, ok := toFloat64(exp); ok {
+					return Result{Type: "float", Value: math.Pow(bf, ef)}, true
+				}
+			}
 		}
 	case "std.math.gcd":
 		if len(operands) == 2 {
@@ -3995,4 +4001,19 @@ func ipValueToString(val Result) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// toFloat64 converts an int or float Result to float64.
+func toFloat64(r Result) (float64, bool) {
+	switch v := r.Value.(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	}
+	return 0, false
 }

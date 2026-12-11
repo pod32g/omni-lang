@@ -9,7 +9,7 @@ func main(): int {
     let max_val: int = math.max(10, 20)
     let min_val: int = math.min(10, 20)
     let abs_val: int = math.abs(-15)
-    let pow_val: int = math.pow(2, 3)
+    let pow_val: int = (int)math.pow(2, 3)
     let gcd_val: int = math.gcd(12, 18)
     let lcm_val: int = math.lcm(12, 18)
     let fact_val: int = math.factorial(5)

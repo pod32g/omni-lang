@@ -28,7 +28,7 @@ func TestFrontendRegressions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := programOutput(res.stdout, true); got != tc.want || res.exit != 0 {
+			if got := programOutput(res.stdout); got != tc.want || res.exit != 0 {
 				t.Fatalf("got %q (exit %d), want %q", got, res.exit, tc.want)
 			}
 		})
@@ -41,7 +41,7 @@ func TestFrontendRegressions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := programOutput(res.stdout, false); got != tc.want || res.exit != 0 {
+			if got := programOutput(res.stdout); got != tc.want || res.exit != 0 {
 				t.Fatalf("got %q (exit %d), want %q", got, res.exit, tc.want)
 			}
 		})
