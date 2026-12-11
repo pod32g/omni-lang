@@ -122,6 +122,13 @@ func TestMIRRegressions(t *testing.T) {
 		// duplicate lambda names / wrong captured arguments
 		{"lambda_names.omni", "2\n10", false},
 		{"lambda_captures.omni", "8\n1200", true},
+		// && and || evaluated both operands (division by zero, extra calls)
+		{"short_circuit.omni", "or ok\nhit\nhit\nfalse\ntrue\ntrue\nfalse\n3\nfalse", false},
+		// range-for over a parameter iterated once (VM); the hosted C backend
+		// cannot know a parameter array's length (bare pointers, ADR-004)
+		{"range_non_literal.omni", "10\n10\n30", true},
+		// module-level let/var (hosted C support pending, see below)
+		{"globals.omni", "6\n93\ntrue\nomni\n6\n42", true},
 		// the original constant-folding "loop variable" miscompile
 		{"loop_counter_fold.omni", "346", false},
 	}
@@ -259,5 +266,20 @@ func TestMIROptEquivalence(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Until the hosted C backend implements globals it must reject them with a
+// clear message instead of generating broken C.
+func TestGlobalsHostedCUnsupported(t *testing.T) {
+	requireBinaries(t)
+	omnic, _ := filepath.Abs("../../bin/omnic")
+	src, _ := filepath.Abs("mir_regressions/globals.omni")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, omnic, src, "-o", filepath.Join(t.TempDir(), "g"))
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "global variables are not supported by the C backend yet") {
+		t.Fatalf("expected a clean rejection, got err=%v output:\n%s", err, out)
 	}
 }

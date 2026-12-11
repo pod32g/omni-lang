@@ -77,6 +77,7 @@ func Optimize(mod *mir.Module, level string) (*Stats, error) {
 	if mod == nil || len(pipeline) == 0 {
 		return stats, nil
 	}
+	globals := globalsOf(mod)
 	for iter := 0; iter < maxIterations; iter++ {
 		stats.Iterations++
 		changed := false
@@ -93,7 +94,7 @@ func Optimize(mod *mir.Module, level string) (*Stats, error) {
 				st.FuncsChanged++
 				// Passes are function-local, so re-verifying the changed
 				// function is equivalent to re-verifying the module.
-				if err := verifyFunction(fn); err != nil {
+				if err := verifyFunctionIn(fn, globals); err != nil {
 					return stats, fmt.Errorf("after pass %s: %w", p.Name, err)
 				}
 			}

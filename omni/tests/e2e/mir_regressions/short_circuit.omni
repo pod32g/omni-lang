@@ -1,0 +1,35 @@
+import std
+
+
+func hit(v:bool):bool {
+    std.io.println("hit")
+    return v
+}
+
+func main():int {
+    let a:int = 10
+    let b:int = 0
+    if b != 0 && a / b > 1 {
+        std.io.println("unreachable")
+    }
+    if b == 0 || a / b > 1 {
+        std.io.println("or ok")
+    }
+    let x:bool = false && hit(true)
+    let y:bool = true || hit(false)
+    let z:bool = true && hit(true)
+    let w:bool = false || hit(false)
+    var n:int = 0
+    var i:int = 0
+    while i < 10 && n < 3 {
+        n = n + 1
+        i = i + 1
+    }
+    std.io.println(x)
+    std.io.println(y)
+    std.io.println(z)
+    std.io.println(w)
+    std.io.println(n)
+    std.io.println(!(x || y) && true)
+    return 0
+}

@@ -384,3 +384,68 @@ func f(c:bool):void
 		t.Error("dominates() inconsistent with idom tree")
 	}
 }
+
+func TestVerifyGlobals(t *testing.T) {
+	ok := `
+global let @K:int = 5
+global var @n:int = 0
+global var @s:string = "x"
+global var @z:bool = <zero>
+
+func f():int
+  block entry:
+    %0 = global.load.int @K
+    %1 = global.load.int @n
+    %2 = add.int %0, %1
+    global.store.int @n, %2
+    ret %2
+`
+	if err := Verify(parseMIR(t, ok)); err != nil {
+		t.Fatalf("valid globals rejected: %v", err)
+	}
+	for _, tc := range []struct{ name, src, want string }{
+		{"undeclared", `
+func f():int
+  block entry:
+    %0 = global.load.int @missing
+    ret %0
+`, `undeclared global "missing"`},
+		{"store to let", `
+global let @K:int = 5
+func f():void
+  block entry:
+    %0 = const.int 1:int
+    global.store.int @K, %0
+    ret
+`, "global.store to immutable global K"},
+		{"type mismatch", `
+global var @n:int = 0
+func f():long
+  block entry:
+    %0 = global.load.long @n
+    ret %0
+`, "declared int"},
+		{"duplicate", `
+global var @n:int = 0
+global let @n:int = 1
+`, `duplicate global "n"`},
+		{"bad initializer", `
+global var @n:int = abc
+`, "invalid initializer"},
+		{"name not literal", `
+global var @n:int = 0
+func f():int
+  block entry:
+    %0 = const.int 1:int
+    %1 = global.load.int %0
+    ret %1
+`, "global name must be a literal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Verify(parseMIR(t, tc.src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

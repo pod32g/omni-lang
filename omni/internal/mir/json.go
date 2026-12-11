@@ -6,7 +6,16 @@ import (
 
 // MirModule represents the JSON structure for MIR modules
 type MirModule struct {
+	Globals   []MirGlobal   `json:"globals,omitempty"`
 	Functions []MirFunction `json:"functions"`
+}
+
+// MirGlobal represents the JSON structure for module-level variables.
+type MirGlobal struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Mutable bool   `json:"mutable"`
+	Init    string `json:"init"`
 }
 
 // MirFunction represents the JSON structure for MIR functions
@@ -57,6 +66,9 @@ type MirOperand struct {
 func (m *Module) ToJSON() ([]byte, error) {
 	mirModule := MirModule{
 		Functions: make([]MirFunction, len(m.Functions)),
+	}
+	for _, g := range m.Globals {
+		mirModule.Globals = append(mirModule.Globals, MirGlobal{Name: g.Name, Type: g.Type, Mutable: g.Mutable, Init: g.Init})
 	}
 
 	for i, fn := range m.Functions {

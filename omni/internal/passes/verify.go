@@ -2,6 +2,7 @@ package passes
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/omni-lang/omni/internal/mir"
 )
@@ -18,7 +19,10 @@ import (
 //   - in blocks reachable from entry, every use is dominated by its definition
 //     (same block: defined earlier; otherwise the defining block dominates);
 //   - phi nodes appear first in their block and list each predecessor exactly
-//     once.
+//     once;
+//   - globals have unique names and valid initialisers; global.load/store
+//     name an existing global with its declared type, and stores only target
+//     `var` globals.
 //
 // Mutable variables are "registers" overwritten by `assign`; the register's
 // defining instruction must still dominate every read and every assign, so the
@@ -89,6 +93,8 @@ var opShapes = map[string]opShape{
 		}
 		return nil
 	}},
+	"global.load":  {1, 1, literalAt(0, "global.load global name")},
+	"global.store": {2, 2, literalAt(0, "global.store global name")},
 	"phi": {2, -1, func(inst mir.Instruction) error {
 		if len(inst.Operands)%2 != 0 {
 			return fmt.Errorf("phi instruction expects even number of operands (value, block pairs), got %d", len(inst.Operands))
@@ -123,9 +129,13 @@ func Verify(mod *mir.Module) error {
 	if mod == nil {
 		return fmt.Errorf("mir verifier: nil module")
 	}
+	globals, err := verifyGlobals(mod)
+	if err != nil {
+		return err
+	}
 	seen := make(map[string]bool, len(mod.Functions))
 	for _, fn := range mod.Functions {
-		if err := verifyFunction(fn); err != nil {
+		if err := verifyFunctionIn(fn, globals); err != nil {
 			return err
 		}
 		if seen[fn.Name] {
@@ -136,7 +146,63 @@ func Verify(mod *mir.Module) error {
 	return nil
 }
 
+// verifyGlobals checks module-level variables and returns them by name.
+func verifyGlobals(mod *mir.Module) (map[string]mir.Global, error) {
+	globals := make(map[string]mir.Global, len(mod.Globals))
+	for _, g := range mod.Globals {
+		if g.Name == "" || g.Type == "" {
+			return nil, fmt.Errorf("mir verifier: global with empty name or type")
+		}
+		if _, dup := globals[g.Name]; dup {
+			return nil, fmt.Errorf("mir verifier: duplicate global %q", g.Name)
+		}
+		if g.Init != "" && !validInit(g.Type, g.Init) {
+			return nil, fmt.Errorf("mir verifier: global %s has invalid initializer %q for type %s", g.Name, g.Init, g.Type)
+		}
+		globals[g.Name] = g
+	}
+	return globals, nil
+}
+
+func validInit(typ, lit string) bool {
+	if typ == "string" {
+		return len(lit) >= 2 && strings.HasPrefix(lit, `"`) && strings.HasSuffix(lit, `"`)
+	}
+	_, ok := parseConst(typ, lit)
+	return ok
+}
+
+// globalsOf indexes a module's globals by name without checking them.
+func globalsOf(mod *mir.Module) map[string]mir.Global {
+	globals := make(map[string]mir.Global, len(mod.Globals))
+	for _, g := range mod.Globals {
+		globals[g.Name] = g
+	}
+	return globals
+}
+
+// verifyGlobalAccess checks a global.load / global.store against the module.
+func verifyGlobalAccess(inst mir.Instruction, globals map[string]mir.Global) error {
+	name := inst.Operands[0].Literal
+	g, ok := globals[name]
+	if !ok {
+		return fmt.Errorf("%s of undeclared global %q", inst.Op, name)
+	}
+	if inst.Type != g.Type {
+		return fmt.Errorf("%s of global %s with type %s, declared %s", inst.Op, name, inst.Type, g.Type)
+	}
+	if inst.Op == "global.store" && !g.Mutable {
+		return fmt.Errorf("global.store to immutable global %s", name)
+	}
+	return nil
+}
+
+// verifyFunction verifies fn in a module without globals.
 func verifyFunction(fn *mir.Function) error {
+	return verifyFunctionIn(fn, nil)
+}
+
+func verifyFunctionIn(fn *mir.Function, globals map[string]mir.Global) error {
 	if fn == nil {
 		return fmt.Errorf("mir verifier: nil function")
 	}
@@ -169,7 +235,11 @@ func verifyFunction(fn *mir.Function) error {
 	// Local shape checks.
 	for _, block := range fn.Blocks {
 		for i, inst := range block.Instructions {
-			if err := verifyInstruction(inst); err != nil {
+			err := verifyInstruction(inst)
+			if err == nil && strings.HasPrefix(inst.Op, "global.") {
+				err = verifyGlobalAccess(inst, globals)
+			}
+			if err != nil {
 				return fmt.Errorf("mir verifier: block %s in function %s, instruction %d: %w", block.Name, fn.Name, i, err)
 			}
 		}
