@@ -340,7 +340,7 @@ func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 								webTypes[typeAlias.Name] = true
 							}
 						}
-						
+
 						for _, d := range webImported.Decls {
 							switch decl := d.(type) {
 							case *ast.FuncDecl:

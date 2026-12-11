@@ -2194,8 +2194,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 								cFuncName == "omni_context_header" || funcName == "std.web.context_header" ||
 								cFuncName == "omni_context_get_cookie" || funcName == "std.web.context_get_cookie"
 							isWebContextSingleArgStringFunc := cFuncName == "omni_context_body" || funcName == "std.web.context_body"
-			isWebContextFilesFunc := cFuncName == "omni_context_body_form" || funcName == "std.web.context_body_form" ||
-				cFuncName == "omni_context_files" || funcName == "std.web.context_files"
+							isWebContextFilesFunc := cFuncName == "omni_context_body_form" || funcName == "std.web.context_body_form" ||
+								cFuncName == "omni_context_files" || funcName == "std.web.context_files"
 							isWebContextBodyFunc := cFuncName == "omni_context_body_json" || funcName == "std.web.context_body_json"
 							isServerCreateFunc := cFuncName == "omni_server_create" || funcName == "std.web.server_create"
 
@@ -5551,8 +5551,8 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"os.getppid":     "omni_getppid",
 
 		// Collections functions
-		"std.collections.copy":   "omni_map_copy_string_int",
-		"std.collections.merge":  "omni_map_merge_string_int",
+		"std.collections.copy":  "omni_map_copy_string_int",
+		"std.collections.merge": "omni_map_merge_string_int",
 		// Set functions
 		"std.collections.set_create":       "omni_set_create",
 		"std.collections.set_add":          "omni_set_add",

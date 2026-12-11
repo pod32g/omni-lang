@@ -841,11 +841,11 @@ func TestMapLiterals(t *testing.T) {
 		},
 		{
 			name: "map literal with any value type accepts mixed types",
-			src: `let m: map<string, any> = {"key1": "value", "key2": 42, "key3": true}`,
+			src:  `let m: map<string, any> = {"key1": "value", "key2": 42, "key3": true}`,
 		},
 		{
 			name: "map literal with any value type accepts arrays",
-			src: `let m: map<string, any> = {"key1": "value", "key2": array<int>[1, 2, 3]}`,
+			src:  `let m: map<string, any> = {"key1": "value", "key2": array<int>[1, 2, 3]}`,
 		},
 	}
 
@@ -897,8 +897,8 @@ func TestTypeAliasWithFunctionTypes(t *testing.T) {
 			      }`,
 		},
 		{
-			name:      "type alias with function type - return type not in union",
-			src:       `type Handler = (int) -> int | string
+			name: "type alias with function type - return type not in union",
+			src: `type Handler = (int) -> int | string
 			            func test_handler(x: int): float { return 1.0 }
 			            func main(): void {
 			                let handler: Handler = test_handler
@@ -906,8 +906,8 @@ func TestTypeAliasWithFunctionTypes(t *testing.T) {
 			shouldErr: true,
 		},
 		{
-			name:      "type alias with function type - parameter mismatch",
-			src:       `type Handler = (int) -> int
+			name: "type alias with function type - parameter mismatch",
+			src: `type Handler = (int) -> int
 			            func test_handler(x: string): int { return 0 }
 			            func main(): void {
 			                let handler: Handler = test_handler
