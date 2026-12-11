@@ -51,8 +51,12 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | `println` for `long`/`byte` | done | — |
 | Async: currently synchronous; document or implement a real executor | todo | README overstates |
 | Memory model / ownership of strings and arrays | todo | runtime leaks; no documented ownership |
-| Double-printed diagnostics | todo | every checker error appears twice |
-| Hosted C backend: name-matched std intrinsics → explicit intrinsic table | in progress (std parity stream, docs/STDLIB.md) | about 6k lines of special cases |
+| Double-printed diagnostics | done | repo-wide regression test (`a6273a2`) |
+| Std library: no silent stubs; per-backend inventory | done | `docs/STDLIB.md`, `TestNoSilentStubs`; `@unimplemented` tags give compile errors. Hosted C still dispatches std calls by name (about 6k lines of special cases) |
+
+| Exceptions: try/catch/finally/throw on VM and hosted C | done | 7 differential programs incl. C -O2; runtime panics not catchable; frees skipped on unwind (leak) |
+| Enums, char casts, multi-line strings, int->float widening as explicit casts | done | differential corpus |
+| Source formatter `omnifmt` | done | idempotent, AST- and comment-preserving, fuzzed; repository not yet reformatted (226 files would change) |
 
 ## P3: engineering quality
 
@@ -62,5 +66,5 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | VM performance (map-based frames, 290–430× slower than C) | done for now: 9–12× faster; next step would be unboxed ints | — |
 | Differential testing VM vs C, random program generator | done (`tests/differential`; 4 backends, spec oracle, ASan/UBSan mode) | — |
 | MIR optimizations behind -O1+ | done (`bd16205`) | constant/branch folding, unreachable blocks, jump threading, DCE; O0-vs-O2 equivalence over 311 programs |
-| LSP reusing the Go frontend instead of the TypeScript parser | in progress (`cmd/omnils`) | — |
+| LSP reusing the Go frontend instead of the TypeScript parser | done | `cmd/omnils`: diagnostics, symbols, definition, hover, formatting |
 | Grammar spec (EBNF) matching the parser | done | — |
