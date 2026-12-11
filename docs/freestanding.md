@@ -32,8 +32,10 @@ The emitted C includes only `<stdint.h>` and `<stdbool.h>`, which clang
 provides in freestanding mode. Every non-extern function becomes a global
 symbol with its OmniLang name; the generated object's undefined symbols are
 exactly the `extern` functions the program calls (verified by
-`TestKernelObjectHasNoHiddenDependencies`, which also checks that no
-`memcpy`/`memset` calls are introduced).
+`TestKernelObjectHasNoHiddenDependencies`). C compilers lower struct copies
+and zero-initialisation to `memcpy`/`memset` calls even in freestanding mode,
+so when a program uses structs the generated C also defines **weak**
+byte-loop `memcpy` and `memset`; link a strong definition to replace them.
 
 ## Language subset
 
@@ -48,7 +50,8 @@ exactly the `extern` functions the program calls (verified by
 | casts between integer types / bool | yes | |
 | `import core.mem` intrinsics | yes | freestanding only |
 | `float`, `double` | no | no FPU/SSE state is assumed (`-mgeneral-regs-only`) |
-| string operations, arrays, maps, structs, closures | no | need the runtime; compile-time error |
+| structs | yes | values with C layout, see below |
+| string operations, arrays (incl. arrays of structs), maps, closures | no | need the runtime; compile-time error |
 | `async`/`await`, `try`/`throw` | no | need a hosted executor / runtime |
 | `import std...` | no | compile-time error |
 | globals (top-level `let`/`var`) | yes | `static` storage (`omni_g_<name>`, not exported); constant initializers only |
@@ -82,12 +85,43 @@ extern func inb(port:int):int
 Declares a function implemented elsewhere (assembly, C) using the platform C
 calling convention (System V AMD64 / AAPCS64). Parameter and return types must
 have a C representation: `int`→`int32_t`, `long`→`int64_t`, `byte`→`uint8_t`,
-`bool`→`bool`, `string`→`const char*`, `*T`→pointer. `extern` also works on
+`bool`→`bool`, `string`→`const char*`, `*T`→pointer, struct→`struct
+omni_s_<Name>` by value. `extern` also works on
 hosted targets with the C backend (e.g. `extern func abs(x:int):int` calls
 libc); the VM reports an error if an extern function is called.
 
 Conversely, every OmniLang function in a freestanding object can be called from
 assembly or C under its own name with the same type mapping.
+
+### Structs
+
+Structs are **values** with C-compatible layout (ADR-004 item 1): a struct
+becomes `struct omni_s_<Name>` with its fields in declaration order and the
+target's natural alignment, so it matches the equivalent C struct:
+
+```omni
+struct Pair {            // struct omni_s_Pair { int64_t a; int64_t b; };
+    a:long
+    b:long
+}
+extern func combine(p:Pair):long          // passed by value per the C ABI
+func make_pair(x:long):Pair => Pair{a: x, b: x * (long)2}
+```
+
+* Field types: `int`, `long`, `byte`, `bool`, `string`, pointers, and other
+  structs by value (definitions are emitted in dependency order; a struct
+  that contains itself by value is rejected — use a pointer).
+* Assignment, `let`/`var` initialisation, argument passing and returns copy;
+  `q.x = 1` changes only `q`, including nested fields (`q.inner.x = 1`).
+* Structs may be parameters and results of `extern` functions and of
+  functions called from assembly (SysV: a 16-byte struct of two integers is
+  passed in two registers and returned in `rax:rdx`; checked by the x86-64
+  example kernel and by a host-compiled ABI harness in `tests/freestanding`).
+* Not yet: generic structs, float fields, arrays or maps as fields, arrays of
+  structs, field access through pointers, struct globals. Each is a
+  compile-time error.
+* Field names that are C keywords get a trailing `_` in C (layout is
+  unaffected).
 
 ### `core.mem` intrinsics
 
@@ -121,6 +155,7 @@ QEMU's exit status through Arm semihosting.
 1 MiB heap region, and `kernel.omni`, which drives the serial port through
 assembly `outb`/`inb`, writes the VGA text buffer through `core.mem`, runs a
 bump allocator, is called from assembly with eight arguments (two on the
-stack), and checks integer semantics. `./run.sh` builds and boots it and
+stack), passes a struct by value to assembly and returns one to it in
+`rax:rdx`, and checks integer semantics. `./run.sh` builds and boots it and
 compares the serial output with `expected_output.txt`; the same flow runs in
 `go test ./tests/freestanding` (skipped when the tools are missing).

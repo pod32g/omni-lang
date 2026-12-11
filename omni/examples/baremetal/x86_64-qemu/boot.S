@@ -11,6 +11,8 @@
  *   heap_base():long               heap_limit():long
  *   halt()
  *   asm_call_sum8():long           (calls OmniLang sum8 with 8 args)
+ *   asm_pair_combine(p:Pair):long  (struct Pair {a,b:long} by value: rdi, rsi)
+ *   asm_call_make_pair():long      (calls OmniLang make_pair, result in rax:rdx)
  */
     .set MB_MAGIC,    0x1BADB002
     .set MB_FLAGS,    0x0
@@ -157,5 +159,27 @@ asm_call_sum8:
     mov $5, %r8d
     mov $6, %r9d
     call sum8
+    leave
+    ret
+
+    /* asm_pair_combine(p:Pair):long. A 16-byte struct of two INTEGER-class
+     * eightbytes is passed in two registers: p.a in %rdi, p.b in %rsi.
+     * Returns p.a * 3 + p.b. */
+    .global asm_pair_combine
+asm_pair_combine:
+    lea (%rdi,%rdi,2), %rax
+    add %rsi, %rax
+    ret
+
+    /* Calls the OmniLang function make_pair(20), which returns a Pair by
+     * value in %rax (a) and %rdx (b). Returns a * 1000 + b. */
+    .global asm_call_make_pair
+asm_call_make_pair:
+    push %rbp
+    mov %rsp, %rbp
+    mov $20, %edi
+    call make_pair
+    imul $1000, %rax, %rax
+    add %rdx, %rax
     leave
     ret
