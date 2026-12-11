@@ -73,7 +73,7 @@ func parseMIR(t *testing.T, src string) *mir.Module {
 				}
 			}
 			switch head {
-			case "ret", "br", "cbr":
+			case "ret", "br", "cbr", "throw":
 				block.Terminator = mir.Terminator{Op: head, Operands: operands}
 				continue
 			}

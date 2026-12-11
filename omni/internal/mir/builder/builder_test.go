@@ -518,7 +518,7 @@ func TestLowerTryStmt(t *testing.T) {
 							CatchClauses: []*ast.CatchClause{
 								{
 									ExceptionVar:  "e",
-									ExceptionType: "Error",
+									ExceptionType: "string",
 									Block: &ast.BlockStmt{
 										Statements: []ast.Stmt{
 											&ast.ReturnStmt{Value: &ast.LiteralExpr{Kind: ast.LiteralInt, Value: "0"}},
@@ -526,11 +526,8 @@ func TestLowerTryStmt(t *testing.T) {
 									},
 								},
 							},
-							FinallyBlock: &ast.BlockStmt{
-								Statements: []ast.Stmt{
-									&ast.ReturnStmt{Value: &ast.LiteralExpr{Kind: ast.LiteralInt, Value: "1"}},
-								},
-							},
+							// (return inside finally is rejected, see exceptions.go)
+							FinallyBlock: &ast.BlockStmt{},
 						},
 					},
 				},

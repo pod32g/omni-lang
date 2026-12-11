@@ -630,7 +630,7 @@ func unsupportedOp(op string) string {
 		return "maps require the OmniLang runtime and are not available on freestanding targets"
 	case "await":
 		return "async/await requires a hosted executor and is not available on freestanding targets"
-	case "throw":
+	case "throw", "try.push", "try.pop", "catch.value":
 		return "exceptions require the OmniLang runtime and are not available on freestanding targets"
 	case "func.ref", "func.call", "closure":
 		return "first-class functions and closures are not supported on freestanding targets yet"
@@ -865,6 +865,10 @@ func (g *generator) terminator(b *mir.BasicBlock) {
 	case "":
 		g.errorf("block %s has no terminator", b.Name)
 	default:
+		if t.Op == "throw" {
+			g.errorf("%s", unsupportedOp("throw"))
+			return
+		}
 		g.errorf("terminator %q is not supported on freestanding targets", t.Op)
 	}
 }

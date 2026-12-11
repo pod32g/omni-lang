@@ -295,3 +295,51 @@ func f():int {
 		t.Fatalf("mk() lowered %d times:\n%s", calls, printer.Format(m))
 	}
 }
+
+func TestExceptionLowering(t *testing.T) {
+	m := mustLower(t, `
+func f(n:int):int {
+    try {
+        if n > 0 {
+            throw "big"
+        }
+        return n
+    } catch (e) {
+        return 0 - 1
+    } finally {
+        n = n + 1
+    }
+}
+`)
+	text := printer.Format(m)
+	for _, want := range []string{"try.push catch_", "catch.value.string", "try.push finally_rethrow_", "throw %", "try.pop"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("MIR lacks %q:\n%s", want, text)
+		}
+	}
+	// n is assigned in a function with try: it gets a local copy (volatile
+	// in the C backend).
+	entry := findFunc(m, "f").Blocks[0]
+	if entry.Instructions[0].Op != "cast" {
+		t.Errorf("expected the assigned parameter to be copied at entry:\n%s", text)
+	}
+}
+
+func TestExceptionRejections(t *testing.T) {
+	for _, tc := range []struct{ src, want string }{
+		{"func f():int {\n try { return 1 } catch (a) { return 2 } catch (b) { return 3 }\n}", "only one catch clause"},
+		{"func f():int {\n try { return 1 } catch (e:int) { return 2 }\n}", "catch clause type int"},
+		{"func f():int {\n try { return 1 } finally { return 2 }\n}", "return inside a finally block"},
+		{"func f():int {\n while true {\n  try { return 1 } finally { break }\n }\n return 0\n}", "break out of a finally block"},
+		{"func f():int {\n throw 42\n}", "throw requires a string"},
+	} {
+		mod, err := parser.Parse("t.omni", tc.src)
+		if err != nil {
+			t.Fatalf("%q: parse: %v", tc.src, err)
+		}
+		_, err = BuildModule(mod)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want error containing %q", tc.src, err, tc.want)
+		}
+	}
+}

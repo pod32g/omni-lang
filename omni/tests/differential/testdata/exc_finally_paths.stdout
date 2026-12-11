@@ -1,0 +1,17 @@
+normal body
+normal finally
+1
+caught x
+caught finally
+2
+propagated finally
+main caught up
+return_in_try finally v=99
+10
+return_in_catch finally
+from catch c
+loop finally 0
+loop finally 1
+loop finally 2
+loop finally 3
+2

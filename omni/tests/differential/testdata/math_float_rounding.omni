@@ -1,0 +1,17 @@
+// std.math.sqrt/floor/ceil/round/trunc take and return float on every
+// backend (round: halves away from zero, like C round).
+import std
+
+func main():int {
+    std.io.println(std.math.sqrt(36.0))
+    std.io.println(std.math.sqrt(2.0))
+    std.io.println(std.math.sqrt((float)16))
+    std.io.println(std.math.floor(2.7))
+    std.io.println(std.math.floor(-2.5))
+    std.io.println(std.math.ceil(2.2))
+    std.io.println(std.math.ceil(-2.2))
+    std.io.println(std.math.round(2.5))
+    std.io.println(std.math.round(-2.5))
+    std.io.println(std.math.trunc(-7.9))
+    return 0
+}

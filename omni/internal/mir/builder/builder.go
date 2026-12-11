@@ -47,6 +47,7 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 		if err != nil {
 			return nil, err
 		}
+		copyAssignedParamsForTry(mirFunc)
 		mb.module.Functions = append(mb.module.Functions, mirFunc)
 	}
 
@@ -79,11 +80,15 @@ type functionBuilder struct {
 	// lambdaCaptures maps a lambda's func.ref value to the variables it
 	// captures (passed as trailing arguments when it is called).
 	lambdaCaptures map[mir.ValueID][]symbol
+	// tryStack lists the try/catch regions enclosing the current point
+	// (innermost last); see exceptions.go.
+	tryStack []tryContext
 }
 
 type loopContext struct {
 	continueBlock *mir.BasicBlock
 	breakBlock    *mir.BasicBlock
+	tryDepth      int // len(tryStack) when the loop was entered
 }
 
 type symbol struct {
@@ -253,6 +258,20 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 		} else {
 			value = mirValue{ID: mir.InvalidValue, Type: "void"}
 		}
+		if len(fb.tryStack) > 0 {
+			// Leaving try regions: the value is computed first (and copied,
+			// so a finally block assigning the variable cannot change it),
+			// then handlers are popped and finally blocks run.
+			if value.ID != mir.InvalidValue {
+				value = fb.copyIfAliased(value, true)
+			}
+			if err := fb.unwindTry(0); err != nil {
+				return err
+			}
+			if !fb.open() {
+				return nil
+			}
+		}
 		operands := []mir.Operand{}
 		if value.ID != mir.InvalidValue {
 			operands = append(operands, valueOperand(value.ID, value.Type))
@@ -309,16 +328,78 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 	}
 }
 
-// storeMember emits `structValue.field = rhs` for the lvalue target and, for
-// a nested target `a.b.c`, writes the updated copy of a.b back into a.
-// Structs are values (ADR-004), so the store into the copy produced by
-// `member %a, b` would otherwise be lost; with reference structs (hosted C,
-// VM) the write-back stores the same reference again and is harmless. The
-// write-back re-reads the chain, so it is only done when the chain starts at
-// a variable (re-evaluating a call would repeat its side effects).
-func (fb *functionBuilder) storeMember(target *ast.MemberExpr, structValue, rhs mirValue) error {
-	fieldType := rhs.Type // Default to RHS type
-	if ft, ok := fb.fieldType(structValue.Type, target.Member); ok {
+// place lowers the target of a field store. It returns the struct value to
+// update and, when that value is a copy, a function that stores the updated
+// copy back where it came from. Structs are values (ADR-004), so in
+// `a.b.c = v` the `member` read of a.b is a copy: after the field store it
+// is written back into a (and so on outwards), and in `arr[i].b.c = v` the
+// element is written back with index.assign. A variable is updated in place
+// (its register holds the struct), and array elements are shared, so the
+// chain stops there. Every subexpression is evaluated once. Backends with
+// reference structs store the same reference back, which is harmless.
+func (fb *functionBuilder) place(e ast.Expr) (mirValue, func(mirValue), error) {
+	switch x := e.(type) {
+	case *ast.MemberExpr:
+		if ident, ok := x.Target.(*ast.IdentifierExpr); ok {
+			if _, isVar := fb.env[ident.Name]; !isVar {
+				// A module path (math_utils.X), not a struct variable.
+				v, err := fb.lowerExpr(e)
+				return v, nil, err
+			}
+		}
+		parent, parentWriteBack, err := fb.place(x.Target)
+		if err != nil {
+			return mirValue{}, nil, err
+		}
+		v, err := fb.emitMemberRead(parent, x.Member)
+		if err != nil {
+			return mirValue{}, nil, err
+		}
+		if !fb.isStructType(v.Type) {
+			return v, nil, nil
+		}
+		return v, func(updated mirValue) {
+			fb.emitMemberAssign(parent, x.Member, updated)
+			if parentWriteBack != nil {
+				parentWriteBack(parent)
+			}
+		}, nil
+	case *ast.IndexExpr:
+		arr, err := fb.lowerExpr(x.Target)
+		if err != nil {
+			return mirValue{}, nil, err
+		}
+		idx, err := fb.lowerExpr(x.Index)
+		if err != nil {
+			return mirValue{}, nil, err
+		}
+		elem := fb.emitIndex(arr, idx)
+		if !fb.isStructType(elem.Type) {
+			return elem, nil, nil
+		}
+		return elem, func(updated mirValue) {
+			fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+				ID:   fb.fn.NextValue(),
+				Op:   "index.assign",
+				Type: updated.Type,
+				Operands: []mir.Operand{
+					valueOperand(arr.ID, arr.Type),
+					valueOperand(idx.ID, idx.Type),
+					valueOperand(updated.ID, updated.Type),
+				},
+			})
+		}, nil
+	default:
+		// A variable (updated in place) or a temporary.
+		v, err := fb.lowerExpr(e)
+		return v, nil, err
+	}
+}
+
+// emitMemberAssign emits `obj.field = value` with the field's declared type.
+func (fb *functionBuilder) emitMemberAssign(obj mirValue, field string, value mirValue) {
+	fieldType := value.Type // default to the value's type
+	if ft, ok := fb.fieldType(obj.Type, field); ok {
 		fieldType = ft
 	}
 	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
@@ -326,37 +407,11 @@ func (fb *functionBuilder) storeMember(target *ast.MemberExpr, structValue, rhs 
 		Op:   "member.assign",
 		Type: fieldType,
 		Operands: []mir.Operand{
-			valueOperand(structValue.ID, structValue.Type),     // struct object
-			{Kind: mir.OperandLiteral, Literal: target.Member}, // field name
-			valueOperand(rhs.ID, rhs.Type),                     // value to assign
+			valueOperand(obj.ID, obj.Type),
+			{Kind: mir.OperandLiteral, Literal: field},
+			valueOperand(value.ID, value.Type),
 		},
 	})
-	inner, nested := target.Target.(*ast.MemberExpr)
-	if !nested || !memberChainOfVariable(inner) {
-		return nil
-	}
-	if _, isStruct := fb.resolveStruct(structValue.Type); !isStruct {
-		return nil
-	}
-	parent, err := fb.lowerExpr(inner.Target)
-	if err != nil {
-		return err
-	}
-	return fb.storeMember(inner, parent, structValue)
-}
-
-// memberChainOfVariable reports whether e is v.f1.f2... for a variable v.
-func memberChainOfVariable(e *ast.MemberExpr) bool {
-	for {
-		switch t := e.Target.(type) {
-		case *ast.IdentifierExpr:
-			return true
-		case *ast.MemberExpr:
-			e = t
-		default:
-			return false
-		}
-	}
 }
 
 // lowerAssignment lowers `left = right` and returns the assigned value.
@@ -395,11 +450,9 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		return rhs, nil
 	case *ast.MemberExpr:
 		// Struct field assignment: obj.field = value
-		if ix, ok := target.Target.(*ast.IndexExpr); ok {
-			return fb.lowerElementFieldAssignment(target, ix, right)
-		}
-		// Lower the struct object
-		structValue, err := fb.lowerExpr(target.Target)
+		// The struct object: its current value and how to store an updated
+		// copy back (structs are values, see place).
+		structValue, writeBack, err := fb.place(target.Target)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -408,8 +461,9 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if err != nil {
 			return mirValue{}, err
 		}
-		if err := fb.storeMember(target, structValue, rhs); err != nil {
-			return mirValue{}, err
+		fb.emitMemberAssign(structValue, target.Member, rhs)
+		if writeBack != nil {
+			writeBack(structValue)
 		}
 		return rhs, nil
 	case *ast.IndexExpr:
@@ -661,6 +715,7 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	// body falls through to it and `continue` targets it.
 	latchBlock := fb.newBlock("range_loop_latch")
 	fb.loopStack = append(fb.loopStack, loopContext{
+		tryDepth:      len(fb.tryStack),
 		continueBlock: latchBlock,
 		breakBlock:    exitBlock,
 	})
@@ -818,6 +873,7 @@ func (fb *functionBuilder) lowerClassicFor(stmt *ast.ForStmt) error {
 
 	// Push loop context for break/continue
 	fb.loopStack = append(fb.loopStack, loopContext{
+		tryDepth:      len(fb.tryStack),
 		continueBlock: continueBlock,
 		breakBlock:    exitBlock,
 	})
@@ -910,6 +966,7 @@ func (fb *functionBuilder) lowerWhileStmt(stmt *ast.WhileStmt) error {
 
 	// Push loop context for break/continue
 	fb.loopStack = append(fb.loopStack, loopContext{
+		tryDepth:      len(fb.tryStack),
 		continueBlock: headerBlock,
 		breakBlock:    exitBlock,
 	})
@@ -974,6 +1031,12 @@ func (fb *functionBuilder) lowerBreakStmt(stmt *ast.BreakStmt) error {
 	}
 	// Get the current loop context
 	loopCtx := fb.loopStack[len(fb.loopStack)-1]
+	if err := fb.unwindTry(loopCtx.tryDepth); err != nil {
+		return err
+	}
+	if !fb.open() {
+		return nil
+	}
 	// Branch to the break block
 	fb.block.Terminator = mir.Terminator{
 		Op:       "br",
@@ -990,6 +1053,12 @@ func (fb *functionBuilder) lowerContinueStmt(stmt *ast.ContinueStmt) error {
 	}
 	// Get the current loop context
 	loopCtx := fb.loopStack[len(fb.loopStack)-1]
+	if err := fb.unwindTry(loopCtx.tryDepth); err != nil {
+		return err
+	}
+	if !fb.open() {
+		return nil
+	}
 	// Branch to the continue block
 	fb.block.Terminator = mir.Terminator{
 		Op:       "br",
@@ -1888,26 +1957,27 @@ func (fb *functionBuilder) emitMemberAccess(expr *ast.MemberExpr) (mirValue, err
 		}
 	}
 
-	// Now access the member on the target value
-	// Get the field type from the struct definition
-	// The declared field type (see resolveStruct). "int" remains the
-	// fallback when the target's type is unknown to the builder.
+	return fb.emitMemberRead(targetValue, expr.Member)
+}
+
+// emitMemberRead emits `member target, field` typed with the field's
+// declared type (see resolveStruct); "int" remains the fallback when the
+// target's type is unknown to the builder.
+func (fb *functionBuilder) emitMemberRead(targetValue mirValue, field string) (mirValue, error) {
 	fieldType := "int"
-	if ft, ok := fb.fieldType(targetValue.Type, expr.Member); ok {
+	if ft, ok := fb.fieldType(targetValue.Type, field); ok {
 		fieldType = ft
 	}
-
 	id := fb.fn.NextValue()
-	inst := mir.Instruction{
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
 		ID:   id,
 		Op:   "member",
 		Type: fieldType,
 		Operands: []mir.Operand{
 			valueOperand(targetValue.ID, targetValue.Type),
-			{Kind: mir.OperandLiteral, Literal: expr.Member},
+			{Kind: mir.OperandLiteral, Literal: field},
 		},
-	}
-	fb.block.Instructions = append(fb.block.Instructions, inst)
+	})
 	return mirValue{ID: id, Type: fieldType}, nil
 }
 
@@ -1981,42 +2051,6 @@ func (fb *functionBuilder) emitMapLiteral(expr *ast.MapLiteralExpr) (mirValue, e
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: inst.Type}, nil
-}
-
-// lowerElementFieldAssignment lowers `arr[i].field = v`. Structs are values
-// (ADR-004), so the element read by `index` is a copy: the field is stored
-// into that copy, which is then written back with `index.assign`. The array
-// and index expressions are evaluated once.
-func (fb *functionBuilder) lowerElementFieldAssignment(target *ast.MemberExpr, ix *ast.IndexExpr, right ast.Expr) (mirValue, error) {
-	arr, err := fb.lowerExpr(ix.Target)
-	if err != nil {
-		return mirValue{}, err
-	}
-	idx, err := fb.lowerExpr(ix.Index)
-	if err != nil {
-		return mirValue{}, err
-	}
-	elem := fb.emitIndex(arr, idx)
-	rhs, err := fb.lowerExpr(right)
-	if err != nil {
-		return mirValue{}, err
-	}
-	if err := fb.storeMember(target, elem, rhs); err != nil {
-		return mirValue{}, err
-	}
-	if fb.isStructType(elem.Type) {
-		fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-			ID:   fb.fn.NextValue(),
-			Op:   "index.assign",
-			Type: elem.Type,
-			Operands: []mir.Operand{
-				valueOperand(arr.ID, arr.Type),
-				valueOperand(idx.ID, idx.Type),
-				valueOperand(elem.ID, elem.Type),
-			},
-		})
-	}
-	return rhs, nil
 }
 
 func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error) {
@@ -2569,73 +2603,4 @@ func (fb *functionBuilder) emitStringConcatenation(left, right mirValue) (mirVal
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: "string"}, nil
-}
-
-// lowerTryStmt handles try-catch-finally statements
-func (fb *functionBuilder) lowerTryStmt(stmt *ast.TryStmt) error {
-	// Create a new exception handling context
-	exceptionContext := &exceptionContext{
-		tryBlock:     stmt.TryBlock,
-		catchClauses: stmt.CatchClauses,
-		finallyBlock: stmt.FinallyBlock,
-	}
-
-	return fb.emitExceptionHandling(exceptionContext)
-}
-
-// lowerThrowStmt handles throw statements
-func (fb *functionBuilder) lowerThrowStmt(stmt *ast.ThrowStmt) error {
-	// Evaluate the expression to throw
-	exprValue, err := fb.lowerExpr(stmt.Expr)
-	if err != nil {
-		return err
-	}
-
-	// Emit a throw instruction
-	id := fb.fn.NextValue()
-	inst := mir.Instruction{
-		ID:   id,
-		Op:   "throw",
-		Type: "void",
-		Operands: []mir.Operand{
-			valueOperand(exprValue.ID, exprValue.Type),
-		},
-	}
-	fb.block.Instructions = append(fb.block.Instructions, inst)
-
-	return nil
-}
-
-// exceptionContext holds information about a try-catch-finally block
-type exceptionContext struct {
-	tryBlock     *ast.BlockStmt
-	catchClauses []*ast.CatchClause
-	finallyBlock *ast.BlockStmt
-}
-
-// emitExceptionHandling generates MIR for exception handling
-func (fb *functionBuilder) emitExceptionHandling(ctx *exceptionContext) error {
-	// For now, implement a simplified version that just executes the blocks sequentially
-	// This is a placeholder for proper exception handling implementation
-
-	// Execute try block
-	if err := fb.lowerBlock(ctx.tryBlock); err != nil {
-		return err
-	}
-
-	// Execute catch blocks (simplified - no actual exception catching yet)
-	for _, catchClause := range ctx.catchClauses {
-		// For now, we'll skip catch blocks since we don't have proper exception handling
-		// In a full implementation, these would only execute when an exception is thrown
-		_ = catchClause
-	}
-
-	// Execute finally block
-	if ctx.finallyBlock != nil {
-		if err := fb.lowerBlock(ctx.finallyBlock); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }

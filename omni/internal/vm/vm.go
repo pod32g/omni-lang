@@ -549,6 +549,10 @@ func Execute(mod *mir.Module, entry string) (res Result, err error) {
 	}
 	m := newMachine(funcs, mod.Functions, globals)
 	value, execErr := m.execFunction(fn, nil, nil)
+	var uncaught ExceptionError
+	if errors.As(execErr, &uncaught) {
+		return Result{}, PanicError{Msg: "uncaught exception: " + uncaught.Msg}
+	}
 	if execErr != nil {
 		return Result{}, execErr
 	}
@@ -771,6 +775,23 @@ func (m *machine) run(fn *mir.Function, d *decodedFunc, fr *frame) (Result, erro
 	}
 	funcs := m.funcs
 	current := &d.blocks[0]
+	// handlers is this activation's stack of active try.push handlers
+	// (block indices); exc is the exception being delivered to a handler.
+	var handlers []int
+	var exc string
+	// raise delivers an exception to the innermost handler of this
+	// activation, or reports that it propagates to the caller.
+	raise := func(msg string) bool {
+		if len(handlers) == 0 {
+			return false
+		}
+		h := handlers[len(handlers)-1]
+		handlers = handlers[:len(handlers)-1]
+		exc = msg
+		current = &d.blocks[h]
+		return true
+	}
+blocks:
 	for {
 		for i := range current.insts {
 			di := &current.insts[i]
@@ -802,10 +823,29 @@ func (m *machine) run(fn *mir.Function, d *decodedFunc, fr *frame) (Result, erro
 				res, err = m.callDirect(fr, di)
 			case kindGeneric:
 				res, err = di.handler(funcs, fr, *inst)
+			case kindTryPush:
+				handlers = append(handlers, di.target)
+				continue
+			case kindTryPop:
+				if len(handlers) > 0 {
+					handlers = handlers[:len(handlers)-1]
+				}
+				continue
+			case kindCatchValue:
+				res = Result{Type: "string", Value: exc}
 			default:
 				err = fmt.Errorf("unsupported instruction %q", inst.Op)
 			}
 			if err != nil {
+				// An exception thrown by a callee is caught here or
+				// propagates unchanged; anything else is a runtime error.
+				var e ExceptionError
+				if errors.As(err, &e) {
+					if raise(e.Msg) {
+						continue blocks
+					}
+					return Result{}, e
+				}
 				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, err)
 			}
 			if di.dst >= 0 && int(di.dst) < len(fr.values) {
@@ -845,11 +885,28 @@ func (m *machine) run(fn *mir.Function, d *decodedFunc, fr *frame) (Result, erro
 				return Result{}, fmt.Errorf("vm: %s: %w", fn.Name, current.targetErr[k])
 			}
 			current = &d.blocks[current.targets[k]]
+		case termThrow:
+			msg, err := toString(current.cond.get(fr))
+			if err != nil {
+				return Result{}, fmt.Errorf("vm: %s: throw: %w", fn.Name, err)
+			}
+			if !raise(msg) {
+				return Result{}, ExceptionError{Msg: msg}
+			}
 		default:
 			return Result{}, fmt.Errorf("unsupported terminator %q", term.Op)
 		}
 	}
 }
+
+// ExceptionError is an OmniLang exception (throw) propagating out of a
+// function. Execute turns one that reaches the entry function into the
+// uncaught-exception panic (docs/spec/semantics.md, section 7).
+type ExceptionError struct {
+	Msg string
+}
+
+func (e ExceptionError) Error() string { return "uncaught exception: " + e.Msg }
 
 // machine is one execution of a module: the function table, the globals and
 // the pre-decoded functions (decoded on first call; the cache is shared by
@@ -907,6 +964,9 @@ const (
 	kindCompare
 	kindAssign
 	kindCall
+	kindTryPush
+	kindTryPop
+	kindCatchValue
 )
 
 type decodedInst struct {
@@ -915,6 +975,7 @@ type decodedInst struct {
 	handler instructionHandler
 	a, b    operandRef
 	callee  *mir.Function // kindCall
+	target  int           // kindTryPush: handler block index
 	// calleeDecoded is the callee's decoded form when it was known at decode
 	// time (it may still be being filled in; read it only when executing).
 	calleeDecoded *decodedFunc
@@ -943,6 +1004,7 @@ const (
 	termRet
 	termBr
 	termCbr
+	termThrow
 )
 
 var errNotFast = errors.New("vm: not on the fast path")
@@ -1091,9 +1153,24 @@ func (m *machine) lookupDecoded(fn *mir.Function) (*decodedFunc, bool) {
 //     names, so for any other callee execCall looks the function up in the
 //     (immutable) function table, evaluates the arguments and calls
 //     execFunction - exactly what callDirect does, minus the lookups.
-func decodeInst(m *machine, inst *mir.Instruction) decodedInst {
+func decodeInst(m *machine, inst *mir.Instruction, blockIndex map[string]int) decodedInst {
 	funcs := m.funcs
 	di := decodedInst{inst: inst, handler: instructionHandlers[inst.Op], dst: inst.ID}
+	switch inst.Op {
+	case "try.push":
+		if len(inst.Operands) == 1 {
+			if idx, ok := blockIndex[inst.Operands[0].Literal]; ok {
+				di.kind, di.target = kindTryPush, idx
+				return di
+			}
+		}
+	case "try.pop":
+		di.kind = kindTryPop
+		return di
+	case "catch.value":
+		di.kind = kindCatchValue
+		return di
+	}
 	if di.handler == nil {
 		di.kind = kindUnsupported
 		return di
@@ -1171,7 +1248,7 @@ func decodeFunction(m *machine, fn *mir.Function) *decodedFunc {
 			inst := &b.Instructions[k]
 			note(inst.ID)
 			noteOps(inst.Operands)
-			db.insts[k] = decodeInst(m, inst)
+			db.insts[k] = decodeInst(m, inst, index)
 		}
 		db.term = b.Terminator
 		switch b.Terminator.Op {
@@ -1181,10 +1258,12 @@ func decodeFunction(m *machine, fn *mir.Function) *decodedFunc {
 			db.termKind = termBr
 		case "cbr":
 			db.termKind = termCbr
+		case "throw":
+			db.termKind = termThrow
 		}
 		noteOps(b.Terminator.Operands)
-		if b.Terminator.Op == "cbr" && len(b.Terminator.Operands) >= 3 {
-			db.cond = refOf(b.Terminator.Operands[0])
+		if b.Terminator.Op == "cbr" && len(b.Terminator.Operands) >= 3 || b.Terminator.Op == "throw" && len(b.Terminator.Operands) == 1 {
+			db.cond = refOf(b.Terminator.Operands[0]) // cbr condition / thrown value
 		}
 		var targetOps []mir.Operand
 		switch b.Terminator.Op {
@@ -2288,22 +2367,17 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 				return Result{Type: "int", Value: result}, true
 			}
 		}
-	case "std.math.sqrt":
+	case "std.math.sqrt", "std.math.floor", "std.math.ceil", "std.math.round", "std.math.trunc":
+		// float -> float, as the C runtime's omni_sqrt/floor/ceil/round/trunc
+		// (these Go functions are exact, like C's: the results are
+		// bit-identical). Integer arguments are converted.
 		if len(operands) == 1 {
-			x := operandValue(fr, operands[0])
-			if x.Type == "int" {
-				xVal := x.Value.(int)
-				if xVal < 0 {
-					return Result{Type: "int", Value: 0}, true
-				}
-				if xVal == 0 {
-					return Result{Type: "int", Value: 0}, true
-				}
-				result := 1
-				for result*result <= xVal {
-					result++
-				}
-				return Result{Type: "int", Value: result - 1}, true
+			if x, ok := toFloat64(operandValue(fr, operands[0])); ok {
+				f := map[string]func(float64) float64{
+					"std.math.sqrt": math.Sqrt, "std.math.floor": math.Floor, "std.math.ceil": math.Ceil,
+					"std.math.round": math.Round, "std.math.trunc": math.Trunc,
+				}[callee]
+				return Result{Type: "float", Value: f(x)}, true
 			}
 		}
 	case "std.math.is_prime":

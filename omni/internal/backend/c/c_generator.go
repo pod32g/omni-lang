@@ -14,6 +14,10 @@ const inferTypePlaceholder = "<infer>"
 
 // CGenerator handles the translation from MIR to C code
 type CGenerator struct {
+	// hasTry is set while generating a function that contains try regions:
+	// its locals are declared volatile (they must keep their values across
+	// setjmp/longjmp, C11 7.13.2.1).
+	hasTry     bool
 	module     *mir.Module
 	output     strings.Builder
 	optLevel   string
@@ -460,6 +464,25 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		}
 	}
 
+	// Exceptions: one jmp_buf per try.push handler (see case "try.push").
+	g.hasTry = false
+	var jmpBufs []string
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Instructions {
+			if inst.Op == "try.push" && len(inst.Operands) == 1 {
+				g.hasTry = true
+				jmpBufs = append(jmpBufs, "omni_jb_"+inst.Operands[0].Literal)
+			}
+		}
+	}
+	for _, jb := range jmpBufs {
+		g.output.WriteString(fmt.Sprintf("  jmp_buf %s;\n", jb))
+	}
+	volatileQual := ""
+	if g.hasTry {
+		volatileQual = " volatile"
+	}
+
 	// Collect all variables that need to be declared
 	allVariables := make(map[mir.ValueID]string)
 	// Build a map from ValueID to Instruction for O(1) lookups (optimization: O(N) instead of O(N²))
@@ -789,7 +812,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 							isStringConst = true
 							// Initialize string constant at declaration
 							literalValue := g.getOperandValue(inst.Operands[0])
-							g.output.WriteString(fmt.Sprintf("  %s %s = %s;\n", varType, varName, literalValue))
+							g.output.WriteString(fmt.Sprintf("  %s%s %s = %s;\n", varType, volatileQual, varName, literalValue))
 						}
 					}
 				}
@@ -799,7 +822,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 						// Function pointer type already includes variable name, just output type with semicolon
 						g.output.WriteString(fmt.Sprintf("  %s;\n", varType))
 					} else {
-						g.output.WriteString(fmt.Sprintf("  %s %s;\n", varType, varName))
+						g.output.WriteString(fmt.Sprintf("  %s%s %s;\n", varType, volatileQual, varName))
 					}
 				}
 				// Mark this variable as declared
@@ -1158,13 +1181,19 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				g.stringsToFree[inst.ID] = true
 			}
 		}
-	case "throw":
-		// Handle throw statement - for now, just print the exception and continue
-		// In a full implementation, this would set a global exception state
-		if len(inst.Operands) >= 1 {
-			exceptionValue := g.getOperandValue(inst.Operands[0])
-			g.output.WriteString(fmt.Sprintf("  // Throwing exception: %s\n", exceptionValue))
-			g.output.WriteString(fmt.Sprintf("  printf(\"Exception: %%s\\n\", %s);\n", exceptionValue))
+	case "try.push":
+		// Register the handler block; omni_throw longjmps back here (after
+		// popping the handler) and control continues at the handler.
+		if len(inst.Operands) == 1 {
+			handler := inst.Operands[0].Literal
+			g.output.WriteString(fmt.Sprintf("  if (setjmp(omni_jb_%s) != 0) goto %s;\n", handler, handler))
+			g.output.WriteString(fmt.Sprintf("  omni_try_push(omni_jb_%s);\n", handler))
+		}
+	case "try.pop":
+		g.output.WriteString("  omni_try_pop();\n")
+	case "catch.value":
+		if inst.ID != mir.InvalidValue {
+			g.output.WriteString(fmt.Sprintf("  %s = omni_exception_message();\n", g.getVariableName(inst.ID)))
 		}
 	case "neg":
 		// Handle negation
@@ -3825,6 +3854,10 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 // originalReturnType is the original MIR return type (e.g., "Promise<int>" or "int")
 func (g *CGenerator) generateTerminator(term *mir.Terminator, funcName string, originalReturnType string) error {
 	switch term.Op {
+	case "throw":
+		if len(term.Operands) == 1 {
+			g.output.WriteString(fmt.Sprintf("  omni_throw(%s);\n", g.getOperandValue(term.Operands[0])))
+		}
 	case "ret":
 		// Handle return statement
 		if len(term.Operands) > 0 {
