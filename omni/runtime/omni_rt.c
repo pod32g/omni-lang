@@ -236,6 +236,8 @@ void* omni_realloc(void* ptr, size_t new_size) {
 // NOTE: Returns a newly allocated string - caller must free it using free()
 // This function allocates memory that must be freed by the caller to avoid leaks.
 char* omni_strcat(const char* str1, const char* str2) {
+    if (!str1) str1 = "";
+    if (!str2) str2 = "";
     size_t len1 = strlen(str1);
     size_t len2 = strlen(str2);
     char* result = malloc(len1 + len2 + 1);
@@ -490,7 +492,8 @@ int32_t omni_string_compare(const char* a, const char* b) {
         if (!a) return -1;
         return 1;
     }
-    return strcmp(a, b);
+    int c = strcmp(a, b); // the sign only; glibc returns byte differences
+    return c < 0 ? -1 : (c > 0 ? 1 : 0);
 }
 
 // Math operations
@@ -1082,13 +1085,11 @@ void omni_exit(int32_t code) {
 }
 
 // Environment variable operations
+// Returns "" for an unset variable (as the VM does). The value is copied:
+// getenv's pointer is invalidated by a later setenv/unsetenv.
 const char* omni_getenv(const char* name) {
-    if (!name) return NULL;
-    char* value = getenv(name);
-    if (!value) return NULL;
-    // Return a pointer to the environment variable value
-    // Note: This is valid until the environment is modified
-    return value;
+    const char* value = name ? getenv(name) : NULL;
+    return value ? strdup(value) : "";
 }
 
 int32_t omni_setenv(const char* name, const char* value) {

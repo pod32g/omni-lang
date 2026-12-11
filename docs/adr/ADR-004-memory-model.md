@@ -62,6 +62,8 @@ temporaries. Field access goes through a name lookup in a linked list.
    Strings stay immutable. Until then the runtime keeps its leak-on-exit
    behaviour, which is acceptable for short-lived CLI programs and is
    documented as a limitation.
+   The current leak profile (AddressSanitizer/LeakSanitizer over the test
+   corpus) is in [docs/MEMORY.md](../MEMORY.md).
 4. **Freestanding has no implicit allocation.** The language core needs no
    allocator. Programs bring their own (see the bump allocator in
    `examples/baremetal`). A future `core.alloc` interface (allocate/free

@@ -31,9 +31,7 @@ lint:
 	fi
 
 test:
-	cd $(GO_PROJECT_DIR) && $(GO) test ./... -count=1 -v -coverprofile=coverage.out
-	cd $(GO_PROJECT_DIR) && $(GO) tool cover -html=coverage.out -o coverage.html
-	@echo "Coverage report generated: coverage.html"
+	$(MAKE) -C $(GO_PROJECT_DIR) test
 
 test-coverage:
 	cd $(GO_PROJECT_DIR) && $(GO) test ./... -count=1 -coverprofile=coverage.out -covermode=count
@@ -46,6 +44,7 @@ build: build-rust
 	@mkdir -p $(BIN_DIR)
 	cd $(GO_PROJECT_DIR) && $(GO) build $(LDFLAGS) -o bin/omnic ./cmd/omnic
 	cd $(GO_PROJECT_DIR) && $(GO) build $(LDFLAGS) -o bin/omnir ./cmd/omnir
+	cd $(GO_PROJECT_DIR) && $(GO) build $(LDFLAGS) -o bin/omnils ./cmd/omnils
 	cd $(GO_PROJECT_DIR) && $(GO) build $(LDFLAGS) -o bin/omnipkg ./cmd/omnipkg
 
 build-rust:

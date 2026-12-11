@@ -141,7 +141,7 @@ func TestCompileModuleToObjectWithOptDifferentLevels(t *testing.T) {
 	}
 
 	tempDir := t.TempDir()
-	optLevels := []string{"speed", "size", "none"}
+	optLevels := []string{"speed", "size", "none", "best", "O3", "Os"}
 
 	for _, level := range optLevels {
 		t.Run(level, func(t *testing.T) {

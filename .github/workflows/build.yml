@@ -13,119 +13,152 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  # Full test suite on Linux, including the QEMU boot tests of the
+  # freestanding examples, the hosted cross-compilation tests (zig) and the
+  # validation projects. The Cranelift bridge (Rust, cgo) is required to build
+  # the Go packages on Linux.
+  test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-amd64
-            goos: linux
-            goarch: amd64
-            cgo: 1
-            build_script: |
-              make clean
-              make build-runtime
-              make build-rust
-              make build
-              export LD_LIBRARY_PATH=$PWD/native/clift/target/release:$PWD/runtime/posix:$LD_LIBRARY_PATH
-              make test
-          - target: macos-amd64
-            goos: darwin
-            goarch: amd64
-            cgo: 0
-            build_script: |
-              make clean
-              make build-rust
-              CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 make build
-          - target: macos-arm64
-            goos: darwin
-            goarch: arm64
-            cgo: 0
-            build_script: |
-              make clean
-              make build-rust
-              CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 make build
-          - target: windows-amd64
-            goos: windows
-            goarch: amd64
-            cgo: 0
-            build_script: |
-              make clean
-              make build-rust
-              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 make build
-
+    defaults:
+      run:
+        shell: bash
+        working-directory: omni
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: omni/go.mod
 
       - name: Set up Rust
-        uses: actions-rs/toolchain@v1
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up zig (hosted cross-compilation tests)
+        uses: mlugg/setup-zig@v2
         with:
-          toolchain: stable
-          profile: minimal
+          version: 0.16.0
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang pkg-config curl zip
+          sudo apt-get install -y build-essential pkg-config clang lld llvm \
+            qemu-system-x86 qemu-system-arm
+
+      - name: Build runtime, Cranelift bridge and binaries
+        run: |
+          make build-runtime
+          make build
+          ls -l bin
+
+      - name: Test
+        env:
+          # tests/freestanding: fail instead of skipping when QEMU/lld are missing
+          OMNI_REQUIRE_QEMU: "1"
+        run: |
+          set -o pipefail
+          export LD_LIBRARY_PATH="$PWD/native/clift/target/release:$PWD/runtime/posix:${LD_LIBRARY_PATH:-}"
+          go test ./... -count=1 -json | tee test-results.json | python3 scripts/summarize_tests.py
+
+      - name: Validation projects
+        run: |
+          export LD_LIBRARY_PATH="$PWD/native/clift/target/release:$PWD/runtime/posix:${LD_LIBRARY_PATH:-}"
+          examples/projects/run_all.sh
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-linux
+          path: omni/test-results.json
+
+      - name: Package Linux binaries
+        run: |
+          mkdir -p ../artifacts/linux-amd64/lib
+          cp -r bin ../artifacts/linux-amd64/
+          cp native/clift/target/release/libomni_clift.so ../artifacts/linux-amd64/lib/
+          tar -C ../artifacts -czf ../artifacts/omni-linux-amd64.tar.gz linux-amd64
+
+      - name: Upload Linux binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: omni-linux-amd64
+          path: artifacts/omni-linux-amd64.tar.gz
+
+  # Test suite on macOS (the main development platform). The Cranelift bridge
+  # is not used on Darwin, so no Rust toolchain is needed.
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: omni
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: omni/go.mod
+
+      - name: Build
+        run: |
+          make build-runtime
+          mkdir -p bin
+          for cmd in omnic omnir omnils omnipkg; do go build -o bin/$cmd ./cmd/$cmd; done
+
+      - name: Test
+        run: |
+          set -o pipefail
+          go test ./... -count=1 -json | python3 scripts/summarize_tests.py
+
+  # Release binaries for the other platforms (no cgo there).
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+          - target: darwin-amd64
+            goos: darwin
+            goarch: amd64
+          - target: windows-amd64
+            goos: windows
+            goarch: amd64
+    defaults:
+      run:
+        shell: bash
+        working-directory: omni
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: omni/go.mod
 
       - name: Build ${{ matrix.target }}
-        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
         run: |
-          set -euo pipefail
-          cd omni
-          case "${{ matrix.target }}" in
-            linux-amd64)
-              export GOOS=linux GOARCH=amd64 CGO_ENABLED=1
-              make clean
-              make build-runtime
-              make build-rust
-              make build
-              export LD_LIBRARY_PATH="$PWD/native/clift/target/release:$PWD/runtime/posix:${LD_LIBRARY_PATH:-}"
-              make test
-              ;;
-            macos-amd64)
-              export GOOS=darwin GOARCH=amd64 CGO_ENABLED=0
-              make clean
-              make build-rust
-              CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 make build
-              ;;
-            macos-arm64)
-              export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
-              make clean
-              make build-rust
-              CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 make build
-              ;;
-            windows-amd64)
-              export GOOS=windows GOARCH=amd64 CGO_ENABLED=0
-              make clean
-              make build-rust
-              CGO_ENABLED=0 GOOS=windows GOARCH=amd64 make build
-              ;;
-            *)
-              echo "Unknown target ${{ matrix.target }}"
-              exit 1
-              ;;
-          esac
-
-      - name: Package artifacts
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/${{ matrix.target }}
-          rsync -a --delete omni/bin/ artifacts/${{ matrix.target }}/bin/
-          if [ -d "omni/native/clift/target/release" ]; then
-            rsync -a omni/native/clift/target/release/ artifacts/${{ matrix.target }}/target/
-          fi
-          (cd artifacts && tar -czf omni-${{ matrix.target }}.tar.gz ${{ matrix.target }})
+          ext=""
+          if [ "$GOOS" = windows ]; then ext=.exe; fi
+          mkdir -p ../artifacts/${{ matrix.target }}/bin
+          for cmd in omnic omnir omnils omnipkg; do
+            go build -o ../artifacts/${{ matrix.target }}/bin/$cmd$ext ./cmd/$cmd
+          done
+          tar -C ../artifacts -czf ../artifacts/omni-${{ matrix.target }}.tar.gz ${{ matrix.target }}
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

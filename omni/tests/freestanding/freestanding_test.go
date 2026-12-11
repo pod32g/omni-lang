@@ -26,8 +26,18 @@ func requireClang(t *testing.T) {
 		return
 	}
 	if _, err := exec.LookPath("clang"); err != nil {
-		t.Skip("clang not found; freestanding compilation requires clang")
+		skipOrFail(t, "clang not found; freestanding compilation requires clang")
 	}
+}
+
+// skipOrFail skips a test whose tools are missing, unless OMNI_REQUIRE_QEMU=1
+// (set in CI, where the tools are installed) turns the skip into a failure.
+func skipOrFail(t *testing.T, format string, args ...interface{}) {
+	t.Helper()
+	if os.Getenv("OMNI_REQUIRE_QEMU") == "1" {
+		t.Fatalf("OMNI_REQUIRE_QEMU=1: "+format, args...)
+	}
+	t.Skipf(format, args...)
 }
 
 func compileObj(t *testing.T, src, triple, emit string) (string, error) {
@@ -261,7 +271,7 @@ func TestBootInQEMU(t *testing.T) {
 		t.Run(cfg.arch, func(t *testing.T) {
 			qemu := findTool([]string{cfg.qemu})
 			if lld == "" || qemu == "" || (cfg.needs32Bit && objcopy == "") {
-				t.Skipf("needs ld.lld, %s and (x86 only) llvm-objcopy (found ld.lld=%q qemu=%q llvm-objcopy=%q)", cfg.qemu, lld, qemu, objcopy)
+				skipOrFail(t, "needs ld.lld, %s and (x86 only) llvm-objcopy (found ld.lld=%q qemu=%q llvm-objcopy=%q)", cfg.qemu, lld, qemu, objcopy)
 			}
 			bootKernel(t, cfg, clang, lld, objcopy, qemu)
 		})
