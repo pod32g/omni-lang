@@ -1089,7 +1089,7 @@ func (c *Checker) validateFunctionReturn(actualType string, span lexer.Span) {
 		}
 		return
 	}
-	if actualType != typeError && !c.typesEqual(expected, actualType) {
+	if actualType != typeError && !c.typesEqual(expected, actualType) && !(actualType == "<empty_map>" && c.isAssignable(actualType, expected)) {
 		c.report(span, fmt.Sprintf("function body produces %s but %s expected", actualType, expected), "adjust the body or return type annotation")
 	}
 }
@@ -2811,6 +2811,9 @@ func (c *Checker) checkExprExpecting(expr *ast.Expr, expected string) string {
 				c.coerceIntLiteral(&arr.Elements[i], elem)
 			}
 		}
+		if _, isArray := arrayElementType(resolved); isArray && len(arr.Elements) == 0 {
+			return expected // `[]` takes the expected array type
+		}
 	}
 	return c.checkExpr(*expr)
 }
@@ -3188,6 +3191,10 @@ func (c *Checker) isAssignable(fromType, toType string) bool {
 	}
 	if underlyingFrom, isAliasFrom := c.typeAliases[fromType]; isAliasFrom {
 		fromType = underlyingFrom
+	}
+	// `{}` initialises any map type; the builder gives it the target type.
+	if fromType == "<empty_map>" && strings.HasPrefix(toType, "map<") {
+		return true
 	}
 
 	// "any" accepts any type (except error)

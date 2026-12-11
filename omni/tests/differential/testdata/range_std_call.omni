@@ -1,0 +1,38 @@
+// V35: for-in over arrays returned by std calls, directly and through a
+// variable; the element type comes from the call's declared return type.
+import std
+
+func count_words(s:string):int {
+    var n:int = 0
+    for w in std.string.split(s, " ") {
+        if std.string.length(w) > 0 {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+func main():int {
+    let words:array<string> = std.string.split("b a b", " ")
+    for w in words {
+        std.io.println(w)
+    }
+    var joined:string = ""
+    for part in std.string.split("x,y,z", ",") {
+        joined = joined + "[" + part + "]"
+    }
+    std.io.println(joined)
+    std.io.println(count_words("the quick brown fox"))
+    var total:int = 0
+    let nums:array<int> = [1, 2, 3]
+    for v in std.array.append(nums, 4) {
+        total = total + v
+    }
+    std.io.println(total)
+    var lens:int = 0
+    for w in std.array.append(words, "cc") {
+        lens = lens + std.string.length(w)
+    }
+    std.io.println(lens)
+    return 0
+}
