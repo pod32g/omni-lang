@@ -27,7 +27,7 @@ keyword        = "let" | "var" | "func" | "return" | "struct" | "enum" | "import
                | "as" | "if" | "else" | "for" | "in" | "while" | "break"
                | "continue" | "true" | "false" | "null" | "nil" | "new"
                | "delete" | "try" | "catch" | "finally" | "throw" | "type"
-               | "optional" | "async" | "await" ;            (* "nil" is an alias of "null" *)
+               | "optional" | "async" | "await" | "extern" ;  (* "nil" is an alias of "null" *)
 
 INT            = digit { [ "_" ] digit } ;                   (* always base 10, a leading 0 is not octal *)
 HEX            = ( "0x" | "0X" ) hex_digit { [ "_" ] hex_digit } ;
@@ -51,12 +51,17 @@ Notes:
   `.`; `1.5f` is `1.5` followed by the identifier `f`).
 - Unicode digits other than ASCII `0`–`9` are allowed inside identifiers but
   cannot start a number.
-- **[checker]** Integer literals (decimal, hex, binary) are `int`, a 32-bit
-  signed type: they must lie in -2147483648…2147483647 (a literal directly
-  preceded by unary `-` is checked as a negative number). A literal directly
-  cast to `long`, `float` or `double`, e.g. `(long) 3000000000`, only has to
-  fit in 64 bits. Float literals that overflow a 64-bit float (`1e999`) are
-  rejected.
+- **[checker]** An integer literal (decimal, hex, binary; optionally negated)
+  is `int` (32-bit signed) unless its context expects `long`, `byte`, `float`
+  or `double`, in which case it takes that type (contextual typing): a typed
+  `let`/`var`, an assignment target, a call argument, a struct field, an array
+  literal element when an array of that type is expected, a `return` value,
+  or the other operand of a binary operator (`x + 1`, `x > 1000` with
+  `x: long`). An explicit cast `(long) 3000000000` does the same. The literal
+  must fit the type it takes: -2147483648…2147483647 for `int`, 0…255 for
+  `byte`, 64-bit signed for `long`; hex and binary literals cast to an integer
+  type are bit patterns (`(int)0xFFFFFFFF == -1`). Float literals that overflow
+  a 64-bit float (`1e999`) are rejected.
 
 Operators and punctuation (longest match):
 
@@ -73,7 +78,7 @@ unary `+`.
 ```ebnf
 module         = { import_decl } { top_decl } EOF ;
 top_decl       = import_decl | binding_decl | struct_decl | enum_decl
-               | type_alias_decl | func_decl ;
+               | type_alias_decl | func_decl | extern_decl ;
 
 import_decl    = "import" IDENT { "." IDENT } [ "as" IDENT ] ;
 binding_decl   = ( "let" | "var" ) IDENT [ ":" type ] "=" expression ;
@@ -88,6 +93,8 @@ func_decl      = [ "async" ] "func" IDENT [ type_params ]
                  [ ( ":" | "->" ) type ]
                  ( block | "=>" expression ) ;
 param          = IDENT ":" type ;
+extern_decl    = "extern" "func" IDENT "(" [ param { "," param } ] ")"
+                 [ ( ":" | "->" ) type ] ;                   (* no body, not generic or async *)
 ```
 
 Notes:
@@ -103,7 +110,8 @@ Notes:
 - **[checker]** A type alias may not refer to itself directly or through other
   aliases (`type T = int | T`).
 - **[checker]** `Color.Red`-style access to enum variants is not resolved by
-  the checker (it reports an undefined identifier).
+  the checker (it reports an undefined identifier), and the MIR builder cannot
+  lower it yet.
 
 ## Statements
 
@@ -116,11 +124,12 @@ statement      = return_stmt | if_stmt | for_stmt | while_stmt
                | expression ;                                (* expression statement *)
 
 return_stmt    = "return" [ expression ] ;                   (* no value only if "}" follows *)
-if_stmt        = "if" expression block [ "else" ( if_stmt | block ) ] ;
-while_stmt     = "while" expression block ;
-for_stmt       = "for" IDENT "in" expression block           (* range / for-each *)
+if_stmt        = "if" header_expr block [ "else" ( if_stmt | block ) ] ;
+while_stmt     = "while" header_expr block ;
+for_stmt       = "for" IDENT "in" header_expr block          (* range / for-each *)
                | "for" block                                 (* infinite loop *)
-               | "for" [ for_init ] ";" [ expression ] ";" [ expression ] block ;
+               | "for" [ for_init ] ";" [ header_expr ] ";" [ header_expr ] block ;
+header_expr    = expression ;   (* without unparenthesized struct literals, see below *)
 for_init       = binding_decl | IDENT ":" type "=" expression | expression ;
 try_stmt       = "try" block { catch_clause } [ "finally" block ] ;   (* ≥ 1 catch or finally *)
 catch_clause   = "catch" [ "(" [ IDENT [ ":" type ] ] ")" ] block ;
@@ -133,6 +142,11 @@ Notes:
   the next line: `return\n 1` returns `1`.
 - `for i < 10 { }` (while-style `for`) is not accepted; use `while`.
 - A statement starting with `{` is always a block, never a map literal.
+- **Headers.** In an `if`/`while`/`for` header (condition, iterable, init and
+  post), `{` after an identifier starts the body, never a struct literal, as
+  in Go: `if x { }`, `while ok { }`, `for v in xs { }`. A struct literal in a
+  header must be inside parentheses, brackets or call arguments:
+  `if p == (P{x: 1}) { … }`, `for v in [P{x: 1}] { … }`.
 - **[checker]** `break`/`continue` outside a loop, `return` with a value in a
   `void` function and a bare `return` in a non-void function are rejected.
   `for i = 0; ...` requires `i` to be declared already.
@@ -159,7 +173,7 @@ multiplicative = unary       { ( "*" | "/" | "%" ) unary } ;
 unary          = "await" unary
                | "delete" postfix
                | ( "!" | "-" | "~" ) unary
-               | "(" type ")" unary          (* cast; type must start with IDENT, "[", "*" or "(" — see quirks *)
+               | "(" type ")" unary          (* cast, only when the cast rule below holds *)
                | postfix ;
 
 postfix        = primary { call_args
@@ -182,12 +196,29 @@ primary        = IDENT
                | "new" ( type | "(" type ")" ) ;
 ```
 
+**Cast rule.** `"(" type ")"` followed by a unary expression is a cast only if
+
+1. the type can only be a type: a primitive type name (`int`, `long`, `byte`,
+   `float`, `double`, `bool`, `char`, `string`, `void`, `any`, `int32`,
+   `int64`, `uint8`), a name declared by a top-level `struct`, `enum` or
+   `type` in the same file, or a pointer (`*T`), array (`[]T`), generic
+   (`array<int>`), optional (`T?`) or function type; or
+2. the type is a plain, possibly dotted, name (`T`, `pkg.T`) and the token
+   after `)` can only start an operand: an identifier, a literal or `(`.
+
+Otherwise it is a parenthesized expression; a union `(a | b)` is always a
+bitwise or. So `(a) * 2`, `(a) - 1`, `-(a) + 1`, `(a)[0]`, `(a).b`,
+`f((a), 1)` and `if (x) { … }` are expressions, while `(int) -1`,
+`(long)(i + 1)`, `(Point) -p` (declared type), `(T) x` and `(T)(x)` are
+casts. Consequence of rule 2: calling a parenthesized callee, `(f)(x)`, is
+read as a cast of `x` to type `f`; write `f(x)`.
+
 Notes:
 
 - `x++`/`x--` are postfix only; there is no prefix `++`.
 - Struct literals: the postfix struct literal applies only when the target is
-  an identifier or a dotted identifier chain (`pkg.Type`) and the `{` is
-  followed by `}` or by `IDENT ":"`. Generic arguments are recognised only when
+  an identifier or a dotted identifier chain (`pkg.Type`), the `{` is
+  followed by `}` or by `IDENT ":"`, and it is not in a statement header. Generic arguments are recognised only when
   the matching `>` is directly followed by `{` (`Box<int>{v: 1}`). No trailing
   comma in struct or map literals.
 - Lambdas take untyped parameters and an expression body (`|a, b| a + b`).
@@ -197,6 +228,8 @@ Notes:
   the comparisons `(id < int) > (1)` **[checker]** and is rejected.
 - **[checker]** `await` is only allowed inside `async` functions and only on
   `Promise<T>` values.
+- In an interpolated string every character outside `${…}` is kept
+  verbatim, including spaces and non-ASCII text.
 
 ## Types
 
@@ -221,10 +254,10 @@ Notes:
   without `->` are errors; `(T)` is just `T`.
 - `T?` (optional) may follow a named or generic type, once (`int??` is an
   error). `[]int?` is an array of `int?`.
-- In declarations and parameter lists `>>` closing nested generics is split
-  into two `>` (`array<array<int>>`). In expression context
-  (`Box<array<int>>{...}`) it is not, and the parser reports an error; write
-  `> >` there.
+- `>>` closing nested generics is split into two `>` in declarations,
+  parameter lists and struct literal type arguments
+  (`let a: array<array<int>> = …`, `Box<array<int>>{v: …}`); everywhere else
+  it is the shift operator.
 - **[checker]** Unknown type names are not always reported directly; they show
   up as assignment or cast mismatches.
 
@@ -245,19 +278,8 @@ the parser enforces:
 
 ## Ambiguities and quirks
 
-- **Struct literal vs. block.** After an identifier (or `a.b` chain), `{`
-  followed by `}` or by `IDENT ":"` starts a struct literal. So `if x { }`,
-  `while ok { }` and `for v in xs { }` with an *empty* body parse `x { }` as a
-  struct literal and then miss their block. Put a statement in the body or use
-  a non-identifier condition (`if x == true { }`).
-- **Cast vs. parenthesised expression.** `(` followed by something that parses
-  as a type and `)` is a cast of the following unary expression, with no
-  backtracking. Consequences:
-  - `(a) - 1` is a cast of `-1` to type `a` **[checker: "cannot cast int to a"]**;
-  - `(a) * 2`, and `(a)` before `)`, `}` or `,`, are syntax errors;
-  - `if (x) { … }` and `while (x) { … }` with a lone identifier in parentheses
-    are syntax errors (the block is parsed as a map literal being cast).
-  Parenthesised non-identifier expressions are fine: `(a + 0) * 2`, `(f(x))`,
-  `(1)`, `if (x > 0) { … }`.
+- **Parenthesized callee.** By the cast rule, `(f)(x)` and `(T) x` with an
+  undeclared plain name `T` are casts (see above).
 - **No newline sensitivity.** `var x = 1` followed by a line `++x` parses as
-  `var x = 1++` and then the expression statement `x`.
+  `var x = 1++` and then the expression statement `x`; `return` followed by
+  an expression on the next line returns it.
