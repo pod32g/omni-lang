@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // crossTargets are the hosted cross-compilation targets (docs/platforms.md)
@@ -42,6 +43,11 @@ func requireZig(t *testing.T) {
 	}
 }
 
+// crossTimeout limits one cross-compilation. With an empty cache (every fresh
+// CI runner) the first `zig cc` for a target also builds its libc and
+// compiler-rt, which takes longer than the per-process timeout.
+const crossTimeout = 5 * time.Minute
+
 // crossCompile builds testdata/<name>.omni for triple and returns the path.
 func crossCompile(t *testing.T, dir, triple, name string) string {
 	t.Helper()
@@ -50,7 +56,7 @@ func crossCompile(t *testing.T, dir, triple, name string) string {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, name+"-"+triple)
-	res, err := execute(omniRoot, omnicBin, "-backend", "c", "-emit", "exe", "-O", "O2", "-target", triple, "-o", exe, src)
+	res, err := executeTimeout(max(runTimeout, crossTimeout), omniRoot, omnicBin, "-backend", "c", "-emit", "exe", "-O", "O2", "-target", triple, "-o", exe, src)
 	if err != nil || res.Exit != 0 {
 		t.Fatalf("omnic -target %s %s failed (%v):\n%s%s", triple, name, err, res.Stdout, res.Stderr)
 	}

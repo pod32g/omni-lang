@@ -11,6 +11,7 @@
 //	                    (default $TMPDIR/omni-diff-failures)
 //	OMNI_DIFF_SANITIZE  =1 compiles C with -fsanitize=address,undefined
 //	OMNI_DIFF_TIMEOUT   per-process timeout (default 10s)
+//	                    (cross-compilation gets at least crossTimeout)
 package differential
 
 import (
@@ -121,7 +122,12 @@ func baseEnv() []string {
 
 // execute runs name with args under the per-process timeout.
 func execute(dir, name string, args ...string) (outcome, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	return executeTimeout(runTimeout, dir, name, args...)
+}
+
+// executeTimeout runs name with args, killing it after timeout.
+func executeTimeout(timeout time.Duration, dir, name string, args ...string) (outcome, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
@@ -132,7 +138,7 @@ func execute(dir, name string, args ...string) (outcome, error) {
 	err := cmd.Run()
 	out := outcome{Stdout: stdout.String(), Stderr: stderr.String()}
 	if ctx.Err() != nil {
-		return out, fmt.Errorf("timed out after %s", runTimeout)
+		return out, fmt.Errorf("timed out after %s", timeout)
 	}
 	var exitErr *exec.ExitError
 	switch {
