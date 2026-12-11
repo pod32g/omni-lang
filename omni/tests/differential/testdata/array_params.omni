@@ -1,7 +1,6 @@
 // Arrays carry their length (ADR-004): len and range-for over parameters,
 // arrays returned from functions, element writes through a parameter (the
 // buffer is shared), arrays of every element type, nested arrays.
-// known-issue(vm): the VM has no len() for strings
 import std.io
 
 func total(a:array<int>):int {

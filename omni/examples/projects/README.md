@@ -10,9 +10,9 @@ reproductions, are in [`docs/VALIDATION_FINDINGS.md`](../../../docs/VALIDATION_F
 | [calc](calc/) | Recursive-descent integer expression evaluator with error reporting | pass | pass |
 | [codec](codec/) | Run-length encoding and Base64 with round-trip checks | pass | pass |
 | [wordfreq](wordfreq/) | Word-frequency report for a text file | pass | pass |
-| [sorting](sorting/) | Insertion/quick/merge sort, binary search, stack, queue, hash table | pass | fails: `len` of struct-field arrays, no `member.assign` |
-| [bank](bank/) | Account ledger with structs and arrays of structs | pass | fails: `len` of arrays of structs, no `member.assign` |
-| [json](json/) | JSON validator, pretty printer and minifier | pass | wrong output: string escapes not processed |
+| [sorting](sorting/) | Insertion/quick/merge sort, binary search, stack, queue, hash table | pass | pass |
+| [bank](bank/) | Account ledger with structs and arrays of structs | pass | pass |
+| [json](json/) | JSON validator, pretty printer and minifier | pass | pass |
 
 "pass" means the output matches `expected.txt` after the workarounds; none of
 the projects work as originally written on either backend.

@@ -24,10 +24,8 @@ func fail(p:int, msg:string):Step {
 }
 
 // The characters that need escape sequences in OmniLang source.
-// NOTE: on the VM these are wrong - string literals are not unescaped there
-// ("\"" evaluates to a single backslash, "\n" to backslash + 'n') - so the
-// VM rejects every JSON string. There is no portable way to write a double
-// quote: chars cannot be converted to strings or ints.
+// There is no other portable way to write a double quote: chars cannot be
+// converted to strings or ints.
 func dq():string { return "\"" }
 func bs():string { return "\\" }
 

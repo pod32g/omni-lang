@@ -1,0 +1,58 @@
+// Structs are values (docs/adr/ADR-004-memory-model.md item 1): assignment,
+// binding, argument passing and storing into fields or array elements copy.
+import std
+
+struct Point {
+    x:int
+    y:int
+}
+
+struct Line {
+    a:Point
+    b:Point
+}
+
+func bump(p:Point):Point {
+    p.x = p.x + 100
+    return p
+}
+
+func show(label:string, p:Point) {
+    std.io.println(label + " " + p.x + " " + p.y)
+}
+
+func main():int {
+    let p:Point = Point{x: 1, y: 2}
+    var q:Point = p
+    q.x = 5
+    show("p", p)
+    show("q", q)
+
+    let r:Point = bump(p)
+    show("p after bump", p)
+    show("r", r)
+
+    var l:Line = Line{a: p, b: q}
+    var m:Line = l
+    m.a.x = 42
+    show("l.a", l.a)
+    show("m.a", m.a)
+
+    var c:Point = Point{x: 7, y: 8}
+    let holder:Line = Line{a: c, b: c}
+    c.x = 0
+    show("holder.a", holder.a)
+
+    let pts:array<Point> = [Point{x: 10, y: 11}, Point{x: 20, y: 21}]
+    var first:Point = pts[0]
+    first.x = 99
+    show("pts[0]", pts[0])
+    pts[1].y = 77
+    show("pts[1]", pts[1])
+
+    var s:Point = p
+    s = q
+    s.y = 1000
+    show("q after s", q)
+    return 0
+}

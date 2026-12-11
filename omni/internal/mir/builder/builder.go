@@ -393,6 +393,9 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		return rhs, nil
 	case *ast.MemberExpr:
 		// Struct field assignment: obj.field = value
+		if ix, ok := target.Target.(*ast.IndexExpr); ok {
+			return fb.lowerElementFieldAssignment(target, ix, right)
+		}
 		// Lower the struct object
 		structValue, err := fb.lowerExpr(target.Target)
 		if err != nil {
@@ -1962,6 +1965,42 @@ func (fb *functionBuilder) emitMapLiteral(expr *ast.MapLiteralExpr) (mirValue, e
 	return mirValue{ID: id, Type: inst.Type}, nil
 }
 
+// lowerElementFieldAssignment lowers `arr[i].field = v`. Structs are values
+// (ADR-004), so the element read by `index` is a copy: the field is stored
+// into that copy, which is then written back with `index.assign`. The array
+// and index expressions are evaluated once.
+func (fb *functionBuilder) lowerElementFieldAssignment(target *ast.MemberExpr, ix *ast.IndexExpr, right ast.Expr) (mirValue, error) {
+	arr, err := fb.lowerExpr(ix.Target)
+	if err != nil {
+		return mirValue{}, err
+	}
+	idx, err := fb.lowerExpr(ix.Index)
+	if err != nil {
+		return mirValue{}, err
+	}
+	elem := fb.emitIndex(arr, idx)
+	rhs, err := fb.lowerExpr(right)
+	if err != nil {
+		return mirValue{}, err
+	}
+	if err := fb.storeMember(target, elem, rhs); err != nil {
+		return mirValue{}, err
+	}
+	if fb.isStructType(elem.Type) {
+		fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+			ID:   fb.fn.NextValue(),
+			Op:   "index.assign",
+			Type: elem.Type,
+			Operands: []mir.Operand{
+				valueOperand(arr.ID, arr.Type),
+				valueOperand(idx.ID, idx.Type),
+				valueOperand(elem.ID, elem.Type),
+			},
+		})
+	}
+	return rhs, nil
+}
+
 func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error) {
 	target, err := fb.lowerExpr(expr.Target)
 	if err != nil {
@@ -1971,7 +2010,11 @@ func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error
 	if err != nil {
 		return mirValue{}, err
 	}
+	return fb.emitIndex(target, index), nil
+}
 
+// emitIndex emits `index target, index` with the element type of target.
+func (fb *functionBuilder) emitIndex(target, index mirValue) mirValue {
 	id := fb.fn.NextValue()
 
 	// Determine the element type based on the target type
@@ -2003,7 +2046,7 @@ func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error
 		},
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
-	return mirValue{ID: id, Type: elementType}, nil
+	return mirValue{ID: id, Type: elementType}
 }
 
 func splitGenericArgs(body string) []string {

@@ -1,6 +1,5 @@
 // Structs are values (ADR-004): copies on assignment, parameter passing and
 // return; arrays and structs as fields; arrays of structs.
-// known-issue(vm): the VM does not implement member.assign
 import std.io
 
 struct Point {
