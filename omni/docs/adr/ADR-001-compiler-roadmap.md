@@ -1,7 +1,12 @@
 # ADR-001: Compiler Roadmap to Working OmniLang Toolchain
 
 ## Status
-Accepted
+Superseded (historical). The type checker, MIR, VM and runtime/std phases
+led to the current toolchain; phase 4 (Cranelift as the native backend) was
+replaced by the C backend (see
+[ADR-002](../../../docs/adr/ADR-002-detailed-roadmap.md),
+[ADR-003](../../../docs/adr/ADR-003-freestanding-via-c.md) and the current
+status in [`docs/REPORT-2026-12.md`](../../../docs/REPORT-2026-12.md)).
 
 ## Context
 

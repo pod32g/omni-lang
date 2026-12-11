@@ -8,36 +8,31 @@
 
 ## Features
 
-### Language Support
-- **Syntax Highlighting** - Full syntax highlighting for OmniLang code
-- **Bracket Matching** - Automatic bracket and parenthesis matching
-- **Code Snippets** - Quick snippets for common language constructs
-
-### IntelliSense (Language Server Protocol)
-- **Autocomplete** - Smart code completion with:
-  - Standard library function completions (all `std.*` modules)
-  - Context-aware completions (after `std.io.`, `std.math.`, etc.)
-  - Local symbol completions (functions, variables, structs, enums)
-  - Type-aware completions
-- **Signature Help** - Parameter hints when typing function calls
-- **Hover Information** - Detailed information about functions, types, and symbols
-- **Go to Definition** - Jump to symbol definitions
-- **Find References** - Find all usages of symbols
-- **Document Symbols** - Navigate symbols in your file (Cmd/Ctrl+Shift+O)
-- **Workspace Symbols** - Search symbols across your workspace
-
-### Diagnostics
-- **Real-time Error Checking** - Automatic compilation diagnostics
-- **Error Highlighting** - Visual indicators for errors and warnings
-- **JSON Diagnostics** - Structured error information with hints
-
-### Code Formatting
-- **Document Formatting** - Format entire documents (Shift+Alt+F / Shift+Option+F)
+- **Syntax highlighting**, bracket matching and snippets for `.omni` files.
+- **Language server.** The extension starts the Go language server
+  [`omnils`](../../docs/tooling.md) when it can find it. `omnils` runs the
+  compiler's own frontend, so it reports exactly the errors `omnic` reports,
+  and provides:
+  - diagnostics (parser, imports, type checker, MIR builder) on open, change
+    and save
+  - document symbols, go to definition (top-level declarations, parameters
+    and locals), hover
+  - document formatting with `omnifmt` (Shift+Alt+F / Shift+Option+F)
+- **Fallback server.** If `omnils` is not found, the bundled TypeScript
+  server (`src/server`) is used. It offers completion (including `std.*`),
+  signature help, references, workspace symbols and a simple
+  indentation-based formatter, but its parser is separate from the compiler
+  and can disagree with it. Its diagnostics come from running `omnic` found
+  on `PATH`.
 
 ## Requirements
 
-- **VS Code** version 1.85.0 or higher
-- **OmniLang Compiler** (`omnic`) - Should be available in your PATH or configured via settings
+- VS Code 1.85.0 or newer
+- `omnils` for the full experience: build it with `cd omni && make build`
+  (or `go build -o bin/omnils ./cmd/omnils`) and put `omni/bin` on `PATH`,
+  or set `omni.languageServer.path`. `omnils` finds the standard library
+  through `$OMNI_STD_PATH` or relative to its executable, so keep it in
+  `omni/bin` or set `OMNI_STD_PATH=/path/to/omni`.
 
 ## Installation
 
@@ -68,25 +63,23 @@ npx vsce package
 
 ## Configuration
 
-### OmniLang Compiler Path
-Configure the path to the `omnic` compiler:
+| Setting | Default | Meaning |
+|---|---|---|
+| `omni.languageServer.path` | `"omnils"` | command name looked up on `PATH`, or a path (relative paths are resolved against the first workspace folder). Set to `""` to always use the bundled TypeScript server. |
+| `omniLang.omnicPath` | `"omnic"` | declared, but currently not read: the bundled server always runs `omnic` from `PATH`. |
 
-1. Open VS Code Settings (Cmd/Ctrl+,)
-2. Search for "OmniLang"
-3. Set `omniLang.omnicPath` to the path of your `omnic` executable
-   - Default: `omnic` (assumes it's in your PATH)
-   - Example: `/usr/local/bin/omnic` or `C:\omni\bin\omnic.exe`
+The server is chosen when the extension activates; reload the window after
+changing `omni.languageServer.path`.
 
 ## Usage
 
 ### Opening OmniLang Files
-Simply open any `.omni` file in VS Code. The extension will automatically activate and provide:
-- Syntax highlighting
-- IntelliSense features
-- Real-time diagnostics
+Open any `.omni` file; the extension activates and starts the language
+server.
 
 ### Standard Library Autocomplete
-The extension automatically parses the OmniLang standard library and provides completions:
+Completion is only provided by the bundled TypeScript server (not yet by
+`omnils`), which parses the standard library:
 
 ```omni
 import std
@@ -103,48 +96,24 @@ func main():int {
 ```
 
 ### Compiling Files
-Use the command palette (Cmd/Ctrl+Shift+P) and search for:
-- **"OmniLang: Compile Current File"** - Compile the currently open file
-
-Or use the terminal:
+The command **"OmniLang: Compile Current File"** currently only shows a
+message; it does not run the compiler. Use the terminal:
 ```bash
-omnic yourfile.omni
+omnic yourfile.omni -o yourprogram   # native executable
+omnir yourfile.omni                  # run on the VM
 ```
 
-## Standard Library Support
+## Troubleshooting
 
-The extension provides full IntelliSense support for all standard library modules:
+1. Open the Output panel (View → Output) and select "OmniLang Language
+   Server".
+2. If you expect `omnils` but see the bundled server's messages, check that
+   `omnils` is on the `PATH` VS Code was started with, or set an absolute
+   `omni.languageServer.path`.
+3. If `import std...` is reported as unresolved by `omnils`, keep `omnils`
+   in `omni/bin` or set `OMNI_STD_PATH`.
 
-- `std.io` - Input/Output operations
-- `std.math` - Mathematical functions
-- `std.string` - String manipulation
-- `std.array` - Array operations
-- `std.collections` - Data structures (maps, sets, queues, etc.)
-- `std.file` - File operations
-- `std.os` - Operating system functions
-- `std.log` - Logging utilities
-- `std.time` - Time and date functions
-- `std.network` - Network operations (DNS, HTTP, etc.)
-- `std.dev` - Developer utilities
-- `std.test` - Testing framework
-
-## Language Server Protocol
-
-This extension uses the Language Server Protocol (LSP) for advanced language features:
-
-- **Server Process** - Runs in a separate Node.js process
-- **Incremental Updates** - Efficient document synchronization
-- **Workspace Awareness** - Understands your entire workspace
-- **Standard Library Parsing** - Automatically parses and indexes the standard library
-
-### Troubleshooting LSP
-
-If IntelliSense isn't working:
-
-1. Check the Output panel (View → Output)
-2. Select "OmniLang Language Server" from the dropdown
-3. Look for error messages about standard library loading
-4. Ensure the workspace contains the `omni/std` directory or configure the path
+See [`docs/tooling.md`](../../docs/tooling.md) for what `omnils` supports.
 
 ## Development
 
@@ -170,8 +139,8 @@ npx vsce package
 vscode/omni/
 ├── src/
 │   ├── extension.ts      # Main extension entry point
-│   ├── client.ts         # LSP client
-│   └── server/           # LSP server implementation
+│   ├── client.ts         # LSP client; picks omnils or the bundled server
+│   └── server/           # bundled TypeScript LSP server (fallback)
 │       ├── index.ts      # Server entry point
 │       ├── completion.ts # Autocomplete handler
 │       ├── hover.ts      # Hover information

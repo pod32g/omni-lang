@@ -1,15 +1,7 @@
-# OmniLang Grammar (Bootstrap Draft)
+# OmniLang Grammar
 
-The complete OmniLang grammar will be captured using an extended BNF once the
-lexer and parser land. For the bootstrap milestone we include the high level
-non-terminals to anchor upcoming work.
-
-```
-Module      ::= ImportDecl* TopLevelDecl*
-ImportDecl  ::= "import" QualifiedName
-TopLevelDecl::= StructDecl | EnumDecl | FuncDecl | LetDecl | VarDecl
-```
-
-Additional productions will join as language features graduate from design to
-implementation. Each change should keep this document authoritative for the Go
-parser and supporting tooling.
+This early draft has been replaced. The canonical grammar is
+[`docs/spec/grammar.md`](../../../docs/spec/grammar.md) at the repository
+root; runtime semantics are in
+[`docs/spec/semantics.md`](../../../docs/spec/semantics.md) and the MIR in
+[`docs/spec/mir.md`](../../../docs/spec/mir.md).

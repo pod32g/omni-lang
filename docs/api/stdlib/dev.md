@@ -1,6 +1,6 @@
 ## std.dev
 
-Utilities aimed at developer workflows such as file watching and lightweight change detection. These helpers are intentionally simple—ideal for scripting rebuild loops inside OmniLang without shelling out to external tooling.
+Utilities aimed at developer workflows such as file watching and lightweight change detection. These helpers are intentionally simple—ideal for scripting rebuild loops inside OmniLang without shelling out to external tooling. They are written in OmniLang (polling `std.os`/`std.file`) and work on both backends ([`docs/STDLIB.md`](../../STDLIB.md#stddev)).
 
 ### Structures
 

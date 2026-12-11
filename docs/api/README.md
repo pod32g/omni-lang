@@ -1,34 +1,21 @@
 # OmniLang API Documentation
 
-This directory contains comprehensive API documentation for the OmniLang programming language and its standard library.
+- [Language Reference](language-reference.md): syntax and features in brief
+- [Advanced Types](advanced-types.md): type aliases, union and optional types (partly implemented)
+- [String Interpolation](string-interpolation.md)
+- [Exception Handling](exception-handling.md)
+- [C Backend](c-backend.md): generated code, flags, runtime cache
+- [Packaging](packaging.md): `omnipkg` archives
+- [Standard library pages](stdlib/): [std.io](stdlib/io.md), [std.math](stdlib/math.md),
+  [std.string](stdlib/string.md), [std.os](stdlib/os.md), [std.log](stdlib/log.md),
+  [std.dev](stdlib/dev.md), [std.test](stdlib/test.md), [std.testing](stdlib/testing.md)
+- [Examples](examples/getting-started.md)
 
-## Table of Contents
+Normative references, which take precedence over these pages:
 
-- [Language Reference](language-reference.md) - Core language features and syntax
-- [Advanced Types](advanced-types.md) - Type aliases, union types, and optional types
-- [String Interpolation](string-interpolation.md) - String interpolation with expressions
-- [Exception Handling](exception-handling.md) - Try-catch-finally exception handling
-- [Standard Library](stdlib/) - Complete standard library documentation
-  - [std.io](stdlib/io.md) - Input/output helpers
-  - [std.math](stdlib/math.md) - Numerical utilities
-  - [std.string](stdlib/string.md) - String manipulation
-  - [std.log](stdlib/log.md) - Structured logging functions and configuration
-- [Compiler API](compiler-api.md) - Compiler internals and extension points
-- [VM API](vm-api.md) - Virtual Machine internals
-- [C Backend](c-backend.md) - Native code generation with C backend
-- [Packaging](packaging.md) - Package creation and distribution
-- [Examples](examples/) - Code examples and tutorials
+- [`docs/spec/grammar.md`](../spec/grammar.md) and [`docs/spec/semantics.md`](../spec/semantics.md)
+- [`docs/STDLIB.md`](../STDLIB.md): every std function and its status on the VM and the C backend
+- [`docs/platforms.md`](../platforms.md), [`docs/freestanding.md`](../freestanding.md),
+  [`docs/tooling.md`](../tooling.md) (`omnils`, `omnifmt`)
 
-## Quick Start
-
-For a quick introduction to OmniLang, see the [Language Tour](../spec/language-tour.md).
-
-For specific API details, browse the sections above or use the search functionality in your documentation viewer.
-
-## Version Information
-
-This documentation corresponds to OmniLang v0.5.1 (October 2025). Logging coverage reflects the integration of `simple-logger` v0.6.0 as the default runtime logger.
-
-## Contributing
-
-To contribute to the documentation, please see the [Contributing Guide](../../CONTRIBUTING.md).
+To contribute, see the [Contributing Guide](../../CONTRIBUTING.md).

@@ -1,8 +1,22 @@
 ## std.log
 
-Structured logging for OmniLang programs, powered by [`simple-logger`](https://github.com/pod32g/simple-logger). The logger instance is initialised once per process and shared with the compiler, runner, and runtime.
+Leveled logging for OmniLang programs. Messages go to **stderr** as
+`<date> <time> - [LEVEL] message`. Per-backend status:
+[`docs/STDLIB.md`](../../STDLIB.md#stdlog).
 
-### Module Overview
+### Functions
+
+| Function | Description |
+| -------- | ----------- |
+| `std.log.debug(message:string)` | Log at `DEBUG` level (hidden at the default level). |
+| `std.log.info(message:string)` | Log at `INFO` level. |
+| `std.log.warn(message:string)` | Log a warning. |
+| `std.log.error(message:string)` | Log an error. |
+| `std.log.set_level(level:string):bool` | Change the level for the rest of the process. Accepts `debug`, `info`, `warn`, `error`; returns `false` for anything else. |
+
+The initial level is `info`.
+
+### Example
 
 ```omni
 import std
@@ -21,44 +35,22 @@ func main():int {
 }
 ```
 
-### Functions
+stderr, on both backends:
 
-| Function | Description |
-| -------- | ----------- |
-| `std.log.debug(message:string)` | Emit a debug-level log line. Only visible when the active level is `DEBUG`. |
-| `std.log.info(message:string)` | Emit an info-level log line. Visible for `INFO` and below. |
-| `std.log.warn(message:string)` | Emit a warning. |
-| `std.log.error(message:string)` | Emit an error. |
-| `std.log.set_level(level:string):bool` | Attempt to change the active log level. Returns `true` on success. Accepted values: `debug`, `info`, `warn`, `error`. |
+```
+2026-12-11 14:57:41 - [INFO] service starting
+2026-12-11 14:57:41 - [DEBUG] debug logging enabled
+2026-12-11 14:57:41 - [ERROR] fatal path encountered
+```
 
-### Environment Configuration
+### Backend differences
 
-Set environment variables before launching an Omni binary (`omnic`, `omnir`, `omnipkg`, or generated executables) to control logging behaviour:
+* Compiled programs use the C runtime's logger (`omni_log_*`), which prints
+  plain text and ignores the `LOG_*` environment variables.
+* On the VM (`omnir`) `std.log` goes through the same Go logger
+  ([`simple-logger`](https://github.com/pod32g/simple-logger)) that the
+  OmniLang tools use for their own messages, so the level name is colored
+  and settings such as `LOG_FORMAT=json` apply.
 
-- `LOG_LEVEL` - default `info`. Accepts `debug`, `info`, `warn`, `error`, `fatal`.
-- `LOG_OUTPUT` - `stdout`, `stderr`, or a filesystem path. Defaults to `stderr`.
-- `LOG_FORMAT` - `text` (default) or `json`.
-- `LOG_COLORIZE` - `true`/`false`. Colourise text output when supported.
-- `LOG_ENABLE_CALLER` - include caller information (`true`/`false`).
-- `LOG_SYNC_WRITES` - force synchronous writes (`true`/`false`, default `true`).
-- `LOG_TIME_FORMAT` - Go time layout (e.g. `2006-01-02T15:04:05Z07:00`).
-- `LOG_INCLUDE_STACKTRACE` - append stacktraces on error logs (`true`/`false`).
-- `LOG_ROTATE` - enable file rotation (`true`/`false`) with supporting keys:
-  - `LOG_ROTATE_MAX_SIZE` (megabytes, default `100`)
-  - `LOG_ROTATE_MAX_AGE` (days, default `30`)
-  - `LOG_ROTATE_MAX_BACKUPS` (default `7`)
-  - `LOG_ROTATE_COMPRESS` (`true`/`false`, default `true`)
-
-When no configuration is supplied Omni defaults to:
-
-- Level: `INFO`
-- Output: `stderr`
-- Format: human-readable text
-- Synchronous, non-colourised writes
-
-### Integration Notes
-
-- The `-verbose` flag for Omni CLIs (`omnic`, `omnir`, `omnipkg`) temporarily escalates the level to `DEBUG`.
-- Generated programs can freely change levels at runtime via `std.log.set_level`, affecting subsequent log statements in the same process.
-- The C runtime exposes `omni_log_debug|info|warn|error|set_level`, so logging works consistently across the C backend, VM backend, and packaged binaries.
-
+`omnic` controls its own messages with `-quiet`, `-verbose` and
+`-no-color`.
