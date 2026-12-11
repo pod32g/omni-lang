@@ -2507,8 +2507,14 @@ func (p *Parser) parseStringInterpolation(tok lexer.Token) (ast.Expr, error) {
 				Expr:      expr,
 				Span:      exprSpan,
 			})
+			// i is just past the closing '}'; step back so the loop's i++
+			// does not skip the next character (it dropped the space in
+			// "${a} ${b}" and the '$' of "${a}${b}").
+			i--
 		} else {
-			current += string(content[i])
+			// Append the byte itself: string(content[i]) would turn each
+			// byte of a multi-byte UTF-8 character into a separate rune.
+			current += content[i : i+1]
 		}
 	}
 
