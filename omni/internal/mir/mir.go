@@ -18,8 +18,35 @@ func (v ValueID) String() string {
 
 // Module contains the MIR for an OmniLang compilation unit.
 type Module struct {
+	Structs   []Struct
 	Globals   []Global
 	Functions []*Function
+}
+
+// Struct describes a struct type declared in the program, with its fields in
+// declaration order (which backends with C-compatible layout preserve).
+// Field types use the same spelling as other MIR types; generic structs list
+// their type parameters, which appear as field types.
+type Struct struct {
+	Name       string
+	TypeParams []string
+	Fields     []StructField
+}
+
+// StructField is one field of a Struct.
+type StructField struct {
+	Name string
+	Type string
+}
+
+// FindStruct returns the struct with the given name.
+func (m *Module) FindStruct(name string) (*Struct, bool) {
+	for i := range m.Structs {
+		if m.Structs[i].Name == name {
+			return &m.Structs[i], true
+		}
+	}
+	return nil, false
 }
 
 // Global is a module-level variable. Functions access it only through the
