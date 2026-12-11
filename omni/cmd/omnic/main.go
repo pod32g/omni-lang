@@ -77,6 +77,7 @@ func main() {
 		listEmitsShort  = flag.Bool("E", false, "alias for -list-emits")
 		targetFlag      = flag.String("target", "", "target triple (default: host), e.g. x86_64-unknown-none")
 		freestanding    = flag.Bool("freestanding", false, "compile for <host-arch>-unknown-none: no OS, libc or runtime")
+		staticLink      = flag.Bool("static", false, "link the executable statically (default for *-linux-musl targets)")
 		help            = flag.Bool("help", false, "show help and exit")
 		showHelp        = flag.Bool("h", false, "show help and exit")
 	)
@@ -182,7 +183,7 @@ func main() {
 
 	compileAndReport := func() (string, error) {
 		start := time.Now()
-		outputPath, err := run(input, finalOutput, *backend, *optLevel, emit, *dump, *verbose || *verboseShort, *debug, *debugModules, *targetFlag, *freestanding)
+		outputPath, err := run(input, finalOutput, *backend, *optLevel, emit, *dump, *verbose || *verboseShort, *debug, *debugModules, *targetFlag, *freestanding, *staticLink)
 		duration := time.Since(start)
 		if err != nil {
 			logger.ErrorString(err.Error())
@@ -275,7 +276,11 @@ func showUsage() {
 	fmt.Fprintf(os.Stderr, "  -emit, -e string\n")
 	fmt.Fprintf(os.Stderr, "        emission format (mir|obj|exe|binary|asm|c) (default \"exe\"; \"obj\" for freestanding)\n")
 	fmt.Fprintf(os.Stderr, "  -target string\n")
-	fmt.Fprintf(os.Stderr, "        target triple: host (default) or <arch>-unknown-none (x86_64, aarch64)\n")
+	fmt.Fprintf(os.Stderr, "        target triple: host (default), <arch>-linux-gnu, <arch>-linux-musl\n")
+	fmt.Fprintf(os.Stderr, "        (cross: needs zig or clang + OMNI_SYSROOT) or <arch>-unknown-none;\n")
+	fmt.Fprintf(os.Stderr, "        arch is x86_64 or aarch64 (see docs/platforms.md)\n")
+	fmt.Fprintf(os.Stderr, "  -static\n")
+	fmt.Fprintf(os.Stderr, "        link statically (default for *-linux-musl targets)\n")
 	fmt.Fprintf(os.Stderr, "  -freestanding\n")
 	fmt.Fprintf(os.Stderr, "        compile for <host-arch>-unknown-none (no OS, libc or OmniLang runtime)\n")
 	fmt.Fprintf(os.Stderr, "  -dump, -d string\n")
@@ -320,10 +325,11 @@ func showUsage() {
 	fmt.Fprintf(os.Stderr, "  omnic -verbose hello.omni           # Show compilation steps\n")
 	fmt.Fprintf(os.Stderr, "  omnic -dump mir hello.omni          # Dump MIR to file\n")
 	fmt.Fprintf(os.Stderr, "  omnic -target x86_64-unknown-none kernel.omni -o kernel.o  # Freestanding ELF object\n")
+	fmt.Fprintf(os.Stderr, "  omnic -target x86_64-linux-musl hello.omni -o hello        # Static Linux executable\n")
 	fmt.Fprintf(os.Stderr, "  omnic -emit c hello.omni            # Keep the generated C source\n")
 }
 
-func run(input, output, backend, optLevel, emit, dump string, verbose, debug, debugModules bool, targetTriple string, freestanding bool) (string, error) {
+func run(input, output, backend, optLevel, emit, dump string, verbose, debug, debugModules bool, targetTriple string, freestanding, static bool) (string, error) {
 	if filepath.Ext(input) != ".omni" {
 		return "", fmt.Errorf("%s: unsupported input (expected .omni)", input)
 	}
@@ -363,6 +369,7 @@ func run(input, output, backend, optLevel, emit, dump string, verbose, debug, de
 		Verbose:      verbose,
 		Target:       targetTriple,
 		Freestanding: freestanding,
+		Static:       static,
 	}
 
 	if verbose {
