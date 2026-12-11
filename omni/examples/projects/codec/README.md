@@ -9,15 +9,8 @@ Base64 values come from the system `base64` tool.
 | C | pass |
 | VM | pass |
 
-Workarounds:
-
-- There is no char↔code conversion, so byte values are looked up in an ASCII
-  table string. `"` and `\` are not supported in the input, because the VM
-  does not process escape sequences in string literals.
-- `std.string.repeat` fails to compile on C (`std_string_repeat` is undeclared,
-  because std bodies are not compiled into C programs). It is reimplemented here.
-- `var j:int = i` aliases `i` (known), which made `run_length` loop forever on
-  the VM. The fix is `i + 0`.
-- On the VM, a variable assigned in a loop that runs zero times is `nil`
-  afterwards (`interface conversion: interface {} is nil`). Empty inputs return early.
-- `std.string.encode_base64` returns `""` on the VM (stub body); it works on C.
+No workarounds are left. Byte values come from `(int)` casts on
+`std.string.char_at`, and `std.string.repeat` is used directly. The earlier
+version had ASCII lookup tables, `i + 0` copies and guards for empty input
+(findings V04, V09, V16, V20, V22, V27 and the `var b = a` aliasing bug, all
+fixed now).

@@ -16,8 +16,12 @@ Hello from OmniLang (x86_64-unknown-none)
 fib(39) from heap table = 63245986
 [ ok ] heap table matches recursive fib(25)
 [ ok ] fib(39) == 63245986
+[ ok ] pointer arithmetic scales by sizeof(T)
 [ ok ] allocations do not overlap
 [ ok ] oversized allocation fails cleanly
+[ ok ] linked list of heap structs
+[ ok ] unlink through a pointer to the link
+[ ok ] unlink from the middle of the list
 [ ok ] VGA text buffer readback
 heap: 1024 KiB, base 0x000 mod 4K
 ALL CHECKS PASSED

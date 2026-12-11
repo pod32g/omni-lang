@@ -5,8 +5,8 @@
 // account, non-positive amount) are rejected and logged. At the end the
 // program prints per-account statements and checks that money was conserved.
 //
-// Runs on both backends. Structs are values (ADR-004): an updated account is
-// written back into the array explicitly (see adjust).
+// Runs on both backends. Structs are values (ADR-004), but array elements
+// are shared, so adjust() updates accounts in place through the index.
 import std
 
 enum TxKind { DEPOSIT  WITHDRAW  TRANSFER  INTEREST }
@@ -56,14 +56,9 @@ func find(accts:array<Account>, id:int):int {
     return -1
 }
 
-// Intended: accts[i].balance = accts[i].balance + delta
-// Workaround: the MIR builder does not write the updated element back for
-// a field store through an index, so the copy is updated and stored here.
 func adjust(accts:array<Account>, i:int, delta:int) {
-    var a:Account = accts[i]
-    a.balance = a.balance + delta
-    a.tx_count = a.tx_count + 1
-    accts[i] = a
+    accts[i].balance = accts[i].balance + delta
+    accts[i].tx_count = accts[i].tx_count + 1
 }
 
 func apply(accts:array<Account>, tx:Tx):Outcome {
@@ -98,7 +93,7 @@ func apply(accts:array<Account>, tx:Tx):Outcome {
         }
         adjust(accts, src, 0 - tx.amount)
         adjust(accts, dst, tx.amount)
-        return accepted("" + tx.amount + " -> #" + tx.to) // int + string is rejected (the language tour says it works)
+        return accepted("" + tx.amount + " -> #" + tx.to) // `int + string` is rejected (V31)
     }
     if tx.kind == TxKind.INTEREST {
         // amount is the rate in basis points; interest is minted by the bank
@@ -118,7 +113,7 @@ func total(accts:array<Account>):int {
 }
 
 func pad(s:string, width:int):string {
-    var out:string = s + ""
+    var out:string = s
     while std.string.length(out) < width {
         out = out + " "
     }

@@ -1,0 +1,12 @@
+counter 16
+a 3 6
+pair 100 33 40
+r.x 33 r[0].y 40
+b 34 41
+via ints 42 34
+copied 34 42
+8
+24
+8
+null ok
+1099511627776

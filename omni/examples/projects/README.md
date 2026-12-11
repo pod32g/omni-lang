@@ -14,8 +14,9 @@ reproductions, are in [`docs/VALIDATION_FINDINGS.md`](../../../docs/VALIDATION_F
 | [bank](bank/) | Account ledger with structs and arrays of structs | pass | pass |
 | [json](json/) | JSON validator, pretty printer and minifier | pass | pass |
 
-"pass" means the output matches `expected.txt` after the workarounds; none of
-the projects work as originally written on either backend.
+"pass" means the output matches `expected.txt`. Most workarounds are now
+removed (see each project's README). The ones left are wordfreq's
+string-based counting (V25, V35) and bank's `"" + int` (V31).
 
 Run them all (from `omni/`, after building `bin/omnic`, `bin/omnir` and the runtime):
 

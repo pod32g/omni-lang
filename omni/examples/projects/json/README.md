@@ -9,14 +9,8 @@ and reports each error offset.
 | Backend | Status |
 |---|---|
 | C | pass |
-| VM | wrong output: `data.json is invalid: object key expected at offset 1` |
+| VM | pass |
 
-On the VM, string literals are not unescaped: `"\""` evaluates to a single
-backslash and `"\n"` to backslash + `n`. So the program cannot recognise a
-double quote. There is no portable workaround: chars cannot be converted to
-strings or integers, and triple-quoted strings are not supported. The VM also
-exits with status 0 when `main` returns 1.
-
-The parser returns a `Step {pos, err}` from every function, and its loops are
-tail recursion (MIR rebinding bug). Output is printed line by line rather than
-built with `"\n"`.
+The parser is recursive descent and returns a `Step {pos, err}` from every
+function. Members, elements and string bodies are still walked recursively,
+but that is a design choice now, not a workaround.

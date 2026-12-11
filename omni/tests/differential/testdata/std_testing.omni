@@ -1,0 +1,33 @@
+// std.testing: identical behaviour and output on the VM (intrinsics) and in
+// compiled programs (OmniLang bodies in std/testing).
+// exit: 8
+import std
+
+func main():int {
+    var s = std.testing.suite()
+    s = std.testing.pass(s, "pass")
+    s = std.testing.fail(s, "fail", "with message")
+    s = std.testing.fail(s, "fail silently", "")
+    s = std.testing.expect(s, "expect ok", 1 < 2, "unused")
+    s = std.testing.equal_int(s, "ints", -3, 7)
+    s = std.testing.equal_bool(s, "bools", true, false)
+    s = std.testing.equal_string(s, "quoted", "a\"b\\c\nd\te", "x")
+    s = std.testing.equal_float(s, "floats", 1.5, -2.25)
+    s = std.testing.equal_float(s, "close floats", 0.1 + 0.2, 0.3)
+    s = std.testing.equal_float_precision(s, "precision 2", 3.14159, 3.2, 2)
+    s = std.testing.equal_float_precision(s, "precision 0", 2.4, 4.6, 0)
+    // Copies share the counters, like the VM's suite registry.
+    let copy = s
+    std.testing.pass(copy, "via copy")
+    std.io.println(std.testing.total(s))
+    std.io.println(std.testing.failures(s))
+    std.io.println(std.testing.passed(s))
+    let f = std.testing.summary(s)
+    std.io.println(f)
+    var clean = std.testing.suite()
+    clean = std.testing.pass(clean, "only")
+    std.io.println(std.testing.passed(clean))
+    std.io.println(std.testing.summary(clean))
+    std.testing.exit(s)
+    return 0
+}

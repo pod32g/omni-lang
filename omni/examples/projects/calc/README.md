@@ -10,14 +10,8 @@ trailing input. It ends with self-checks.
 | C | pass |
 | VM | pass |
 
-The program is written in a functional style, which is how it got past
-these problems:
-
-- A `Parser` struct mutated through `p.pos = ...` fails on the VM
-  (`unsupported instruction "member.assign"`), so each parse step returns a new `Step`.
-- `char` is unusable: `c == '('` is always false on C and crashes the VM, and
-  char→int casts are rejected. Single-character substrings are used instead.
-- Loops that assign variables inside `if` branches, or that use `break`,
-  read stale values after the loop (MIR rebinding bug), so loops are tail recursion.
-- The C backend's default regex "optimizer" rewrites `/ 2`, `* 4` etc.
-  inside string literals (`"100 / 2"` prints as `100 >> 1`), so the test inputs avoid those spellings.
+No workarounds are left. The earlier version used one-character strings
+instead of `char`, tail recursion instead of loops, and avoided `/ 2` in
+string literals (findings V12, V16, V21, V27 in `docs/VALIDATION_FINDINGS.md`).
+All of those are fixed. Parse functions return a `Step` value instead of
+mutating a shared `Parser` struct, because structs are values (ADR-004).

@@ -535,6 +535,9 @@ func Execute(mod *mir.Module, entry string) (res Result, err error) {
 	if mod == nil {
 		return Result{}, fmt.Errorf("vm: nil module")
 	}
+	if err := checkSupported(mod); err != nil {
+		return Result{}, err
+	}
 	funcs := map[string]*mir.Function{}
 	for _, fn := range mod.Functions {
 		funcs[fn.Name] = fn
@@ -2938,117 +2941,36 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 		panic(exitSignal{code: 0})
 	case "std.test.start":
 		if len(operands) == 1 {
-			testName := operandValue(fr, operands[0])
-			if testName.Type == "string" {
-				fmt.Printf("Running test: %s\n", testName.Value)
-				return Result{Type: "void", Value: nil}, true
-			}
+			testStart(stringFromResult(operandValue(fr, operands[0])))
 		}
+		return Result{Type: "void", Value: nil}, true
 	case "std.test.end":
 		if len(operands) == 2 {
-			testName := operandValue(fr, operands[0])
-			passed := operandValue(fr, operands[1])
-			if testName.Type != "string" || passed.Type != "bool" {
-				return Result{Type: "void", Value: nil}, true
-			}
-
-			passedVal, _ := toBool(passed)
-			if passedVal {
-				fmt.Printf("✓ %s PASSED\n", testName.Value)
-			} else {
-				fmt.Printf("✗ %s FAILED\n", testName.Value)
-			}
-			return Result{Type: "void", Value: nil}, true
+			testEnd(stringFromResult(operandValue(fr, operands[0])), boolFromResult(operandValue(fr, operands[1])))
 		}
+		return Result{Type: "void", Value: nil}, true
 	case "std.assert":
-		if len(operands) == 2 {
-			condition := operandValue(fr, operands[0])
-			message := operandValue(fr, operands[1])
-			if condition.Type != "bool" || message.Type != "string" {
-				return Result{Type: "void", Value: nil}, true
-			}
-
-			conditionVal, _ := toBool(condition)
-			if !conditionVal {
-				fmt.Printf("  ASSERTION FAILED: %s\n", message.Value)
-			}
-
-			return Result{Type: "void", Value: nil}, true
+		if len(operands) == 2 && !boolFromResult(operandValue(fr, operands[0])) {
+			testAssertFailed(stringFromResult(operandValue(fr, operands[1])))
 		}
+		return Result{Type: "void", Value: nil}, true
 	case "std.assert.eq":
 		if len(operands) == 3 {
-			expected := operandValue(fr, operands[0])
-			actual := operandValue(fr, operands[1])
-			message := operandValue(fr, operands[2])
-			if message.Type != "string" {
-				return Result{Type: "void", Value: nil}, true
-			}
-
-			var equal bool
-			if expected.Type == actual.Type {
-				switch expected.Type {
-				case "int":
-					expectedVal, _ := toInt(expected)
-					actualVal, _ := toInt(actual)
-					equal = expectedVal == actualVal
-				case "string":
-					expectedStr, _ := toString(expected)
-					actualStr, _ := toString(actual)
-					equal = expectedStr == actualStr
-				case "bool":
-					expectedBool, _ := toBool(expected)
-					actualBool, _ := toBool(actual)
-					equal = expectedBool == actualBool
-				case "float", "double":
-					expectedFloat, _ := toFloat(expected)
-					actualFloat, _ := toFloat(actual)
-					equal = expectedFloat == actualFloat
-				default:
-					equal = expected.Value == actual.Value
-				}
-			}
-
-			if !equal {
-				fmt.Printf("  ASSERTION FAILED: %s (expected: %v, actual: %v)\n", message.Value, expected.Value, actual.Value)
-			}
-
-			return Result{Type: "void", Value: nil}, true
+			testAssertEq(operandValue(fr, operands[0]), operandValue(fr, operands[1]), stringFromResult(operandValue(fr, operands[2])))
 		}
+		return Result{Type: "void", Value: nil}, true
 	case "std.assert.true":
-		if len(operands) == 2 {
-			condition := operandValue(fr, operands[0])
-			message := operandValue(fr, operands[1])
-			if condition.Type != "bool" || message.Type != "string" {
-				return Result{Type: "void", Value: nil}, true
-			}
-
-			conditionVal, _ := toBool(condition)
-			if !conditionVal {
-				fmt.Printf("  ASSERTION FAILED: %s (expected: true, actual: false)\n", message.Value)
-			}
+		if len(operands) == 2 && !boolFromResult(operandValue(fr, operands[0])) {
+			testAssertFailed(stringFromResult(operandValue(fr, operands[1])) + " (expected: true, actual: false)")
 		}
-
 		return Result{Type: "void", Value: nil}, true
 	case "std.assert.false":
-		if len(operands) == 2 {
-			condition := operandValue(fr, operands[0])
-			message := operandValue(fr, operands[1])
-			if condition.Type != "bool" || message.Type != "string" {
-				return Result{Type: "void", Value: nil}, true
-			}
-
-			conditionVal, _ := toBool(condition)
-			if conditionVal {
-				fmt.Printf("  ASSERTION FAILED: %s (expected: false, actual: true)\n", message.Value)
-			}
+		if len(operands) == 2 && boolFromResult(operandValue(fr, operands[0])) {
+			testAssertFailed(stringFromResult(operandValue(fr, operands[1])) + " (expected: false, actual: true)")
 		}
-
 		return Result{Type: "void", Value: nil}, true
 	case "std.test.summary":
-		if len(operands) == 0 {
-			fmt.Printf("\nTest Summary: All tests completed\n")
-			return Result{Type: "int", Value: 0}, true
-		}
+		return Result{Type: "int", Value: testSummary()}, true
 	case "std.os.args":
 		args := cloneCLIArgs()
 		if args == nil {

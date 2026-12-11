@@ -262,6 +262,8 @@ func renamePhiIncoming(b *mir.BasicBlock, from, to string) {
 // whose allocation the backends track) are deliberately absent.
 var pureOps = map[string]bool{
 	"const": true, "func.ref": true, "phi": true,
+	// address computations and sizes never access memory
+	"ptr.add": true, "ptr.field": true, "global.addr": true, "sizeof": true,
 	"add": true, "sub": true, "mul": true,
 	"bitand": true, "bitor": true, "bitxor": true,
 	"cmp.eq": true, "cmp.neq": true, "cmp.lt": true, "cmp.lte": true, "cmp.gt": true, "cmp.gte": true,

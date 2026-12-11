@@ -1,0 +1,43 @@
+Running test: pass
+✓ pass PASSED
+Running test: fail
+✗ fail FAILED
+  with message
+Running test: fail silently
+✗ fail silently FAILED
+Running test: expect ok
+✓ expect ok PASSED
+Running test: ints
+✗ ints FAILED
+  expected -3, got 7
+Running test: bools
+✗ bools FAILED
+  expected true, got false
+Running test: quoted
+✗ quoted FAILED
+  expected "a\"b\\c\nd\te", got "x"
+Running test: floats
+✗ floats FAILED
+  expected 1.500000, got -2.250000
+Running test: close floats
+✓ close floats PASSED
+Running test: precision 2
+✗ precision 2 FAILED
+  expected 3.14, got 3.20
+Running test: precision 0
+✗ precision 0 FAILED
+  expected 2, got 5
+Running test: via copy
+✓ via copy PASSED
+12
+8
+false
+
+Test Summary: 12 total, 4 passed, 8 failed
+8
+Running test: only
+✓ only PASSED
+true
+
+Test Summary: 1 total, 1 passed, 0 failed
+0

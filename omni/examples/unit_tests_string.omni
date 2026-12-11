@@ -145,7 +145,7 @@ func test_string_edge_cases(): int {
     
     // Test string with special characters
     let special: string = "Hello\nWorld\t!"
-    std.assert.eq(std.string.length(special), 12, "String with special characters should have correct length")
+    std.assert.eq(std.string.length(special), 13, "String with special characters should have correct length")
     
     // Test string comparison edge cases
     std.assert.true("" == "", "Empty strings should be equal")

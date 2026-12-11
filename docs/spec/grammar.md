@@ -176,6 +176,8 @@ multiplicative = unary       { ( "*" | "/" | "%" ) unary } ;
 unary          = "await" unary
                | "delete" postfix
                | ( "!" | "-" | "~" ) unary
+               | "*" unary                   (* dereference *)
+               | "&" unary                   (* address-of *)
                | "(" type ")" unary          (* cast, only when the cast rule below holds *)
                | postfix ;
 
@@ -204,14 +206,17 @@ primary        = IDENT
 1. the type can only be a type: a primitive type name (`int`, `long`, `byte`,
    `float`, `double`, `bool`, `char`, `string`, `void`, `any`, `int32`,
    `int64`, `uint8`), a name declared by a top-level `struct`, `enum` or
-   `type` in the same file, or a pointer (`*T`), array (`[]T`), generic
-   (`array<int>`), optional (`T?`) or function type; or
-2. the type is a plain, possibly dotted, name (`T`, `pkg.T`) and the token
-   after `)` can only start an operand: an identifier, a literal or `(`.
+   `type` in the same file, a pointer to one of those (`*int`, `**Node`),
+   an array (`[]T`), generic (`array<int>`), optional (`T?`) or function
+   type; or
+2. the type is a plain, possibly dotted, name (`T`, `pkg.T`) or a pointer
+   to one (`*p`), and the token after `)` can only start an operand: an
+   identifier, a literal or `(`.
 
 Otherwise it is a parenthesized expression; a union `(a | b)` is always a
 bitwise or. So `(a) * 2`, `(a) - 1`, `-(a) + 1`, `(a)[0]`, `(a).b`,
-`f((a), 1)` and `if (x) { … }` are expressions, while `(int) -1`,
+`f((a), 1)`, `(*p).f` and `if (x) { … }` are expressions, while `(int) -1`,
+`(*Node)0`,
 `(long)(i + 1)`, `(Point) -p` (declared type), `(T) x` and `(T)(x)` are
 casts. Consequence of rule 2: calling a parenthesized callee, `(f)(x)`, is
 read as a cast of `x` to type `f`; write `f(x)`.
@@ -219,6 +224,16 @@ read as a cast of `x` to type `f`; write `f(x)`.
 Notes:
 
 - `x++`/`x--` are postfix only; there is no prefix `++`.
+- **Prefix `*` and `&` at the start of a line.** A `*`, `&` or `(` that is
+  the first token of a line never continues the expression on the previous
+  line: it starts a new statement. So `a = b` followed by a line `*p = 1` is
+  two statements (not `a = b * p = 1`), and likewise `&g`, `(*p).f = 1`. To
+  continue a multiplication, bitwise and, or call on the next line, end the
+  previous line with the operator or `(`.
+- **[checker]** Pointer operators (`*p`, `&x`, `p[i]`, `p + n`, `p.f`) and
+  `sizeof(T)` are typed as described in semantics.md §5b. `sizeof` is an
+  ordinary identifier to the parser: `sizeof(T)` is a call whose argument is
+  a type name or `*T` written as a dereference.
 - Struct literals: the postfix struct literal applies only when the target is
   an identifier or a dotted identifier chain (`pkg.Type`), the `{` is
   followed by `}` or by `IDENT ":"`, and it is not in a statement header. Generic arguments are recognised only when
@@ -283,6 +298,7 @@ the parser enforces:
 
 - **Parenthesized callee.** By the cast rule, `(f)(x)` and `(T) x` with an
   undeclared plain name `T` are casts (see above).
-- **No newline sensitivity.** `var x = 1` followed by a line `++x` parses as
-  `var x = 1++` and then the expression statement `x`; `return` followed by
-  an expression on the next line returns it.
+- **Almost no newline sensitivity.** `var x = 1` followed by a line `++x`
+  parses as `var x = 1++` and then the expression statement `x`; `return`
+  followed by an expression on the next line returns it. The only exception
+  is a line starting with `*`, `&` or `(` (see the notes on expressions).

@@ -67,7 +67,8 @@ func isGlobalType(t string) bool {
 	case "int", "long", "byte", "bool", "float", "double", "string":
 		return true
 	}
-	return false
+	_, isPtr := pointee(t)
+	return isPtr
 }
 
 var errNotConstant = fmt.Errorf("must be a constant expression (a literal, a negated numeric literal, or a cast of one)")
@@ -93,7 +94,7 @@ func constInitializer(expr ast.Expr, want string) (string, string, error) {
 		typ = want
 	}
 	if !isGlobalType(typ) {
-		return "", "", fmt.Errorf("globals must have type int, long, byte, bool, float, double or string, got %s", typ)
+		return "", "", fmt.Errorf("globals must have type int, long, byte, bool, float, double, string or a pointer, got %s", typ)
 	}
 	return typ, lit, nil
 }
@@ -112,6 +113,17 @@ func constValue(expr ast.Expr, want string) (string, string, error) {
 		return literalValue(lit, want, true)
 	case *ast.CastExpr:
 		target := typeExprToString(e.Type)
+		if _, isPtr := pointee(target); isPtr {
+			// (*T)n: an address, kept as its integer value.
+			t, lit, err := constValue(e.Expr, "long")
+			if err != nil {
+				return "", "", err
+			}
+			if t != "long" && t != "int" {
+				return "", "", fmt.Errorf("cast from %s to %s is not allowed in a constant initializer", t, target)
+			}
+			return target, lit, nil
+		}
 		inner := ""
 		if isIntTypeName(target) || isFloatTypeName(target) {
 			inner = target

@@ -34,7 +34,7 @@ const (
 type stdFunc struct {
 	Module, Name, Signature string
 	Decl                    *ast.FuncDecl
-	Placeholder             bool   // body only returns a default value / its input
+	Placeholder             bool // body only returns a default value / its input
 	Tag                     moduleloader.Unimplemented
 	Tagged                  bool
 	VM, C                   string

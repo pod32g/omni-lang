@@ -135,6 +135,10 @@ type Checker struct {
 	// enumNamesUsed lists enums whose values are converted to strings (see
 	// enumToString).
 	enumNamesUsed map[string]bool
+
+	// memberTargetTypes remembers the type of each member expression's
+	// target, so a call's callee target is not checked (and reported) twice.
+	memberTargetTypes map[*ast.MemberExpr]string
 }
 
 // enterTypeParams enters a new type parameter scope
@@ -765,7 +769,7 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 		c.checkAssignmentExpr(&ast.AssignmentExpr{SpanInfo: s.SpanInfo, Left: s.Left, Right: s.Right})
 	case *ast.IncrementStmt:
 		targetType := c.checkExpr(s.Target)
-		if !isNumeric(targetType) {
+		if !isNumeric(targetType) && !isPointerType(targetType) {
 			c.report(s.Target.Span(), "increment operator requires numeric operand",
 				fmt.Sprintf("use a numeric variable (int or float), got %s", c.checkExpr(s.Target)))
 		}
@@ -1179,8 +1183,13 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			c.checkIntLiteral(lit, true, "int")
 			return "int"
 		}
+		if e.Op == "&" {
+			return c.checkAddressOf(e)
+		}
 		operand := c.checkExpr(e.Expr)
 		switch e.Op {
+		case "*":
+			return c.checkDeref(e, operand)
 		case "!":
 			if operand != typeError && !c.typesEqual(operand, "bool") {
 				c.report(e.Expr.Span(), fmt.Sprintf("operator ! not defined on %s", operand), "use a boolean expression")
@@ -1203,6 +1212,9 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.BinaryExpr:
 		return c.checkBinaryExpr(e)
 	case *ast.CallExpr:
+		if t, ok := c.checkSizeof(e); ok {
+			return t
+		}
 		t := c.checkCallExpr(e)
 		if t != typeError && t != typeInfer {
 			e.ResultType = t
@@ -1211,6 +1223,12 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.IndexExpr:
 		targetType := c.checkExpr(e.Target)
 		indexType := c.checkExpr(e.Index)
+		if elem, ok := pointeeType(targetType); ok {
+			if indexType != typeError && !isOffsetType(indexType) {
+				c.report(e.Index.Span(), fmt.Sprintf("pointer index must be int or long, got %s", indexType), "use an integer index")
+			}
+			return elem
+		}
 		if elem, ok := arrayElementType(targetType); ok {
 			if indexType != typeError && !c.typesEqual(indexType, "int") {
 				c.report(e.Index.Span(), fmt.Sprintf("array index must be int, got %s", indexType), "use an integer index")
@@ -1232,6 +1250,14 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			return enumType
 		}
 		targetType := c.checkExpr(e.Target)
+		if c.memberTargetTypes == nil {
+			c.memberTargetTypes = make(map[*ast.MemberExpr]string)
+		}
+		c.memberTargetTypes[e] = targetType
+		// p.field on a pointer to a struct reads through the pointer.
+		if pt, ok := pointeeType(targetType); ok && c.isStructTypeName(pt) {
+			targetType = pt
+		}
 
 		// Handle array method access (e.g., x.len)
 		if strings.HasPrefix(targetType, "[]<") || strings.HasPrefix(targetType, "array<") {
@@ -1655,6 +1681,9 @@ func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
 	if leftType == typeError || rightType == typeError {
 		return typeError
 	}
+	if t, ok := c.checkPointerBinary(expr, leftType, rightType); ok {
+		return t
+	}
 
 	// "..." + e appends the member's name.
 	if expr.Op == "+" && leftType == "string" && c.isEnumType(rightType) {
@@ -1941,16 +1970,23 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 	if ident, ok := expr.Callee.(*ast.IdentifierExpr); ok {
 		qualifiedName = ident.Name
 	} else if member, ok := expr.Callee.(*ast.MemberExpr); ok {
-		// Handle array method calls like x.len() where x is an array
-		targetType := c.checkExpr(member.Target)
+		// Handle array method calls like x.len() where x is an array. The
+		// callee, and so its target, was already checked above.
+		targetType, checked := c.memberTargetTypes[member]
+		if !checked {
+			targetType = c.checkExpr(member.Target)
+		}
 		if strings.HasPrefix(targetType, "[]<") || strings.HasPrefix(targetType, "array<") {
 			// This is an array method call
 			if member.Member == "len" && len(expr.Args) == 0 {
 				// x.len() - array length method
 				return "int"
 			}
-			c.report(expr.Span(), fmt.Sprintf("array type %s has no method %q", targetType, member.Member),
-				"available methods: len()")
+			// Checking the callee already reported members other than len.
+			if member.Member == "len" {
+				c.report(expr.Span(), fmt.Sprintf("array method len takes no arguments, got %d", len(expr.Args)),
+					"call it as len()")
+			}
 			return typeError
 		}
 
@@ -2088,7 +2124,9 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 		targetType := c.checkExpr(idx.Target)
 		c.checkExpr(idx.Index)
 		elemType := typeInfer
-		if elem, isArray := arrayElementType(targetType); isArray {
+		if elem, isPtr := pointeeType(targetType); isPtr {
+			elemType = elem
+		} else if elem, isArray := arrayElementType(targetType); isArray {
 			elemType = elem
 		} else if _, valueType, isMap := mapTypes(targetType); isMap {
 			elemType = valueType
@@ -2102,6 +2140,15 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 	if m, ok := expr.Left.(*ast.MemberExpr); ok {
 		fieldType := c.checkExpr(m)
 		return c.checkExprExpecting(&expr.Right, fieldType)
+	}
+	if u, ok := expr.Left.(*ast.UnaryExpr); ok && u.Op == "*" {
+		// *p = v stores through the pointer.
+		target := c.checkExpr(u)
+		rhs := c.checkExprExpecting(&expr.Right, target)
+		if target != typeError && rhs != typeError && !c.isAssignable(rhs, target) {
+			c.report(expr.Right.Span(), fmt.Sprintf("type mismatch: cannot store %s through %s", rhs, "*"+target), fmt.Sprintf("convert the value to %s", target))
+		}
+		return target
 	}
 
 	ident, ok := expr.Left.(*ast.IdentifierExpr)
@@ -2272,8 +2319,8 @@ func (c *Checker) checkTypeExpr(t *ast.TypeExpr) string {
 			}
 			return "*" + buildGeneric(baseType, args)
 		}
-		// Check if the base type is known
-		if _, ok := c.knownTypes[baseType]; !ok {
+		// Check if the base type is known (**T: a pointer to *T)
+		if _, ok := c.knownTypes[strings.TrimLeft(baseType, "*")]; !ok {
 			c.report(t.Span(), fmt.Sprintf("unknown type %q", baseType), "import or declare the type before use")
 		}
 		return "*" + baseType
@@ -2941,6 +2988,13 @@ func canCastBetweenTypes(from, to string) bool {
 		return true
 	}
 	if strings.HasPrefix(from, "*") && strings.HasPrefix(to, "*") {
+		return true
+	}
+	// Addresses: (*T)n from an integer, (long)p back (int would truncate).
+	if (from == "int" || from == "long") && strings.HasPrefix(to, "*") {
+		return true
+	}
+	if strings.HasPrefix(from, "*") && to == "long" {
 		return true
 	}
 	return false
