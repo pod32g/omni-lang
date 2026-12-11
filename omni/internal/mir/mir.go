@@ -18,7 +18,30 @@ func (v ValueID) String() string {
 
 // Module contains the MIR for an OmniLang compilation unit.
 type Module struct {
+	Globals   []Global
 	Functions []*Function
+}
+
+// Global is a module-level variable. Functions access it only through the
+// `global.load` and `global.store` instructions, whose first operand is a
+// literal holding the global's Name.
+type Global struct {
+	Name    string
+	Type    string
+	Mutable bool // `var` (true) or `let` (false)
+	// Init is the initial value as a const literal of Type (e.g. "42", "-1",
+	// "true", "1.5", "\"text\""), or "" for the type's zero value.
+	Init string
+}
+
+// FindGlobal returns the global with the given name.
+func (m *Module) FindGlobal(name string) (Global, bool) {
+	for _, g := range m.Globals {
+		if g.Name == name {
+			return g, true
+		}
+	}
+	return Global{}, false
 }
 
 // Function represents a lowered function in SSA form.

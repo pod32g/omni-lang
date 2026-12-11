@@ -1,0 +1,39 @@
+import std
+
+let LIMIT:int = 5
+let NEG:long = (long)-7
+let SCALE:float = (float)3
+let NAME:string = "omni"
+var counter:int = 0
+var total:long = (long)100
+var flag:bool = false
+var label:string = "start"
+
+func bump():int {
+    counter = counter + 1
+    return counter
+}
+
+func add_total(v:long) {
+    total = total + v
+}
+
+func main():int {
+    var i:int = 0
+    while i < LIMIT {
+        bump()
+        i++
+    }
+    counter++
+    add_total(NEG)
+    flag = counter > LIMIT
+    label = NAME
+    std.io.println(counter)
+    std.io.println((int)total)
+    std.io.println(flag)
+    std.io.println(label)
+    std.io.println(SCALE * 2.0)
+    let counter:int = 42
+    std.io.println(counter)
+    return 0
+}

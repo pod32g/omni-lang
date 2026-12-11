@@ -77,3 +77,76 @@ func g(a:bool):bool {
 		t.Fatalf("unexpected branch structure:\n%s", text)
 	}
 }
+
+func TestGlobalsLowering(t *testing.T) {
+	m := mustLower(t, `
+let LIMIT:int = 0x10
+let NEG:long = (long)-7
+let RATIO:float = 2
+let NAME:string = "omni"
+var counter:int = -1
+var on:bool = true
+
+func step():int {
+    counter = counter + LIMIT
+    counter++
+    on = false
+    return counter
+}
+
+func shadow():int {
+    let counter:int = 3
+    return counter
+}
+`)
+	want := []mir.Global{
+		{Name: "LIMIT", Type: "int", Init: "16"},
+		{Name: "NEG", Type: "long", Init: "-7"},
+		{Name: "RATIO", Type: "float", Init: "2.0"},
+		{Name: "NAME", Type: "string", Init: `"omni"`},
+		{Name: "counter", Type: "int", Mutable: true, Init: "-1"},
+		{Name: "on", Type: "bool", Mutable: true, Init: "true"},
+	}
+	if len(m.Globals) != len(want) {
+		t.Fatalf("globals = %+v", m.Globals)
+	}
+	for i, g := range want {
+		if m.Globals[i] != g {
+			t.Errorf("global %d = %+v, want %+v", i, m.Globals[i], g)
+		}
+	}
+	text := printer.Format(m)
+	for _, s := range []string{
+		"global let @LIMIT:int = 16",
+		"%0 = global.load.int @counter",
+		"%1 = global.load.int @LIMIT",
+		"global.store.int @counter, %2",
+		"global.store.bool @on, %",
+	} {
+		if !strings.Contains(text, s) {
+			t.Errorf("MIR lacks %q:\n%s", s, text)
+		}
+	}
+	// A local shadows the global: no global access in shadow().
+	for _, b := range findFunc(m, "shadow").Blocks {
+		for _, inst := range b.Instructions {
+			if strings.HasPrefix(inst.Op, "global.") {
+				t.Errorf("shadowed global accessed: %+v", inst)
+			}
+		}
+	}
+}
+
+func TestGlobalInitializerMustBeConstant(t *testing.T) {
+	for _, src := range []string{
+		"func f():int => 3\nlet X:int = f()",
+		"let X:int = 1 + 2",
+		"var A:int = 1\nlet B:int = A",
+		"let S:string = \"a\" + \"b\"",
+	} {
+		_, err := lower(t, src)
+		if err == nil || !strings.Contains(err.Error(), "must be a constant expression") {
+			t.Errorf("%q: got %v", src, err)
+		}
+	}
+}

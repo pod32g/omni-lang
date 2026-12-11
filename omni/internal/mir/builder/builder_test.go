@@ -188,7 +188,7 @@ func TestBuildModuleWithLet(t *testing.T) {
 	letDecl := &ast.LetDecl{
 		Name:  "y",
 		Type:  &ast.TypeExpr{Name: "string"},
-		Value: &ast.LiteralExpr{Kind: ast.LiteralString, Value: "hello"},
+		Value: &ast.LiteralExpr{Kind: ast.LiteralString, Value: `"hello"`}, // the lexer keeps the quotes
 	}
 
 	module := &ast.Module{
@@ -208,6 +208,9 @@ func TestBuildModuleWithLet(t *testing.T) {
 	// Should have no functions but should process let
 	if len(result.Functions) != 0 {
 		t.Errorf("Expected 0 functions, got %d", len(result.Functions))
+	}
+	if len(result.Globals) != 1 || result.Globals[0].Name != "y" || result.Globals[0].Mutable {
+		t.Errorf("Expected immutable global y, got %+v", result.Globals)
 	}
 }
 

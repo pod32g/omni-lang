@@ -13,7 +13,8 @@ passes `internal/passes/{constfold,cfgopt,passes}.go`.
 ## 1. Data model
 
 ```
-Module      { Functions []*Function }
+Module      { Globals []Global; Functions []*Function }
+Global      { Name, Type string; Mutable bool; Init string }
 Function    { Name, ReturnType string; Params []Param; Blocks []*BasicBlock; Extern bool }
 Param       { Name, Type string; ID ValueID }
 BasicBlock  { Name string; Instructions []Instruction; Terminator Terminator }
@@ -38,7 +39,9 @@ Operand     { Kind (Value|Literal); Value ValueID; Literal, Type string }
 * `Extern` functions (C-ABI declarations) have no blocks and are skipped by all
   passes; calls to them are ordinary side-effecting calls.
 
-Textual form (printer): `%id = op.type operands`, value operands as `%n`,
+Textual form (printer): globals first, as
+`global var @counter:int = 0` (`let` for immutable, `<zero>` when Init is
+empty); then `%id = op.type operands`, value operands as `%n`,
 literals as `lit:type` (or bare `lit` when untyped), e.g.
 `%3 = cmp.lt.bool %2, %0`, `ret %16`, `cbr %7, then_3, merge_4`.
 
@@ -127,6 +130,8 @@ is the instruction's `Type`.
 | `index` | v array/map, v index/key | |
 | `index.assign` | v array/map, v index, v value | in-place element store |
 | `await` | v promise | result type = `T` of `Promise<T>` |
+| `global.load` | lit global name | reads a module global; printed `global.load.int @name`; type = the global's type |
+| `global.store` | lit global name, v value | writes a `var` global; no result (`ID` = invalid); printed `global.store.int @name, %v` |
 | `throw` | v value | not a terminator |
 
 Accepted by the verifier and backends but never emitted by the builder: `phi`,
@@ -191,6 +196,38 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
     times; the builder lowers a name once if the bodies are identical and
     reports an error otherwise.
 
+## 5a. Global variables
+
+Top-level `let` / `var` declarations become `Module.Globals` (they used to be
+ignored, so any use failed with "assignment to undefined variable").
+
+* **Initialisers must be constant expressions**, checked by the builder with a
+  positioned error ("initializer of global let X: must be a constant
+  expression ..."): an int/long/byte, bool, float/double or string literal;
+  unary minus on a numeric literal; a cast of one of those to a numeric type
+  (`(long)-7`, `(float)3`). An integer literal may initialise a float global.
+  `Init` holds the value as a const literal of the global's type (integers in
+  decimal, e.g. `0x10` → `16`, `(float)3` → `3.0`). Allowed types: int, long,
+  byte, bool, float, double, string. Because initialisers are constants there
+  is no initialisation order or static-constructor code.
+* **Access**: an identifier not bound in the function's scope that names a
+  global lowers to `global.load`; assignment and `++`/`--` lower to
+  load/compute/`global.store`. Locals and parameters shadow globals. Storing
+  to a `let` global is rejected by the checker ("cannot assign to immutable
+  variable") and again by the builder and verifier.
+* **Optimisation**: loads and stores are treated as side-effecting. They are
+  never folded, propagated or removed (another function may have stored to the
+  global, and calls are opaque).
+* **Backends**: the VM keeps one global store per `Execute` (shared by async
+  goroutines, mutex-protected), initialised from `Init` or the type's zero
+  value. The freestanding emitter (`internal/backend/cfree`) emits
+  `static [const] T omni_g_<name> = <init>;` (strings as
+  `static const char* [const]`); the `omni_g_` prefix is reserved, so globals
+  cannot clash with function symbols, and they are not exported. The hosted C
+  backend does not implement globals yet and fails with "global variables are
+  not supported by the C backend yet". JSON output gains an optional
+  `globals` array.
+
 ## 6. Types
 
 Operand `Type` fields are copied from the producer. They are best-effort:
@@ -219,7 +256,10 @@ For each non-extern function:
    definition comes after it, otherwise the defining block dominates the
    using block (dominators: Cooper–Harvey–Kennedy iterative algorithm over
    reverse post-order). Uses in unreachable blocks only need to be defined;
-8. phis come first in their block, have `(value, block)` pairs, list each
+8. globals have unique names, a type and an initialiser that parses as a
+   literal of that type; `global.load`/`global.store` name an existing global,
+   carry its exact type, and stores only target `var` globals;
+9. phis come first in their block, have `(value, block)` pairs, list each
    predecessor exactly once and nothing else, and each incoming value
    dominates the end of its predecessor.
 

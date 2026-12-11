@@ -22,6 +22,9 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 	}
 	mb.collectFunctionSignatures(mod)
 	mb.collectStructDefinitions(mod)
+	if err := mb.collectGlobals(mod); err != nil {
+		return nil, err
+	}
 
 	built := make(map[string]*ast.FuncDecl)
 	for _, decl := range mod.Decls {
@@ -56,6 +59,7 @@ type moduleBuilder struct {
 	signatures   map[string]FunctionSignature
 	lambdas      []*mir.Function              // Collect lambda functions
 	lambdaCount  int                          // Counter for module-unique lambda names
+	globals      map[string]mir.Global        // module-level let/var by name
 	structFields map[string]map[string]string // struct type name -> field name -> field type
 }
 
@@ -291,6 +295,17 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 	case *ast.IdentifierExpr:
 		// Simple variable assignment: x = value
 		sym, exists := fb.env[target.Name]
+		if g, isGlobal := fb.mb.globals[target.Name]; !exists && isGlobal {
+			if !g.Mutable {
+				return mirValue{}, fmt.Errorf("mir builder: cannot assign to immutable global %q", target.Name)
+			}
+			rhs, err := fb.lowerExpr(right)
+			if err != nil {
+				return mirValue{}, err
+			}
+			fb.emitGlobalStore(g, rhs)
+			return rhs, nil
+		}
 		if !exists {
 			return mirValue{}, fmt.Errorf("mir builder: assignment to undefined variable %q", target.Name)
 		}
@@ -942,6 +957,16 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 	}
 
 	sym, exists := fb.env[target.Name]
+	var global *mir.Global
+	if g, isGlobal := fb.mb.globals[target.Name]; !exists && isGlobal {
+		if !g.Mutable {
+			return fmt.Errorf("mir builder: cannot increment immutable global %q", target.Name)
+		}
+		// Increment a global through a load / add / store sequence.
+		global = &g
+		loaded := fb.emitGlobalLoad(g)
+		sym, exists = symbol{Value: loaded.ID, Type: g.Type, Mutable: true}, true
+	}
 	if !exists {
 		return fmt.Errorf("mir builder: increment of undefined variable %q", target.Name)
 	}
@@ -950,14 +975,19 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 		return fmt.Errorf("mir builder: cannot increment immutable variable %q", target.Name)
 	}
 
-	// Create constant 1
+	// Create constant 1 (of the variable's integer type, so the add/sub
+	// operands agree; non-integer types keep the historical int constant).
+	oneType := "int"
+	if sym.Type == "long" || sym.Type == "byte" {
+		oneType = sym.Type
+	}
 	const1 := fb.fn.NextValue()
 	constInst := mir.Instruction{
 		ID:   const1,
 		Op:   "const",
-		Type: "int",
+		Type: oneType,
 		Operands: []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
+			{Kind: mir.OperandLiteral, Literal: "1", Type: oneType},
 		},
 	}
 	fb.block.Instructions = append(fb.block.Instructions, constInst)
@@ -980,14 +1010,41 @@ func (fb *functionBuilder) lowerIncrementStmt(stmt *ast.IncrementStmt) error {
 		Type: sym.Type,
 		Operands: []mir.Operand{
 			valueOperand(sym.Value, sym.Type),
-			valueOperand(const1, "int"),
+			valueOperand(const1, oneType),
 		},
 	}
 	fb.block.Instructions = append(fb.block.Instructions, incInst)
 
+	if global != nil {
+		fb.emitGlobalStore(*global, mirValue{ID: id, Type: sym.Type})
+		return nil
+	}
 	// Overwrite the variable's register (the variable keeps its register).
 	fb.emitAssign(sym, mirValue{ID: id, Type: sym.Type})
 	return nil
+}
+
+func (fb *functionBuilder) emitGlobalLoad(g mir.Global) mirValue {
+	id := fb.fn.NextValue()
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:       id,
+		Op:       "global.load",
+		Type:     g.Type,
+		Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: g.Name}},
+	})
+	return mirValue{ID: id, Type: g.Type}
+}
+
+func (fb *functionBuilder) emitGlobalStore(g mir.Global, value mirValue) {
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:   mir.InvalidValue,
+		Op:   "global.store",
+		Type: g.Type,
+		Operands: []mir.Operand{
+			{Kind: mir.OperandLiteral, Literal: g.Name},
+			valueOperand(value.ID, value.Type),
+		},
+	})
 }
 
 // emitAssign overwrites the register of a mutable variable with value. The
@@ -1064,6 +1121,9 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 	case *ast.IdentifierExpr:
 		sym, ok := fb.env[e.Name]
 		if !ok {
+			if g, isGlobal := fb.mb.globals[e.Name]; isGlobal {
+				return fb.emitGlobalLoad(g), nil
+			}
 			// Check if this is a function reference
 			// First try the exact name
 			if sig, exists := fb.sigs[e.Name]; exists {

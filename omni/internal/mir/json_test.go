@@ -2,6 +2,7 @@ package mir
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -326,5 +327,29 @@ func TestToJSONTerminatorOperands(t *testing.T) {
 
 	if op.Literal == nil || *op.Literal != "0" {
 		t.Errorf("Terminator operand literal = %v, expected %q", op.Literal, "0")
+	}
+}
+
+func TestToJSONGlobals(t *testing.T) {
+	empty, err := (&Module{}).ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), "globals") {
+		t.Errorf("modules without globals must keep the old JSON shape: %s", empty)
+	}
+	m := &Module{Globals: []Global{{Name: "n", Type: "int", Mutable: true, Init: "3"}}}
+	out, err := m.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"globals":[{"name":"n","type":"int","mutable":true,"init":"3"}]`) {
+		t.Errorf("unexpected JSON: %s", out)
+	}
+	if g, ok := m.FindGlobal("n"); !ok || g.Init != "3" {
+		t.Errorf("FindGlobal: %+v %v", g, ok)
+	}
+	if _, ok := m.FindGlobal("missing"); ok {
+		t.Error("FindGlobal found a missing global")
 	}
 }
