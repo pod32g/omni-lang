@@ -434,6 +434,35 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		}
 	}
 
+	// `%r = assign %t, %v` stores into the variable %t; %r is the variable
+	// after the store. Alias every assign result to its root variable before
+	// emitting any block: aliasing while emitting (see case "assign") only
+	// affects blocks emitted later, so a use in a block that precedes the
+	// assign in emission order would read an uninitialized C variable.
+	assignTarget := make(map[mir.ValueID]mir.ValueID)
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Instructions {
+			if inst.Op == "assign" && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 && inst.Operands[0].Kind == mir.OperandValue {
+				assignTarget[inst.ID] = inst.Operands[0].Value
+			}
+		}
+	}
+	for id := range assignTarget {
+		root := id
+		for steps := 0; steps <= len(assignTarget); steps++ {
+			next, ok := assignTarget[root]
+			if !ok {
+				break
+			}
+			root = next
+		}
+		if name, ok := g.variables[root]; ok {
+			g.variables[id] = name
+		} else {
+			g.variables[id] = fmt.Sprintf("v%d", int(root))
+		}
+	}
+
 	// Collect all variables that need to be declared
 	allVariables := make(map[mir.ValueID]string)
 	// Build a map from ValueID to Instruction for O(1) lookups (optimization: O(N) instead of O(N²))
