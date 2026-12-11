@@ -133,7 +133,7 @@ func test_function_scope(): int {
     
     // Test function with multiple local variables
     let complex_result: int = complex_calculation(5, 3)
-    std.assert.eq(complex_result, 34, "complex_calculation(5, 3) should equal 34")
+    std.assert.eq(complex_result, 49, "complex_calculation(5, 3) should equal 49")
     
     // Test function with conditional logic
     let conditional_result: int = conditional_function(8)

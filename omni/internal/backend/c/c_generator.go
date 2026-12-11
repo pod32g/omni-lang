@@ -5359,12 +5359,13 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"os.is_dir":       "omni_is_dir",
 
 		// Testing functions
-		"std.test.start": "omni_test_start",
-		"std.test.end":   "omni_test_end",
-		"std.assert":     "omni_assert",
-		"std.assert_eq":  "omni_assert_eq_int", // Note: type-specific versions exist
-		"test.start":     "omni_test_start",
-		"test.end":       "omni_test_end",
+		"std.test.start":   "omni_test_start",
+		"std.test.end":     "omni_test_end",
+		"std.test.summary": "omni_test_summary",
+		"std.assert":       "omni_assert",
+		"std.assert_eq":    "omni_assert_eq_int", // Note: type-specific versions exist
+		"test.start":       "omni_test_start",
+		"test.end":         "omni_test_end",
 
 		// String validation functions
 		"std.string.is_alpha": "omni_string_is_alpha",
@@ -5749,6 +5750,7 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.log.set_level":        true,
 		"std.test.start":           true,
 		"std.test.end":             true,
+		"std.test.summary":         true,
 		"std.assert":               true,
 		"test.start":               true,
 		"test.end":                 true,

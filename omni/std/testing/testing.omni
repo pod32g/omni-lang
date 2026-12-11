@@ -1,89 +1,161 @@
 // std.testing - Lightweight testing helpers for OmniLang
+//
+// A Suite counts tests and failures; every check prints
+//
+//   Running test: <name>
+//   ✓ <name> PASSED            or   ✗ <name> FAILED
+//                                     <message>   (indented, if not empty)
+//
+// and summary() prints "Test Summary: T total, P passed, F failed".
+//
+// The VM implements these functions as intrinsics. Compiled programs run the
+// OmniLang bodies below, which produce the same output. The counters live in
+// an array so that every copy of a Suite (structs are values) shares them,
+// like the VM's suite registry does.
+
+import std
 
 struct Suite {
     id:int
+    counts:array<int>
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func suite():Suite {
-    // intrinsic
-    return Suite{ id: 0 }
+    return Suite{id: 1, counts: [0, 0]}
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
+// _record prints the result of one check and counts it.
+func _record(state:Suite, name:string, passed:bool, message:string):Suite {
+    std.io.println("Running test: " + name)
+    if passed {
+        std.io.println("✓ " + name + " PASSED")
+    } else {
+        std.io.println("✗ " + name + " FAILED")
+        if message != "" {
+            std.io.println("  " + message)
+        }
+        state.counts[1] = state.counts[1] + 1
+    }
+    state.counts[0] = state.counts[0] + 1
+    return state
+}
+
+// _quote quotes s like Go's %q for the common escapes.
+func _quote(s:string):string {
+    var q:string = std.string.replace_all(s, "\\", "\\\\")
+    q = std.string.replace_all(q, "\"", "\\\"")
+    q = std.string.replace_all(q, "\n", "\\n")
+    q = std.string.replace_all(q, "\t", "\\t")
+    q = std.string.replace_all(q, "\r", "\\r")
+    return "\"" + q + "\""
+}
+
+// _pow10 returns 10^n for n >= 0.
+func _pow10(n:int):float {
+    var p:float = 1.0
+    for i:int = 0; i < n; i++ {
+        p = p * 10.0
+    }
+    return p
+}
+
+// _fixed formats v with precision digits after the decimal point, rounding
+// half away from zero (like printf's %.Nf for values that are not exact
+// halves).
+func _fixed(v:float, precision:int):string {
+    if v != v {
+        return "NaN"
+    }
+    var x:float = v
+    var sign:string = ""
+    if v < 0.0 {
+        x = 0.0 - v
+        sign = "-"
+    }
+    let scale:float = _pow10(precision)
+    let scaled:float = x * scale + 0.5
+    if scaled >= 9.0e18 {
+        // Out of the exact integer range: fall back to the default format.
+        return std.float_to_string(v)
+    }
+    let n:long = (long)scaled
+    let unit:long = (long)scale
+    let whole:long = n / unit
+    var frac:string = "" + (n % unit)
+    while std.string.length(frac) < precision {
+        frac = "0" + frac
+    }
+    if precision == 0 {
+        return sign + whole
+    }
+    return sign + whole + "." + frac
+}
+
+func _equal_float(state:Suite, name:string, expected:float, actual:float, precision:int):Suite {
+    var p:int = precision
+    if p < 0 {
+        p = 6
+    }
+    var diff:float = expected - actual
+    if diff < 0.0 {
+        diff = 0.0 - diff
+    }
+    let passed:bool = diff <= 1.0 / _pow10(p)
+    return _record(state, name, passed, "expected " + _fixed(expected, p) + ", got " + _fixed(actual, p))
+}
+
 func expect(state:Suite, name:string, condition:bool, message:string):Suite {
-    // intrinsic
-    return state
+    return _record(state, name, condition, message)
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func pass(state:Suite, name:string):Suite {
-    // intrinsic
-    return state
+    return _record(state, name, true, "")
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func fail(state:Suite, name:string, message:string):Suite {
-    // intrinsic
-    return state
+    return _record(state, name, false, message)
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_int(state:Suite, name:string, expected:int, actual:int):Suite {
-    // intrinsic
-    return state
+    return _record(state, name, expected == actual, "expected " + expected + ", got " + actual)
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_bool(state:Suite, name:string, expected:bool, actual:bool):Suite {
-    // intrinsic
-    return state
+    return _record(state, name, expected == actual, "expected " + expected + ", got " + actual)
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_string(state:Suite, name:string, expected:string, actual:string):Suite {
-    // intrinsic
-    return state
+    return _record(state, name, expected == actual, "expected " + _quote(expected) + ", got " + _quote(actual))
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_float(state:Suite, name:string, expected:float, actual:float):Suite {
-    // intrinsic
-    return state
+    return _equal_float(state, name, expected, actual, 6)
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func equal_float_precision(state:Suite, name:string, expected:float, actual:float, precision:int):Suite {
-    // intrinsic
-    return state
+    return _equal_float(state, name, expected, actual, precision)
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func total(state:Suite):int {
-    // intrinsic
-    return 0
+    return state.counts[0]
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func failures(state:Suite):int {
-    // intrinsic
-    return 0
+    return state.counts[1]
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func summary(state:Suite):int {
-    // intrinsic
-    return 0
+    let t:int = state.counts[0]
+    let f:int = state.counts[1]
+    std.io.println("")
+    std.io.println("Test Summary: " + t + " total, " + (t - f) + " passed, " + f + " failed")
+    return f
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func passed(state:Suite):bool {
-    // intrinsic
-    return false
+    return state.counts[1] == 0
 }
 
-// @unimplemented(c): the std.testing suite runs on the VM (omnir --test)
 func exit(state:Suite) {
-    // intrinsic
+    std.os.exit(state.counts[1])
 }
-

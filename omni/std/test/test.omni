@@ -8,7 +8,6 @@ func end(name:string, passed:bool) {
     // intrinsic
 }
 
-// @unimplemented(c): the std.test suite runs on the VM (omnir --test)
 func summary():int {
     // intrinsic
     return 0

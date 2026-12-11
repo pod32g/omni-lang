@@ -155,9 +155,9 @@ func TestMIRRegressions(t *testing.T) {
 // optEquivalencePrograms run identically at O0 and O2 on both backends. The
 // list is curated from the examples/tests corpus: programs that compile, run
 // deterministically without input and do not hit undefined behaviour in the
-// C backend (std.testing summaries and examples/unit_tests_array.omni read
-// uninitialised C variables, so their output changes with any code layout
-// change, including -O for the C compiler alone).
+// C backend (examples/unit_tests_array.omni used to read uninitialised C
+// variables, so its output changed with any code layout change, including -O
+// for the C compiler alone).
 var optEquivalencePrograms = []string{
 	"../../examples/advanced_types_demo.omni",
 	"../../examples/array_demo.omni",

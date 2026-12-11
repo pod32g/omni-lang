@@ -24,7 +24,7 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 | Backend | runtime | omnilang | stub | unimplemented | missing |
 |---|---|---|---|---|---|
 | VM (omnir) | 163 | 148 | 0 | 109 | 0 |
-| C (omnic) | 229 | 101 | 0 | 90 | 0 |
+| C (omnic) | 230 | 115 | 0 | 75 | 0 |
 
 ## std
 
@@ -387,26 +387,26 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 |---|---|---|---|---|
 | `start` | `(name:string):void` | runtime | runtime `omni_test_start` |  |
 | `end` | `(name:string, passed:bool):void` | runtime | runtime `omni_test_end` |  |
-| `summary` | `():int` | runtime | unimplemented | the std.test suite runs on the VM (omnir --test) |
+| `summary` | `():int` | runtime | runtime `omni_test_summary` |  |
 
 ## std.testing
 
 | Function | Signature | VM | C | Notes |
 |---|---|---|---|---|
-| `suite` | `():Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) |
-| `expect` | `(state:Suite, name:string, condition:bool, message:string):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `pass` | `(state:Suite, name:string):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `fail` | `(state:Suite, name:string, message:string):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `equal_int` | `(state:Suite, name:string, expected:int, actual:int):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `equal_bool` | `(state:Suite, name:string, expected:bool, actual:bool):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `equal_string` | `(state:Suite, name:string, expected:string, actual:string):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `equal_float` | `(state:Suite, name:string, expected:float, actual:float):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `equal_float_precision` | `(state:Suite, name:string, expected:float, actual:float, precision:int):Suite` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `total` | `(state:Suite):int` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `failures` | `(state:Suite):int` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `summary` | `(state:Suite):int` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `passed` | `(state:Suite):bool` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
-| `exit` | `(state:Suite):void` | runtime | unimplemented | the std.testing suite runs on the VM (omnir --test) not probed (argument types) |
+| `suite` | `():Suite` | runtime | omnilang |  |
+| `expect` | `(state:Suite, name:string, condition:bool, message:string):Suite` | runtime | omnilang | not probed (argument types) |
+| `pass` | `(state:Suite, name:string):Suite` | runtime | omnilang | not probed (argument types) |
+| `fail` | `(state:Suite, name:string, message:string):Suite` | runtime | omnilang | not probed (argument types) |
+| `equal_int` | `(state:Suite, name:string, expected:int, actual:int):Suite` | runtime | omnilang | not probed (argument types) |
+| `equal_bool` | `(state:Suite, name:string, expected:bool, actual:bool):Suite` | runtime | omnilang | not probed (argument types) |
+| `equal_string` | `(state:Suite, name:string, expected:string, actual:string):Suite` | runtime | omnilang | not probed (argument types) |
+| `equal_float` | `(state:Suite, name:string, expected:float, actual:float):Suite` | runtime | omnilang | not probed (argument types) |
+| `equal_float_precision` | `(state:Suite, name:string, expected:float, actual:float, precision:int):Suite` | runtime | omnilang | not probed (argument types) |
+| `total` | `(state:Suite):int` | runtime | omnilang | not probed (argument types) |
+| `failures` | `(state:Suite):int` | runtime | omnilang | not probed (argument types) |
+| `summary` | `(state:Suite):int` | runtime | omnilang | not probed (argument types) |
+| `passed` | `(state:Suite):bool` | runtime | omnilang | not probed (argument types) |
+| `exit` | `(state:Suite):void` | runtime | omnilang | not probed (argument types) |
 
 ## std.time
 
