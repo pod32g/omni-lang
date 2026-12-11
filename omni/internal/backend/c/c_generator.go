@@ -177,11 +177,10 @@ func (g *CGenerator) generate() (string, error) {
 		return "", fmt.Errorf("code generation errors:\n%s", strings.Join(hardErrors, "\n"))
 	}
 
-	// Apply optimizations
-	code := g.output.String()
-	optimizedCode := OptimizeC(code, g.optLevel)
-
-	return optimizedCode, nil
+	// Optimisation is left to MIR passes and the C compiler. A regex-based
+	// rewrite of the C text used to run here; it rewrote string literals
+	// ("a / 2" -> "a >> 1") and turned signed division into shifts.
+	return g.output.String(), nil
 }
 
 // GenerateSourceMap generates a source map for debugging
