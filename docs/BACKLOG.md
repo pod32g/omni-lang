@@ -1,0 +1,63 @@
+# Engineering backlog
+
+Living document; update when a task changes state. Priorities: P0 = trust
+(correctness, reproducibility), P1 = native/systems capability, P2 = language
+maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
+
+## P0: trust
+
+| Task | Status | Evidence / tests | Risks / notes |
+|---|---|---|---|
+| Untrack 49 committed executables | done (`b043e84`) | `git ls-files` contains no Mach-O/ELF outside vendor | — |
+| Deterministic C output | done (`97cca10`) | 4 builds of every example/e2e program hash identically; `TestEmitCIsDeterministic` | — |
+| CLI flags after the input file | done (`97cca10`) | `cmd/omnic/args_test.go` | — |
+| MIR builder: branch-local assign results read after the branch | in progress (MIR stream) | repro: `var t=7; if n>0 {t=t+1}; return t`; `bench/programs/collatz.omni` | root cause of the disabled constant folding |
+| MIR builder: `var b = a` aliases `a` | in progress (MIR stream) | wrong output on VM and C | — |
+| MIR verifier with dominance / def-use | in progress (MIR stream) | — | must accept the mutable-register form |
+| Numeric semantics spec and backend parity (int32 wrap, div/mod, shifts, float printing) | in progress (semantics stream) | `docs/spec/semantics.md` | VM used 64-bit int |
+| Remove `OmniLang program result:` output; exit status = main's return value | in progress (semantics stream) | — | e2e harness depends on it |
+| `long`/`byte`/`char` mapped to `omni_struct_t*` in the hosted C backend | in progress (semantics stream) | `extern func labs(x:long):long` fails to compile | — |
+| `&&`/`\|\|` short-circuit | todo (verify) | MIR shows eager `and.bool` | builder change |
+| Lexer/parser/checker crash-freedom (fuzzing) | in progress (frontend stream) | — | — |
+| Executable size: 7.7 MB coverage table in the data segment | done (`e2e2b07`) | hello world 7.97 MB → 164 KB | — |
+| Cranelift placeholder output reported as success | done (`e2e2b07`) | `TestDarwinBridgeReportsUnavailable` | — |
+
+## P1: native and systems capability
+
+| Task | Status | Evidence / tests | Notes |
+|---|---|---|---|
+| `extern func` (C ABI) | done (`e0cee3f`) | `internal/parser/extern_test.go`, freestanding tests | hosted C can call libc |
+| Typed integer literals in casts (`(long)5000000000`) | done (`e0cee3f`) | `internal/types/intlit_test.go` | contextual typing still todo (P2) |
+| `-target`, `-freestanding`, `-emit c/obj/asm` | done (`cb6bf00`) | `tests/freestanding` | hosted cross-targets rejected with a diagnostic |
+| Freestanding C emitter (`cfree`) | done (`cb6bf00`) | ELF inspection, diagnostics tests | ADR-003 |
+| `core.mem` intrinsics | done (`cb6bf00`) | QEMU demo VGA/heap checks | volatile only |
+| QEMU bare-metal demo (serial, MMIO, allocator, asm↔Omni ABI) | done (`cb6bf00`) | `TestBootInQEMU`, `run.sh` at O0–Os | Multiboot1 + ELF32 rewrap |
+| Global variables (all backends) | todo | `let`/`var` at top level fail in the MIR builder ("assignment to undefined variable") | needs MIR globals; constant initializers first |
+| Structs in freestanding (by-value, C layout) | todo | — | hosted structs are runtime objects (`omni_struct_t*`) |
+| Typed pointers + dereference (`*T`, `&x`) | todo | — | would replace most `core.mem` use |
+| Fixed-width integer types (`i8`..`u64`) | todo | — | only int/long/byte exist |
+| AArch64 bare-metal boot test (QEMU virt) | todo | objects are generated and inspected | — |
+| Cache the compiled runtime object (compile time) | todo | runtime C is recompiled per program | after semantics stream merges |
+| Cranelift backend | deprioritized (ADR-003) | placeholder | revisit after MIR is sound |
+
+## P2: language maturity
+
+| Task | Status | Notes |
+|---|---|---|
+| Contextual typing of integer literals (`var x:long = 0`) | todo | checker and builder must agree; VM/C must honour const types |
+| `println` for `long`/`byte` | in progress (semantics stream) | — |
+| Async: currently synchronous; document or implement a real executor | todo | README overstates |
+| Memory model / ownership of strings and arrays | todo | runtime leaks; no documented ownership |
+| Double-printed diagnostics | todo | every checker error appears twice |
+| Hosted C backend: name-matched std intrinsics → explicit intrinsic table | todo | about 6k lines of special cases |
+
+## P3: engineering quality
+
+| Task | Status | Notes |
+|---|---|---|
+| Benchmark harness | done (`936e7a0`) | `bench/run.py` |
+| VM performance (map-based frames, 290–430× slower than C) | todo | — |
+| Differential testing VM vs C, random program generator | in progress (semantics stream) | — |
+| MIR optimizations behind -O1+ | in progress (MIR stream) | — |
+| LSP reusing the Go frontend instead of the TypeScript parser | todo | — |
+| Grammar spec (EBNF) matching the parser | in progress (frontend stream) | — |
