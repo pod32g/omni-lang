@@ -491,7 +491,85 @@ func hexValue(r rune) int {
 	}
 }
 
+// scanTripleString scans a multi-line string literal """...""". The text
+// between the delimiters is taken verbatim, newlines included, except that a
+// newline directly after the opening delimiter is dropped. Escapes and ${...}
+// interpolation work as in ordinary strings; an interpolation expression must
+// fit on one line. The token's lexeme is the equivalent ordinary string
+// literal (newlines and quotes escaped), so later stages need no changes.
+func (l *Lexer) scanTripleString() (Token, error) {
+	startPos, startOffset := l.mark()
+	l.advance()
+	l.advance()
+	l.advance()
+	if l.peek() == '\n' {
+		l.advance()
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	hasInterpolation := false
+	for {
+		r := l.peek()
+		switch {
+		case r == eofRune:
+			return Token{}, l.errorf(startPos, "unterminated multi-line string literal (missing closing \"\"\")")
+		case r == '"' && l.peekRuneAhead(1) == '"' && l.peekRuneAhead(2) == '"':
+			l.advance()
+			l.advance()
+			l.advance()
+			b.WriteByte('"')
+			kind := TokenStringLiteral
+			if hasInterpolation {
+				kind = TokenStringInterpolation
+			}
+			return l.emitTokenWithLexeme(kind, startPos, startOffset, b.String()), nil
+		case r == '"':
+			l.advance()
+			b.WriteString(`\"`)
+		case r == '\n':
+			l.advance()
+			b.WriteString(`\n`)
+		case r == '\\':
+			backslashPos, _ := l.mark()
+			l.advance()
+			esc := l.peek()
+			if esc == eofRune {
+				return Token{}, l.errorf(backslashPos, "unterminated escape sequence")
+			}
+			if err := l.validateEscapeSequence(esc, backslashPos); err != nil {
+				return Token{}, err
+			}
+			b.WriteByte('\\')
+			n := 1
+			if esc == 'x' {
+				n = 3
+			} else if esc == 'u' {
+				n = 5
+			}
+			for i := 0; i < n; i++ {
+				b.WriteRune(l.advance())
+			}
+		case r == '$' && l.peekRuneAhead(1) == '{':
+			// Copy the interpolation verbatim; the lexer only checks that it
+			// is closed on the same line.
+			hasInterpolation = true
+			exprStart := l.offset
+			l.advance()
+			l.advance()
+			if err := l.skipInterpolationExpression(); err != nil {
+				return Token{}, err
+			}
+			b.WriteString(l.input[exprStart:l.offset])
+		default:
+			b.WriteRune(l.advance())
+		}
+	}
+}
+
 func (l *Lexer) scanString() (Token, error) {
+	if l.peekRuneAhead(1) == '"' && l.peekRuneAhead(2) == '"' {
+		return l.scanTripleString()
+	}
 	startPos, startOffset := l.mark()
 	l.advance()               // opening quote
 	braceDepth := 0           // Track depth of braces in interpolation expressions

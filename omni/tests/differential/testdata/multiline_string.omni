@@ -1,0 +1,15 @@
+// Multi-line string literals """...""": the text is taken verbatim (a newline
+// right after the opening """ is dropped); escapes and ${} work as usual.
+import std
+
+func main():int {
+    let n = 3
+    let s:string = """
+first line
+  "quoted" and tab:\t|
+n=${n} done"""
+    std.io.println(s)
+    std.io.println("""one line""")
+    std.io.println("""""" + "|")
+    return 0
+}

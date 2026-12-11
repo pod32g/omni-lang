@@ -36,7 +36,10 @@ FLOAT          = INT "." INT [ exponent ] | INT exponent ;
 exponent       = ( "e" | "E" ) [ "+" | "-" ] digit { digit } ;
 digit          = "0" … "9" ;                                 (* ASCII only *)
 
-STRING         = '"' { string_char | escape | interpolation } '"' ;   (* single line *)
+STRING         = '"' { string_char | escape | interpolation } '"'   (* single line *)
+               | '"""' [ newline ] { any char | escape | interpolation } '"""' ;
+                 (* multi-line: text verbatim, a newline right after the opening
+                    """ is dropped; an interpolation must fit on one line *)
 interpolation  = "${" expression "}" ;                       (* nests up to 16 levels *)
 CHAR           = "'" ( char_char | escape ) "'" ;            (* exactly one character *)
 escape         = "\n" | "\t" | "\r" | "\\" | '\"' | "\'" | "\0"
