@@ -322,3 +322,8 @@ tmp/
 temp/
 .tmp/
 .temp/
+
+# Generated executables
+/docs/examples/arrays
+/docs/examples/async_await
+/test_async
