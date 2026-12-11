@@ -1,0 +1,24 @@
+import std
+func g(n:int):int {
+  var i:int = 0
+  while i < 10 {
+    if i == n {
+      return i
+    } else {
+      return 0 - 1
+    }
+  }
+  return 99
+}
+func main():int {
+  var s:int = 0
+  for i:int = 0; i < 10; i++ {
+    if i % 2 == 0 {
+      continue
+    }
+    s = s + i
+  }
+  std.io.println(s)
+  std.io.println(g(0))
+  return 0
+}
