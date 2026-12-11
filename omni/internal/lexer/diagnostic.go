@@ -1,6 +1,7 @@
 package lexer
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -16,6 +17,25 @@ type Diagnostic struct {
 	ContextStartLine int
 	Severity         Severity
 	Category         string
+}
+
+// MaxDiagnostics is how many diagnostics a compiler stage reports before it
+// stops collecting more; this keeps output bounded for garbage input.
+const MaxDiagnostics = 100
+
+// TooManyDiagnostics builds the note that replaces the first diagnostic over
+// MaxDiagnostics; next is that diagnostic, used for its position.
+func TooManyDiagnostics(file string, next error) Diagnostic {
+	d := Diagnostic{
+		File:     file,
+		Message:  fmt.Sprintf("too many errors; stopped after %d", MaxDiagnostics),
+		Severity: Error,
+	}
+	var nd Diagnostic
+	if errors.As(next, &nd) {
+		d.Span = Span{Start: nd.Span.Start, End: nd.Span.Start}
+	}
+	return d
 }
 
 // Severity represents the severity level of a diagnostic.
@@ -59,20 +79,27 @@ func (d Diagnostic) Error() string {
 	if len(d.Context) > 0 {
 		for idx, line := range d.Context {
 			lineNo := d.ContextStartLine + idx
+			span := d.Span
+			if lineNo == d.Span.Start.Line {
+				line, span = clipLine(line, d.Span)
+			} else {
+				line, _ = clipLine(line, Span{Start: Position{Line: lineNo, Column: 1}})
+			}
 			fmt.Fprintf(&b, "%6d | %s\n", lineNo, line)
 			if lineNo == d.Span.Start.Line {
-				highlight := buildHighlightLine(line, d.Span)
+				highlight := buildHighlightLine(line, span)
 				fmt.Fprintf(&b, "%6s | %s\n", "", highlight)
 			}
 		}
 	} else if d.Line != "" {
 		// Backwards compatibility: single-line context
+		line, span := clipLine(d.Line, d.Span)
 		b.WriteString("  ")
-		b.WriteString(d.Line)
+		b.WriteString(line)
 		b.WriteByte('\n')
 
 		b.WriteString("  ")
-		caretPos := d.Span.Start.Column
+		caretPos := span.Start.Column
 		if caretPos < 1 {
 			caretPos = 1
 		}
@@ -80,8 +107,8 @@ func (d Diagnostic) Error() string {
 			b.WriteByte(' ')
 		}
 
-		if d.Span.End.Column > d.Span.Start.Column {
-			width := d.Span.End.Column - d.Span.Start.Column
+		if span.End.Column > span.Start.Column {
+			width := span.End.Column - span.Start.Column
 			for i := 0; i < width; i++ {
 				b.WriteByte('~')
 			}
@@ -97,6 +124,48 @@ func (d Diagnostic) Error() string {
 	}
 
 	return b.String()
+}
+
+// maxExcerptWidth bounds how many characters of a source line are shown in a
+// diagnostic, so errors in huge single-line inputs stay readable and cheap.
+const maxExcerptWidth = 160
+
+// clipLine shortens lines longer than maxExcerptWidth to a window around the
+// span start, marking cut ends with "...", and shifts the span to match.
+func clipLine(line string, span Span) (string, Span) {
+	if len(line) <= maxExcerptWidth {
+		return line, span
+	}
+	runes := []rune(line)
+	if len(runes) <= maxExcerptWidth {
+		return line, span
+	}
+	start := span.Start.Column - 1 - maxExcerptWidth/2
+	if start > len(runes)-maxExcerptWidth {
+		start = len(runes) - maxExcerptWidth
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + maxExcerptWidth
+	prefix, suffix := "", ""
+	if start > 0 {
+		prefix = "..."
+	}
+	if end < len(runes) {
+		suffix = "..."
+	}
+	shift := start - len(prefix)
+	span.Start.Column -= shift
+	if span.End.Line != span.Start.Line {
+		span.End = span.Start
+	} else {
+		span.End.Column -= shift
+		if span.End.Column > maxExcerptWidth+len(prefix)+1 {
+			span.End.Column = maxExcerptWidth + len(prefix) + 1
+		}
+	}
+	return prefix + string(runes[start:end]) + suffix, span
 }
 
 func buildHighlightLine(line string, span Span) string {

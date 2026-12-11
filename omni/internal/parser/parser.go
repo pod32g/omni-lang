@@ -1450,6 +1450,12 @@ func (p *Parser) addError(err error) {
 	if err == nil {
 		return
 	}
+	if len(p.diagnostics) > lexer.MaxDiagnostics {
+		return
+	}
+	if len(p.diagnostics) == lexer.MaxDiagnostics {
+		err = lexer.TooManyDiagnostics(p.filename, err)
+	}
 	p.diagnostics = append(p.diagnostics, err)
 }
 

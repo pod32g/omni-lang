@@ -1034,6 +1034,8 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			} else {
 				hint = "check if this qualified identifier is correct and the module is imported"
 			}
+		} else if suggestion := c.closestKnownName(e.Name); suggestion != "" {
+			hint = fmt.Sprintf("did you mean %q?", suggestion)
 		} else if isLikelyTypo(e.Name) {
 			hint = fmt.Sprintf("did you mean one of: %s? Or declare the variable with 'let %s: <type> = <value>'", suggestSimilarIdentifiers(e.Name), e.Name)
 		} else {
@@ -3087,6 +3089,13 @@ func (c *Checker) reportWithSeverity(span lexer.Span, message, hint string, seve
 	if span.Start.Line-1 >= 0 && span.Start.Line-1 < len(c.lines) {
 		lineText = c.lines[span.Start.Line-1]
 	}
+	if len(c.diagnostics) > lexer.MaxDiagnostics {
+		return
+	}
+	if len(c.diagnostics) == lexer.MaxDiagnostics {
+		c.diagnostics = append(c.diagnostics, lexer.TooManyDiagnostics(c.filename, lexer.Diagnostic{Span: span}))
+		return
+	}
 	contextLines, contextStart := lexer.BuildContext(c.lines, span)
 	diag := lexer.Diagnostic{
 		File:             c.filename,
@@ -3176,6 +3185,48 @@ func suggestSimilarIdentifiers(name string) string {
 	}
 
 	return "print, println, func, let, var"
+}
+
+// closestKnownName returns the visible variable or function name closest to
+// name by edit distance, or "" if none is close enough to be a likely typo.
+func (c *Checker) closestKnownName(name string) string {
+	if name == "" || len(name) > 64 {
+		return ""
+	}
+	maxDist := len(name) / 3
+	if maxDist < 1 {
+		maxDist = 1
+	}
+	if maxDist > 3 {
+		maxDist = 3
+	}
+	best, bestDist := "", maxDist+1
+	consider := func(candidate string) {
+		if candidate == name || strings.Contains(candidate, ".") {
+			return
+		}
+		diff := len(candidate) - len(name)
+		if diff > maxDist || -diff > maxDist {
+			return
+		}
+		d := levenshteinDistance(name, candidate)
+		// Prefer the smallest distance, then the lexicographically first
+		// name so the suggestion is deterministic.
+		if d < bestDist || (d == bestDist && candidate < best) {
+			best, bestDist = candidate, d
+		}
+	}
+	for _, scope := range c.scopes {
+		for candidate, sym := range scope {
+			if sym.Type != "module" {
+				consider(candidate)
+			}
+		}
+	}
+	for candidate := range c.functions {
+		consider(candidate)
+	}
+	return best
 }
 
 // levenshteinDistance calculates the edit distance between two strings
