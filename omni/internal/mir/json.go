@@ -6,8 +6,22 @@ import (
 
 // MirModule represents the JSON structure for MIR modules
 type MirModule struct {
+	Structs   []MirStruct   `json:"structs,omitempty"`
 	Globals   []MirGlobal   `json:"globals,omitempty"`
 	Functions []MirFunction `json:"functions"`
+}
+
+// MirStruct represents the JSON structure for struct declarations.
+type MirStruct struct {
+	Name       string           `json:"name"`
+	TypeParams []string         `json:"type_params,omitempty"`
+	Fields     []MirStructField `json:"fields"`
+}
+
+// MirStructField is one field of a MirStruct.
+type MirStructField struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 // MirGlobal represents the JSON structure for module-level variables.
@@ -66,6 +80,13 @@ type MirOperand struct {
 func (m *Module) ToJSON() ([]byte, error) {
 	mirModule := MirModule{
 		Functions: make([]MirFunction, len(m.Functions)),
+	}
+	for _, st := range m.Structs {
+		js := MirStruct{Name: st.Name, TypeParams: st.TypeParams, Fields: []MirStructField{}}
+		for _, f := range st.Fields {
+			js.Fields = append(js.Fields, MirStructField{Name: f.Name, Type: f.Type})
+		}
+		mirModule.Structs = append(mirModule.Structs, js)
 	}
 	for _, g := range m.Globals {
 		mirModule.Globals = append(mirModule.Globals, MirGlobal{Name: g.Name, Type: g.Type, Mutable: g.Mutable, Init: g.Init})

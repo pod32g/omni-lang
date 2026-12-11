@@ -19,6 +19,7 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 		module:       &mir.Module{},
 		signatures:   make(map[string]FunctionSignature),
 		structFields: make(map[string]map[string]string),
+		structDefs:   make(map[string]mir.Struct),
 	}
 	mb.collectFunctionSignatures(mod)
 	mb.collectStructDefinitions(mod)
@@ -61,6 +62,7 @@ type moduleBuilder struct {
 	lambdaCount  int                          // Counter for module-unique lambda names
 	globals      map[string]mir.Global        // module-level let/var by name
 	structFields map[string]map[string]string // struct type name -> field name -> field type
+	structDefs   map[string]mir.Struct        // struct type name -> definition
 }
 
 type functionBuilder struct {
@@ -126,11 +128,22 @@ func (mb *moduleBuilder) collectStructDefinitions(mod *ast.Module) {
 		if !ok {
 			continue
 		}
+		if _, dup := mb.structFields[structDecl.Name]; dup {
+			continue // import merging can append the same declaration twice
+		}
 		fields := make(map[string]string)
+		def := mir.Struct{Name: structDecl.Name}
+		for _, tp := range structDecl.TypeParams {
+			def.TypeParams = append(def.TypeParams, tp.Name)
+		}
 		for _, field := range structDecl.Fields {
-			fields[field.Name] = typeExprToString(field.Type)
+			ft := typeExprToString(field.Type)
+			fields[field.Name] = ft
+			def.Fields = append(def.Fields, mir.StructField{Name: field.Name, Type: ft})
 		}
 		mb.structFields[structDecl.Name] = fields
+		mb.structDefs[structDecl.Name] = def
+		mb.module.Structs = append(mb.module.Structs, def)
 	}
 }
 
@@ -250,6 +263,11 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 			return err
 		}
 		val = fb.copyIfAliased(val, s.Mutable)
+		if s.Type != nil && (val.Type == inferTypePlaceholder || val.Type == "") {
+			// The builder could not type the initialiser (e.g. a call it
+			// cannot resolve); the checker validated the declared type.
+			val.Type = typeExprToString(s.Type)
+		}
 		fb.env[s.Name] = symbol{Value: val.ID, Type: val.Type, Mutable: s.Mutable}
 		return nil
 	case *ast.ShortVarDeclStmt:
@@ -286,6 +304,56 @@ func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
 		return fb.lowerThrowStmt(s)
 	default:
 		return fmt.Errorf("mir builder: unsupported statement %T", s)
+	}
+}
+
+// storeMember emits `structValue.field = rhs` for the lvalue target and, for
+// a nested target `a.b.c`, writes the updated copy of a.b back into a.
+// Structs are values (ADR-004), so the store into the copy produced by
+// `member %a, b` would otherwise be lost; with reference structs (hosted C,
+// VM) the write-back stores the same reference again and is harmless. The
+// write-back re-reads the chain, so it is only done when the chain starts at
+// a variable (re-evaluating a call would repeat its side effects).
+func (fb *functionBuilder) storeMember(target *ast.MemberExpr, structValue, rhs mirValue) error {
+	fieldType := rhs.Type // Default to RHS type
+	if ft, ok := fb.fieldType(structValue.Type, target.Member); ok {
+		fieldType = ft
+	}
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
+		ID:   fb.fn.NextValue(),
+		Op:   "member.assign",
+		Type: fieldType,
+		Operands: []mir.Operand{
+			valueOperand(structValue.ID, structValue.Type),     // struct object
+			{Kind: mir.OperandLiteral, Literal: target.Member}, // field name
+			valueOperand(rhs.ID, rhs.Type),                     // value to assign
+		},
+	})
+	inner, nested := target.Target.(*ast.MemberExpr)
+	if !nested || !memberChainOfVariable(inner) {
+		return nil
+	}
+	if _, isStruct := fb.resolveStruct(structValue.Type); !isStruct {
+		return nil
+	}
+	parent, err := fb.lowerExpr(inner.Target)
+	if err != nil {
+		return err
+	}
+	return fb.storeMember(inner, parent, structValue)
+}
+
+// memberChainOfVariable reports whether e is v.f1.f2... for a variable v.
+func memberChainOfVariable(e *ast.MemberExpr) bool {
+	for {
+		switch t := e.Target.(type) {
+		case *ast.IdentifierExpr:
+			return true
+		case *ast.MemberExpr:
+			e = t
+		default:
+			return false
+		}
 	}
 }
 
@@ -335,26 +403,9 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if err != nil {
 			return mirValue{}, err
 		}
-		// Get the field type from the struct definition
-		fieldType := rhs.Type // Default to RHS type
-		if fields, ok := fb.mb.structFields[structValue.Type]; ok {
-			if ft, exists := fields[target.Member]; exists {
-				fieldType = ft
-			}
+		if err := fb.storeMember(target, structValue, rhs); err != nil {
+			return mirValue{}, err
 		}
-		// Create a member assignment instruction
-		assignID := fb.fn.NextValue()
-		assignInst := mir.Instruction{
-			ID:   assignID,
-			Op:   "member.assign",
-			Type: fieldType,
-			Operands: []mir.Operand{
-				valueOperand(structValue.ID, structValue.Type),     // struct object
-				{Kind: mir.OperandLiteral, Literal: target.Member}, // field name
-				valueOperand(rhs.ID, rhs.Type),                     // value to assign
-			},
-		}
-		fb.block.Instructions = append(fb.block.Instructions, assignInst)
 		return rhs, nil
 	case *ast.IndexExpr:
 		// Array/map element assignment: arr[i] = value
@@ -1060,15 +1111,19 @@ func (fb *functionBuilder) emitAssign(sym symbol, value mirValue) {
 // would otherwise make two variables share one register while either of them
 // can be reassigned (e.g. `let t = a; a = b` must not change t). The copy is
 // an identity cast, which both backends implement as a plain value copy.
-// Only scalar types are copied; aggregates are reference values and the
-// backends track some of their metadata (e.g. array lengths) per register.
+// Scalars and structs (values, ADR-004) are copied; arrays, maps and
+// function values are not, because the backends track some of their metadata
+// (e.g. array lengths) per register.
 func (fb *functionBuilder) copyIfAliased(val mirValue, newMutable bool) mirValue {
-	if val.ID == mir.InvalidValue || !isScalarType(val.Type) {
+	isStruct := fb.isStructType(val.Type)
+	if val.ID == mir.InvalidValue || !(isScalarType(val.Type) || isStruct) {
 		return val
 	}
 	aliased := false
 	for _, sym := range fb.env {
-		if sym.Value == val.ID && (newMutable || sym.Mutable) {
+		// Struct fields can be assigned even through `let` bindings, so a
+		// shared struct register is always observable.
+		if sym.Value == val.ID && (newMutable || sym.Mutable || isStruct) {
 			aliased = true
 			break
 		}
@@ -1475,7 +1530,11 @@ func (fb *functionBuilder) emitUnary(expr *ast.UnaryExpr) (mirValue, error) {
 func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 	// Handle array method calls like x.len() where x is an array
 	if member, ok := expr.Callee.(*ast.MemberExpr); ok {
-		// Try to lower the target expression to get its type
+		// Try to lower the target expression to get its type. Unless this
+		// turns out to be an array method, the lowered target is not used
+		// (the callee is a qualified name), so the speculative instructions
+		// are discarded again below.
+		speculative, mark := fb.block, len(fb.block.Instructions)
 		target, err := fb.lowerExpr(member.Target)
 		if err == nil {
 			// Check if this is an array method call
@@ -1499,6 +1558,9 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 				}
 				return mirValue{}, fmt.Errorf("mir builder: unsupported array method %q", member.Member)
 			}
+		}
+		if fb.block == speculative {
+			fb.block.Instructions = fb.block.Instructions[:mark]
 		}
 	}
 
@@ -1541,6 +1603,7 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 
 	// Handle function calls
 	resultType := inferTypePlaceholder
+	typeFromFirstArg := false
 
 	// Check if we already have a function type variable as the first operand
 	if len(operands) > 0 && operands[0].Kind == mir.OperandValue {
@@ -1707,13 +1770,10 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 				// These return an array<T>; infer T from the first argument so
 				// string-array tests pass. The C backend emits a passthrough so
 				// the caller ends up pointing at the original array.
+				// (refined from the first argument once it is lowered below;
+				// lowering it here as well used to evaluate it twice)
 				resultType = "array<int>"
-				if len(expr.Args) > 0 {
-					firstArg, err := fb.lowerExpr(expr.Args[0])
-					if err == nil && (strings.HasPrefix(firstArg.Type, "array<") || strings.HasPrefix(firstArg.Type, "[]<")) {
-						resultType = firstArg.Type
-					}
-				}
+				typeFromFirstArg = true
 			default:
 				resultType = "int"
 			}
@@ -1757,12 +1817,15 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 		}
 	}
 
-	for _, arg := range expr.Args {
+	for i, arg := range expr.Args {
 		value, err := fb.lowerExpr(arg)
 		if err != nil {
 			return mirValue{}, err
 		}
 		operands = append(operands, valueOperand(value.ID, value.Type))
+		if i == 0 && typeFromFirstArg && (strings.HasPrefix(value.Type, "array<") || strings.HasPrefix(value.Type, "[]<")) {
+			resultType = value.Type
+		}
 	}
 
 	inst := mir.Instruction{
@@ -1806,11 +1869,11 @@ func (fb *functionBuilder) emitMemberAccess(expr *ast.MemberExpr) (mirValue, err
 
 	// Now access the member on the target value
 	// Get the field type from the struct definition
-	fieldType := "int" // Default fallback
-	if fields, ok := fb.mb.structFields[targetValue.Type]; ok {
-		if ft, exists := fields[expr.Member]; exists {
-			fieldType = ft
-		}
+	// The declared field type (see resolveStruct). "int" remains the
+	// fallback when the target's type is unknown to the builder.
+	fieldType := "int"
+	if ft, ok := fb.fieldType(targetValue.Type, expr.Member); ok {
+		fieldType = ft
 	}
 
 	id := fb.fn.NextValue()

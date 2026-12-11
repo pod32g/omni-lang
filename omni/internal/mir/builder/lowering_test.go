@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/mir"
 	"github.com/omni-lang/omni/internal/mir/printer"
 	"github.com/omni-lang/omni/internal/parser"
@@ -177,5 +178,120 @@ func lit():int {
 	text = printer.Format(&mir.Module{Functions: []*mir.Function{findFunc(m, "lit")}})
 	if strings.Contains(text, "call.int len") || !strings.Contains(text, "const.int 3:int") {
 		t.Errorf("range over a literal should use its constant length:\n%s", text)
+	}
+}
+
+func memberTypes(fn *mir.Function) []string {
+	var out []string
+	for _, b := range fn.Blocks {
+		for _, inst := range b.Instructions {
+			if inst.Op == "member" || inst.Op == "member.assign" {
+				out = append(out, inst.Op+"."+inst.Type+" "+inst.Operands[1].Literal)
+			}
+		}
+	}
+	return out
+}
+
+func TestMemberOpsCarryDeclaredFieldTypes(t *testing.T) {
+	m := mustLower(t, `
+struct Inner {
+    name:string
+    flag:bool
+}
+struct Outer {
+    inner:Inner
+    count:long
+}
+struct Box<T> {
+    value:T
+}
+func f(o:Outer, b:Box<string>):string {
+    o.inner.name = "x"
+    let c:long = o.count
+    return b.value + o.inner.name
+}
+`)
+	if len(m.Structs) != 3 || m.Structs[1].Name != "Outer" || m.Structs[1].Fields[0] != (mir.StructField{Name: "inner", Type: "Inner"}) || m.Structs[2].TypeParams[0] != "T" {
+		t.Fatalf("struct declarations: %+v", m.Structs)
+	}
+	got := strings.Join(memberTypes(findFunc(m, "f")), "; ")
+	want := "member.Inner inner; member.assign.string name; member.assign.Inner inner; member.long count; member.string value; member.Inner inner; member.string name"
+	if got != want {
+		t.Fatalf("member ops:\n got  %s\n want %s", got, want)
+	}
+}
+
+// Structs inside imported modules are registered under qualified names but
+// referred to unqualified by the module's own functions.
+func TestMemberTypesInsideModules(t *testing.T) {
+	// Simulate import merging: qualify the declarations.
+	mod, err := parser.Parse("t.omni", "struct Duration {\n seconds:int\n label:string\n}\nfunc use(d:Duration):string => d.label\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range mod.Decls {
+		switch decl := d.(type) {
+		case *ast.StructDecl:
+			decl.Name = "std.time." + decl.Name
+		case *ast.FuncDecl:
+			decl.Name = "std.time." + decl.Name
+		}
+	}
+	built, err := BuildModule(mod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := memberTypes(findFunc(built, "std.time.use")); len(got) != 1 || got[0] != "member.string label" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Struct values are copied on binding so `var q = p; q.a = ...` and
+// `let r = p; p.a = ...` cannot affect each other (ADR-004 value semantics).
+func TestStructBindingCopies(t *testing.T) {
+	m := mustLower(t, `
+struct P {
+    a:int
+}
+func f(p:P):int {
+    var q:P = p
+    let r:P = q
+    q.a = 1
+    return r.a
+}
+`)
+	casts := 0
+	for _, inst := range findFunc(m, "f").Blocks[0].Instructions {
+		if inst.Op == "cast" && inst.Type == "P" {
+			casts++
+		}
+	}
+	if casts != 2 {
+		t.Fatalf("expected 2 struct copies, got %d:\n%s", casts, printer.Format(m))
+	}
+}
+
+// Arguments and method-call targets are lowered exactly once.
+func TestCallArgumentsLoweredOnce(t *testing.T) {
+	m := mustLower(t, `
+import std
+func mk():array<int> => [1, 2]
+func f():int {
+    let xs:array<int> = std.array.append(mk(), 3)
+    std.io.println("x")
+    return 0
+}
+`)
+	calls := 0
+	for _, b := range findFunc(m, "f").Blocks {
+		for _, inst := range b.Instructions {
+			if inst.Op == "call" && inst.Operands[0].Literal == "mk" {
+				calls++
+			}
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("mk() lowered %d times:\n%s", calls, printer.Format(m))
 	}
 }

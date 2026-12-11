@@ -129,6 +129,9 @@ func Verify(mod *mir.Module) error {
 	if mod == nil {
 		return fmt.Errorf("mir verifier: nil module")
 	}
+	if err := verifyStructs(mod); err != nil {
+		return err
+	}
 	globals, err := verifyGlobals(mod)
 	if err != nil {
 		return err
@@ -142,6 +145,32 @@ func Verify(mod *mir.Module) error {
 			return fmt.Errorf("mir verifier: duplicate function %q", fn.Name)
 		}
 		seen[fn.Name] = true
+	}
+	return nil
+}
+
+// verifyStructs checks struct declarations: unique struct names, and unique,
+// non-empty field names with a type.
+func verifyStructs(mod *mir.Module) error {
+	seen := make(map[string]bool, len(mod.Structs))
+	for _, st := range mod.Structs {
+		if st.Name == "" {
+			return fmt.Errorf("mir verifier: struct with empty name")
+		}
+		if seen[st.Name] {
+			return fmt.Errorf("mir verifier: duplicate struct %q", st.Name)
+		}
+		seen[st.Name] = true
+		fields := make(map[string]bool, len(st.Fields))
+		for _, f := range st.Fields {
+			if f.Name == "" || f.Type == "" {
+				return fmt.Errorf("mir verifier: struct %s has a field with empty name or type", st.Name)
+			}
+			if fields[f.Name] {
+				return fmt.Errorf("mir verifier: struct %s has duplicate field %q", st.Name, f.Name)
+			}
+			fields[f.Name] = true
+		}
 	}
 	return nil
 }

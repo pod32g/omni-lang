@@ -11,6 +11,17 @@ import (
 // Format renders the MIR module as a deterministic textual representation.
 func Format(mod *mir.Module) string {
 	var buf bytes.Buffer
+	for _, st := range mod.Structs {
+		name := st.Name
+		if len(st.TypeParams) > 0 {
+			name += "<" + strings.Join(st.TypeParams, ",") + ">"
+		}
+		fields := make([]string, len(st.Fields))
+		for i, f := range st.Fields {
+			fields[i] = f.Name + ":" + f.Type
+		}
+		buf.WriteString(fmt.Sprintf("struct %s { %s }\n", name, strings.Join(fields, ", ")))
+	}
 	for _, g := range mod.Globals {
 		kind := "let"
 		if g.Mutable {
@@ -22,7 +33,7 @@ func Format(mod *mir.Module) string {
 		}
 		buf.WriteString(fmt.Sprintf("global %s @%s:%s = %s\n", kind, g.Name, g.Type, init))
 	}
-	if len(mod.Globals) > 0 && len(mod.Functions) > 0 {
+	if len(mod.Globals)+len(mod.Structs) > 0 && len(mod.Functions) > 0 {
 		buf.WriteByte('\n')
 	}
 	for i, fn := range mod.Functions {

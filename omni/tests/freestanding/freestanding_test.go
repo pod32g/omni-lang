@@ -101,11 +101,11 @@ func TestKernelObjectHasNoHiddenDependencies(t *testing.T) {
 		if info.machine != elf.EM_X86_64 || info.typ != elf.ET_REL {
 			t.Errorf("%s: got machine %v type %v, want x86-64 relocatable", opt, info.machine, info.typ)
 		}
-		want := []string{"asm_call_sum8", "heap_base", "heap_limit", "inb", "outb"}
+		want := []string{"asm_call_make_pair", "asm_call_sum8", "asm_pair_combine", "heap_base", "heap_limit", "inb", "outb"}
 		if strings.Join(info.undefined, ",") != strings.Join(want, ",") {
 			t.Errorf("%s: undefined symbols = %v, want exactly the extern declarations %v", opt, info.undefined, want)
 		}
-		for _, sym := range []string{"kmain", "sum8", "puts", "alloc"} {
+		for _, sym := range []string{"kmain", "sum8", "puts", "alloc", "make_pair"} {
 			if !info.defined[sym] {
 				t.Errorf("%s: expected exported symbol %s", opt, sym)
 			}

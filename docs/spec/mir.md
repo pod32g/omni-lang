@@ -13,7 +13,8 @@ passes `internal/passes/{constfold,cfgopt,passes}.go`.
 ## 1. Data model
 
 ```
-Module      { Globals []Global; Functions []*Function }
+Module      { Structs []Struct; Globals []Global; Functions []*Function }
+Struct      { Name string; TypeParams []string; Fields []StructField{Name, Type} }
 Global      { Name, Type string; Mutable bool; Init string }
 Function    { Name, ReturnType string; Params []Param; Blocks []*BasicBlock; Extern bool }
 Param       { Name, Type string; ID ValueID }
@@ -39,7 +40,8 @@ Operand     { Kind (Value|Literal); Value ValueID; Literal, Type string }
 * `Extern` functions (C-ABI declarations) have no blocks and are skipped by all
   passes; calls to them are ordinary side-effecting calls.
 
-Textual form (printer): globals first, as
+Textual form (printer): struct declarations first
+(`struct Pair { a:long, b:long }`, fields in declaration order), then globals, as
 `global var @counter:int = 0` (`let` for immutable, `<zero>` when Init is
 empty); then `%id = op.type operands`, value operands as `%n`,
 literals as `lit:type` (or bare `lit` when untyped), e.g.
@@ -89,10 +91,11 @@ anyone writing a pass.
    variable or parameter and either side is mutable (`var b = a`,
    `let t = a` with `a` mutable, `var n = param`), the builder inserts a copy
    `%c = cast.T %a` (identity cast, T scalar) so the two variables get distinct
-   registers. **Limitation:** aggregates (arrays, maps, structs, function
-   values) are not copied; they are reference values and the C backend keys
-   per-register metadata (e.g. array lengths) on the value ID, so
-   `var ys = xs; ys = other` still overwrites `xs`'s register.
+   registers. Struct values are copied too, whenever they are shared (see
+   §5.7). **Limitation:** arrays, maps and function values are not copied;
+   they are reference values and the C backend keys per-register metadata
+   (e.g. array lengths) on the value ID, so `var ys = xs; ys = other` still
+   overwrites `xs`'s register.
 4. Scopes (blocks, `if` branches, loop bodies) save and restore the name→value
    environment, so shadowing declarations do not leak out of their scope.
 
@@ -123,8 +126,8 @@ is the instruction's `Type`.
 | `func.ref` | lit function name | function value; lambdas become module functions `lambda_<n>` |
 | `func.call` | v callee, args..., captured... | call through a function value; type `<infer>` |
 | `struct.init` | lit type, (lit field, v value)* | |
-| `member` | v struct, lit field | |
-| `member.assign` | v struct, lit field, v value | in-place field store |
+| `member` | v struct, lit field | type = the field's declared type (generic arguments substituted); `int` only when the struct is unknown to the builder (e.g. structs of modules that were not merged) |
+| `member.assign` | v struct, lit field, v value | store into the field of the struct held in the register; type = the field's declared type |
 | `array.init` | v elements... | |
 | `map.init` | (v key, v value)* | |
 | `index` | v array/map, v index/key | |
@@ -179,8 +182,19 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    lowering used to hard-code the header block).
 6. **break/continue** end the current block and open a fresh `unreachable_N`
    block for any dead statements that follow (removed at O1+).
-7. **structs/arrays/maps**: reference values created by `*.init`; stores are
-   `member.assign` / `index.assign` and never re-bind names.
+7. **structs/arrays/maps**: created by `*.init`; stores are `member.assign` /
+   `index.assign` and never re-bind names. `Module.Structs` lists every
+   declared struct (including those merged from imports, under their
+   qualified names); the builder resolves a struct type written inside an
+   imported module (`Duration`) to its qualified declaration
+   (`std.time.Duration`) to type `member` ops. Structs are **values** in MIR
+   (ADR-004): binding a struct that another variable holds inserts a copy
+   (`cast.T`, as for scalars, even for `let` because fields are assignable),
+   and a nested store `a.b.c = v` is lowered as `%t = member %a, b;
+   member.assign %t, c, v; member.assign %a, b, %t` so the update is not lost
+   in the copy. Backends with reference structs (hosted C, VM) store the same
+   reference back, which is harmless; the freestanding emitter implements
+   C value semantics.
 8. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique;
    it used to be per enclosing function, so two functions' lambdas collided)
    whose parameters are the lambda parameters followed by `_captured_<name>`
@@ -263,10 +277,11 @@ For each non-extern function:
    definition comes after it, otherwise the defining block dominates the
    using block (dominators: Cooper–Harvey–Kennedy iterative algorithm over
    reverse post-order). Uses in unreachable blocks only need to be defined;
-8. globals have unique names, a type and an initialiser that parses as a
+8. struct declarations have unique names and unique, typed fields;
+9. globals have unique names, a type and an initialiser that parses as a
    literal of that type; `global.load`/`global.store` name an existing global,
    carry its exact type, and stores only target `var` globals;
-9. phis come first in their block, have `(value, block)` pairs, list each
+10. phis come first in their block, have `(value, block)` pairs, list each
    predecessor exactly once and nothing else, and each incoming value
    dominates the end of its predecessor.
 

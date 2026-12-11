@@ -449,3 +449,22 @@ func f():int
 		})
 	}
 }
+
+func TestVerifyStructs(t *testing.T) {
+	ok := &mir.Module{Structs: []mir.Struct{{Name: "P", Fields: []mir.StructField{{Name: "a", Type: "int"}, {Name: "b", Type: "P2"}}}, {Name: "P2"}}}
+	if err := Verify(ok); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mod  *mir.Module
+		want string
+	}{
+		{&mir.Module{Structs: []mir.Struct{{Name: "P"}, {Name: "P"}}}, `duplicate struct "P"`},
+		{&mir.Module{Structs: []mir.Struct{{Name: "P", Fields: []mir.StructField{{Name: "a", Type: "int"}, {Name: "a", Type: "long"}}}}}, `duplicate field "a"`},
+		{&mir.Module{Structs: []mir.Struct{{Name: "P", Fields: []mir.StructField{{Name: "a"}}}}}, "empty name or type"},
+	} {
+		if err := Verify(tc.mod); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("got %v, want %q", err, tc.want)
+		}
+	}
+}

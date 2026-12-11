@@ -469,26 +469,47 @@ func (c *Checker) checkExternFunc(decl *ast.FuncDecl) {
 	}
 	for _, param := range decl.Params {
 		typ := c.checkTypeExpr(param.Type)
-		if typ != typeError && !isCABIType(typ) {
+		if typ != typeError && !c.isCABIType(typ) {
 			c.report(param.Span, fmt.Sprintf("extern function %s: parameter %q has type %s, which has no C ABI representation", decl.Name, param.Name, typ),
-				"use int, long, byte, bool, float, double, string or a pointer type")
+				"use int, long, byte, bool, float, double, string, a pointer type or a struct of those")
 		}
 	}
 	if decl.Return != nil {
 		typ := c.checkTypeExpr(decl.Return)
-		if typ != typeError && typ != typeVoid && !isCABIType(typ) {
+		if typ != typeError && typ != typeVoid && !c.isCABIType(typ) {
 			c.report(decl.Return.Span(), fmt.Sprintf("extern function %s returns %s, which has no C ABI representation", decl.Name, typ),
 				"return int, long, byte, bool, float, double, string, a pointer type, or nothing")
 		}
 	}
 }
 
-func isCABIType(typ string) bool {
+// isCABIType reports whether typ has a C ABI representation: a scalar, a
+// pointer, or a non-generic struct (passed by value, C layout per ADR-004)
+// whose fields all have one.
+func (c *Checker) isCABIType(typ string) bool {
+	return c.isCABITypeSeen(typ, map[string]bool{})
+}
+
+func (c *Checker) isCABITypeSeen(typ string, seen map[string]bool) bool {
 	switch typ {
 	case "int", "long", "byte", "bool", "float", "double", "string":
 		return true
 	}
-	return strings.HasPrefix(typ, "*")
+	if strings.HasPrefix(typ, "*") {
+		return true
+	}
+	fields, ok := c.structFields[typ]
+	if !ok || len(c.structTypeParams[typ]) > 0 || seen[typ] {
+		return false
+	}
+	seen[typ] = true
+	defer delete(seen, typ)
+	for _, ft := range fields {
+		if !c.isCABITypeSeen(ft, seen) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Checker) checkFunc(decl *ast.FuncDecl) {

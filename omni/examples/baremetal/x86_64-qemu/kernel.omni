@@ -13,6 +13,15 @@ extern func inb(port:int):int
 extern func heap_base():long
 extern func heap_limit():long
 extern func asm_call_sum8():long
+extern func asm_pair_combine(p:Pair):long
+extern func asm_call_make_pair():long
+
+// Structs are values with C layout: a Pair is two 8-byte fields, passed and
+// returned in two registers under the System V ABI.
+struct Pair {
+    a:long
+    b:long
+}
 
 // ---------------------------------------------------------------- serial I/O
 
@@ -173,6 +182,30 @@ func arithmetic_checks():int {
     return failures
 }
 
+// -------------------------------------------------------------- structs
+
+// Called from assembly (asm_call_make_pair); the result goes back in rax:rdx.
+func make_pair(x:long):Pair {
+    return Pair{a: x + (long)1, b: x * (long)2}
+}
+
+func bump(p:Pair):Pair {
+    p.a = p.a + (long)100
+    return p
+}
+
+func struct_checks():int {
+    var failures:int = 0
+    failures = failures + check("struct passed by value to asm", asm_pair_combine(Pair{a: (long)7, b: (long)5}) == (long)26)
+    failures = failures + check("struct returned to asm in rax:rdx", asm_call_make_pair() == (long)21040)
+    let p:Pair = make_pair((long)1)
+    var q:Pair = p
+    q.b = (long)99
+    let r:Pair = bump(q)
+    failures = failures + check("struct copies are independent", p.b == (long)2 && q.a == (long)2 && r.a == (long)102 && r.b == (long)99)
+    return failures
+}
+
 // ----------------------------------------------------------------- MMIO
 
 // Writes text to the VGA text buffer at 0xB8000 and reads it back.
@@ -200,6 +233,7 @@ func kmain():int {
     var failures:int = 0
     failures = failures + check("asm -> OmniLang call with 8 args", asm_call_sum8() == (long)204)
     failures = failures + arithmetic_checks()
+    failures = failures + struct_checks()
     failures = failures + allocator_checks()
     failures = failures + vga_checks()
 
