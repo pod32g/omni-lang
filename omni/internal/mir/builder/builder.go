@@ -1719,14 +1719,19 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 			}
 		}
 
+		// The result type: the checker's, else the callee's function type.
+		callType := expr.ResultType
+		if callType == "" {
+			callType = functionReturnType(funcType)
+		}
 		inst := mir.Instruction{
 			ID:       id,
 			Op:       "func.call",
-			Type:     inferTypePlaceholder,
+			Type:     callType,
 			Operands: operands,
 		}
 		fb.block.Instructions = append(fb.block.Instructions, inst)
-		return mirValue{ID: id, Type: inferTypePlaceholder}, nil
+		return mirValue{ID: id, Type: callType}, nil
 	}
 
 	// Normal function call
@@ -1851,6 +1856,14 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 		} else {
 			resultType = "void"
 		}
+	}
+	if strings.HasPrefix(calleeName, "std.") && expr.ResultType != "" && !strings.ContainsAny(expr.ResultType, "<|") {
+		// The checker typed the call from the std module's declared
+		// signature; the name-based guesses above are only a fallback
+		// (they typed e.g. std.math.is_prime as int).
+		resultType = expr.ResultType
+	} else if strings.HasPrefix(calleeName, "std.") {
+		// typed above
 	} else if strings.Contains(calleeName, ".") {
 		// For imported module functions, try to get signature from function signatures
 		if sig, exists := fb.sigs[calleeName]; exists {
@@ -2137,6 +2150,30 @@ func isComparison(op string) bool {
 
 func isLogical(op string) bool {
 	return op == "&&" || op == "||"
+}
+
+// functionReturnType returns R for a function type "(A, B) -> R", or the
+// inference placeholder.
+func functionReturnType(funcType string) string {
+	if !strings.HasPrefix(funcType, "(") {
+		return inferTypePlaceholder
+	}
+	depth := 0
+	for i, r := range funcType {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				if rest := funcType[i+1:]; strings.HasPrefix(rest, " -> ") {
+					return strings.TrimSpace(rest[len(" -> "):])
+				}
+				return inferTypePlaceholder
+			}
+		}
+	}
+	return inferTypePlaceholder
 }
 
 func valueOperand(id mir.ValueID, typ string) mir.Operand {

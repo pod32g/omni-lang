@@ -1,5 +1,4 @@
 // A bool returned from a std function prints as true/false.
-// known-issue: MIR builder types the call as call.int, so the C backend prints 1/0
 import std
 
 func main():int {

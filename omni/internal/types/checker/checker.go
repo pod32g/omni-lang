@@ -1176,7 +1176,11 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.BinaryExpr:
 		return c.checkBinaryExpr(e)
 	case *ast.CallExpr:
-		return c.checkCallExpr(e)
+		t := c.checkCallExpr(e)
+		if t != typeError && t != typeInfer {
+			e.ResultType = t
+		}
+		return t
 	case *ast.IndexExpr:
 		targetType := c.checkExpr(e.Target)
 		indexType := c.checkExpr(e.Index)
