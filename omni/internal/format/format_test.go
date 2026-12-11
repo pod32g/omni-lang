@@ -228,7 +228,7 @@ func FuzzFormat(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, src string) {
-		if len(src) > 16<<10 {
+		if len(src) > 64<<10 {
 			t.Skip("input too long")
 		}
 		checkInvariants(t, "fuzz", src)
