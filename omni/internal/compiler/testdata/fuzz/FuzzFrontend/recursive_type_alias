@@ -1,0 +1,2 @@
+go test fuzz v1
+string("type t = g | t\nfunc main():int { let x: t = 2\nreturn 0 }\n")
