@@ -1,0 +1,14 @@
+1 + 2  =>  3
+2 * (3 + 4) - 5  =>  9
+100 / 7 / 3  =>  4
+-(8 - 10) * 3  =>  6
+17 % 5 + 40  =>  42
+((((12))))  =>  12
+  7   *   6    =>  42
+1 + 2 * 3 - 4 / 5  =>  7
+2 * (3  =>  error: expected ')' at 6
+10 / (5 - 5)  =>  error: division by zero at 3
+4 + x  =>  error: unexpected 'x' at 4
+3 3  =>  error: trailing input '3' at 2
+  =>  error: unexpected end of input at 0
+self-checks failed: 0

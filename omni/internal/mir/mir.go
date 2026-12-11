@@ -27,6 +27,9 @@ type Function struct {
 	ReturnType string
 	Params     []Param
 	Blocks     []*BasicBlock
+	// Extern marks a declaration of an external (C-ABI) symbol; extern
+	// functions have no blocks and are skipped by all MIR passes.
+	Extern bool
 
 	nextValue ValueID
 }

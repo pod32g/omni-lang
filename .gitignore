@@ -327,3 +327,6 @@ temp/
 /docs/examples/arrays
 /docs/examples/async_await
 /test_async
+
+# Go package named "target" (not a Cargo build directory)
+!omni/internal/target/

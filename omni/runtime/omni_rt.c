@@ -7356,8 +7356,12 @@ typedef struct {
     int32_t call_count;
 } omni_coverage_entry_t;
 
+// Kept separate from omni_coverage_state: that struct has a non-zero
+// initializer (the mutex), which would place this 7.7 MB table in the data
+// segment of every executable instead of zero-filled BSS.
+static omni_coverage_entry_t omni_coverage_entries[OMNI_COVERAGE_MAX_ENTRIES];
+
 static struct {
-    omni_coverage_entry_t entries[OMNI_COVERAGE_MAX_ENTRIES];
     int32_t count;
     int32_t enabled;
 #ifdef _WIN32
@@ -7439,10 +7443,10 @@ void omni_coverage_record(const char* function_name, const char* file_path, int3
     // Check if entry already exists
     int32_t found = 0;
     for (int32_t i = 0; i < omni_coverage_state.count; i++) {
-        if (strcmp(omni_coverage_state.entries[i].function_name, function_name) == 0 &&
-            (file_path == NULL || strcmp(omni_coverage_state.entries[i].file_path, file_path) == 0) &&
-            omni_coverage_state.entries[i].line_number == line_number) {
-            omni_coverage_state.entries[i].call_count++;
+        if (strcmp(omni_coverage_entries[i].function_name, function_name) == 0 &&
+            (file_path == NULL || strcmp(omni_coverage_entries[i].file_path, file_path) == 0) &&
+            omni_coverage_entries[i].line_number == line_number) {
+            omni_coverage_entries[i].call_count++;
             found = 1;
             break;
         }
@@ -7450,7 +7454,7 @@ void omni_coverage_record(const char* function_name, const char* file_path, int3
     
     // Add new entry if not found and we have space
     if (!found && omni_coverage_state.count < OMNI_COVERAGE_MAX_ENTRIES) {
-        omni_coverage_entry_t* entry = &omni_coverage_state.entries[omni_coverage_state.count];
+        omni_coverage_entry_t* entry = &omni_coverage_entries[omni_coverage_state.count];
         strncpy(entry->function_name, function_name, OMNI_COVERAGE_MAX_FUNCTION_NAME - 1);
         entry->function_name[OMNI_COVERAGE_MAX_FUNCTION_NAME - 1] = '\0';
         
@@ -7518,7 +7522,7 @@ char* omni_coverage_export(void) {
         if (i > 0) {
             pos += snprintf(json + pos, buffer_size - pos, ",");
         }
-        omni_coverage_entry_t* entry = &omni_coverage_state.entries[i];
+        omni_coverage_entry_t* entry = &omni_coverage_entries[i];
         pos += snprintf(json + pos, buffer_size - pos,
             "{\"function\":\"%s\",\"file\":\"%s\",\"line\":%d,\"count\":%d}",
             entry->function_name,

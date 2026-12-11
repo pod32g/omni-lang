@@ -19,6 +19,7 @@ import (
 	"github.com/omni-lang/omni/internal/mir/printer"
 	"github.com/omni-lang/omni/internal/parser"
 	"github.com/omni-lang/omni/internal/passes"
+	"github.com/omni-lang/omni/internal/target"
 	"github.com/omni-lang/omni/internal/types/checker"
 )
 
@@ -34,6 +35,14 @@ type Config struct {
 	DebugModules bool
 	// Verbose echoes the C compiler's output even when it succeeds.
 	Verbose bool
+	// Target is the target triple (empty = host). See internal/target.
+	Target string
+	// Freestanding selects the freestanding profile (no OS, no libc, no
+	// OmniLang runtime) for the target architecture.
+	Freestanding bool
+	// MIROptLevel, when non-empty, selects the MIR optimisation level
+	// independently of OptLevel (which also drives the C compiler).
+	MIROptLevel string
 }
 
 // ErrNotImplemented indicates that a requested stage has not yet been implemented.
@@ -46,6 +55,20 @@ func Compile(cfg Config) error {
 		return fmt.Errorf("input path required")
 	}
 
+	tgt, err := target.Parse(cfg.Target)
+	if err != nil {
+		return err
+	}
+	if cfg.Freestanding && !tgt.Freestanding() {
+		if cfg.Target != "" && !tgt.IsHost() {
+			return fmt.Errorf("-freestanding conflicts with hosted target %s", tgt)
+		}
+		tgt = target.Target{Arch: tgt.Arch, OS: "none"}
+	}
+	if !tgt.Freestanding() && !tgt.IsHost() {
+		return fmt.Errorf("target %s: cross-compiling hosted programs is not supported yet (host is %s); supported targets are the host and freestanding <arch>-unknown-none", tgt, target.Host())
+	}
+
 	backend := cfg.Backend
 	if backend == "" {
 		backend = "c"
@@ -55,28 +78,47 @@ func Compile(cfg Config) error {
 	}
 
 	emit := cfg.Emit
-	if emit == "" {
-		if backend == "vm" {
-			emit = "mir"
-		} else if backend == "c" {
-			emit = "exe"
-		} else {
+	if tgt.Freestanding() {
+		if backend != "c" {
+			return fmt.Errorf("target %s: only the c backend supports freestanding targets (got -backend %s)", tgt, backend)
+		}
+		switch emit {
+		case "", "obj":
 			emit = "obj"
+		case "c", "asm":
+		case "exe", "binary":
+			return fmt.Errorf("target %s: freestanding programs have no standard entry point or linker layout; use -emit obj (or c/asm) and link with your own bootstrap and linker script (see docs/freestanding.md)", tgt)
+		default:
+			return fmt.Errorf("target %s: emit option %q not supported (use obj, asm or c)", tgt, emit)
 		}
-	}
+	} else {
+		if emit == "" {
+			if backend == "vm" {
+				emit = "mir"
+			} else if backend == "c" {
+				emit = "exe"
+			} else {
+				emit = "obj"
+			}
+		}
 
-	switch backend {
-	case "vm":
-		if emit != "mir" {
-			return fmt.Errorf("vm backend: emit option %q not supported", emit)
-		}
-	case "clift":
-		if emit != "obj" && emit != "exe" && emit != "binary" && emit != "asm" {
-			return fmt.Errorf("clift backend: emit option %q not supported", emit)
-		}
-	case "c":
-		if emit != "exe" && emit != "asm" {
-			return fmt.Errorf("c backend: emit option %q not supported", emit)
+		switch backend {
+		case "vm":
+			if emit != "mir" {
+				return fmt.Errorf("vm backend: emit option %q not supported", emit)
+			}
+		case "clift":
+			// The Cranelift backend is experimental and only produces object
+			// files. exe/asm used to silently rebuild the program with the C
+			// backend, so the "Cranelift" executable contained no Cranelift
+			// code at all.
+			if emit != "obj" {
+				return fmt.Errorf("clift backend (experimental): only -emit obj is supported; use -backend c for %s output", emit)
+			}
+		case "c":
+			if emit != "exe" && emit != "asm" && emit != "c" {
+				return fmt.Errorf("c backend: emit option %q not supported", emit)
+			}
 		}
 	}
 
@@ -89,42 +131,30 @@ func Compile(cfg Config) error {
 		}
 	}
 
-	src, err := os.ReadFile(cfg.InputPath)
-	if err != nil {
-		return fmt.Errorf("read input %s: %w", cfg.InputPath, err)
-	}
-
-	mod, err := parser.Parse(cfg.InputPath, string(src))
+	mirMod, err := buildMIR(cfg.InputPath, backend, cfg.DebugModules, tgt.Freestanding())
 	if err != nil {
 		return err
 	}
 
-	// Merge locally imported modules' functions into the main module so the VM can resolve them
-	if err := MergeImportedModules(mod, filepath.Dir(cfg.InputPath), cfg.DebugModules, backend); err != nil {
-		return err
-	}
-
-	if err := checker.Check(cfg.InputPath, string(src), mod); err != nil {
-		return err
-	}
-
-	mirMod, err := builder.BuildModule(mod)
-	if err != nil {
-		return err
-	}
-
-	// Run MIR passes (constant folding disabled temporarily due to loop variable issues)
+	// Verify the builder output, then run the MIR optimisation pipeline for
+	// the requested level (O0: none). The pipeline re-verifies after each pass.
 	if err := passes.Verify(mirMod); err != nil {
 		return err
 	}
-	// TODO: Re-enable constant folding with proper handling of mutable variables
-	// pipeline := passes.NewPipeline("default")
-	// if _, err := pipeline.Run(*mirMod); err != nil {
-	// 	return err
-	// }
+	mirOpt := cfg.OptLevel
+	if cfg.MIROptLevel != "" {
+		mirOpt = cfg.MIROptLevel
+	}
+	if _, err := passes.Optimize(mirMod, mirOpt); err != nil {
+		return err
+	}
 
 	if cfg.Dump == "mir" {
 		fmt.Println(printer.Format(mirMod))
+	}
+
+	if tgt.Freestanding() {
+		return compileFreestanding(cfg, tgt, emit, mirMod)
 	}
 
 	switch backend {
@@ -138,6 +168,39 @@ func Compile(cfg Config) error {
 	default:
 		return fmt.Errorf("unsupported backend: %s", backend)
 	}
+}
+
+// BuildMIR runs the frontend (parse, import merging for the given backend,
+// type checking) and lowers the program to unoptimised, unverified MIR.
+func BuildMIR(inputPath, backend string, debugModules bool) (*mir.Module, error) {
+	return buildMIR(inputPath, backend, debugModules, false)
+}
+
+func buildMIR(inputPath, backend string, debugModules, freestanding bool) (*mir.Module, error) {
+	src, err := os.ReadFile(inputPath)
+	if err != nil {
+		return nil, fmt.Errorf("read input %s: %w", inputPath, err)
+	}
+
+	mod, err := parser.Parse(inputPath, string(src))
+	if err != nil {
+		return nil, err
+	}
+
+	if err := processCoreImports(mod, freestanding); err != nil {
+		return nil, fmt.Errorf("%s: %w", inputPath, err)
+	}
+
+	// Merge locally imported modules' functions into the main module so the VM can resolve them
+	if err := MergeImportedModules(mod, filepath.Dir(inputPath), debugModules, backend); err != nil {
+		return nil, err
+	}
+
+	if err := checker.Check(inputPath, string(src), mod); err != nil {
+		return nil, err
+	}
+
+	return builder.BuildModule(mod)
 }
 
 // MergeImportedModules loads imported local modules and appends their function declarations
@@ -174,6 +237,10 @@ func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 
 	for _, imp := range imports {
 		if len(imp.Path) == 0 {
+			continue
+		}
+		// core modules are compiler-provided (see processCoreImports).
+		if imp.Path[0] == "core" {
 			continue
 		}
 		// Handle std imports based on backend
@@ -575,6 +642,12 @@ func compileCBackend(cfg Config, emit string, mod *mir.Module) error {
 	}
 
 	switch emit {
+	case "c":
+		cCode, err := cbackend.GenerateCOptimized(mod, cfg.OptLevel)
+		if err != nil {
+			return fmt.Errorf("failed to generate C code: %w", err)
+		}
+		return os.WriteFile(output, []byte(cCode), 0o644)
 	case "exe":
 		if cfg.DebugInfo {
 			return compileCToExecutableWithDebug(mod, output, cfg.OptLevel, cfg.InputPath, cfg.Verbose)
@@ -1264,6 +1337,8 @@ func defaultOutputPath(input, emit string) string {
 		return base + ".s"
 	case "obj":
 		return base + ".o"
+	case "c":
+		return base + ".c"
 	case "exe", "binary":
 		return base
 	default:

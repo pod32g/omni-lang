@@ -88,6 +88,7 @@ const (
 	TokenMinusMinus
 	TokenArrow    // ->
 	TokenFatArrow // =>
+	TokenExtern   // extern (appended to keep existing kind values stable)
 )
 
 var kindNames = map[Kind]string{
@@ -165,6 +166,7 @@ var kindNames = map[Kind]string{
 	TokenMinusMinus:          "MINUS_MINUS",
 	TokenArrow:               "ARROW",
 	TokenFatArrow:            "FAT_ARROW",
+	TokenExtern:              "EXTERN",
 }
 
 // String returns the stable textual representation for the token kind.

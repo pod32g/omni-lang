@@ -322,6 +322,8 @@ func (p *Parser) parseDecl() (ast.Decl, error) {
 		return p.parseTypeAliasDecl()
 	case lexer.TokenAsync, lexer.TokenFunc:
 		return p.parseFuncDecl()
+	case lexer.TokenExtern:
+		return p.parseExternFuncDecl()
 	default:
 		return nil, p.errorAtCurrent("unexpected token at top level: %s", p.peekKind())
 	}
@@ -402,6 +404,63 @@ func (p *Parser) parseEnumDecl() (ast.Decl, error) {
 	return &ast.EnumDecl{SpanInfo: span, Name: nameTok.Lexeme, Variants: variants}, nil
 }
 
+// parseExternFuncDecl parses `extern func name(params)[: T]`: a declaration of
+// an externally defined C-ABI function. Extern functions have no body and may
+// not be generic or async.
+func (p *Parser) parseExternFuncDecl() (ast.Decl, error) {
+	ext := p.advance()
+	if p.peekKind() == lexer.TokenAsync {
+		return nil, p.errorAtCurrent("extern functions cannot be async")
+	}
+	kw := p.expect(lexer.TokenFunc)
+	nameTok := p.expect(lexer.TokenIdentifier)
+	if p.peekKind() == lexer.TokenLess {
+		return nil, p.errorAtCurrent("extern functions cannot be generic")
+	}
+	params, retType, err := p.parseFuncSignature()
+	if err != nil {
+		return nil, err
+	}
+	if k := p.peekKind(); k == lexer.TokenLBrace || k == lexer.TokenFatArrow {
+		return nil, p.errorAtCurrent("extern function %s cannot have a body", nameTok.Lexeme)
+	}
+	_ = kw
+	span := lexer.Span{Start: ext.Span.Start, End: p.previous().Span.End}
+	return &ast.FuncDecl{SpanInfo: span, Name: nameTok.Lexeme, Params: params, Return: retType, IsExtern: true}, nil
+}
+
+// parseFuncSignature parses `(params) [(: | ->) T]`.
+func (p *Parser) parseFuncSignature() ([]ast.Param, *ast.TypeExpr, error) {
+	p.expect(lexer.TokenLParen)
+	params := []ast.Param{}
+	if !p.match(lexer.TokenRParen) {
+		for {
+			paramName := p.expect(lexer.TokenIdentifier)
+			p.expect(lexer.TokenColon)
+			typ, err := p.parseTypeExpr()
+			if err != nil {
+				return nil, nil, err
+			}
+			params = append(params, ast.Param{Name: paramName.Lexeme, Type: typ, Span: paramName.Span})
+			if p.match(lexer.TokenComma) {
+				continue
+			}
+			p.expect(lexer.TokenRParen)
+			break
+		}
+	}
+	var retType *ast.TypeExpr
+	// Accept both `func f():T` and `func f() -> T` return-type syntax.
+	if p.match(lexer.TokenColon) || p.match(lexer.TokenArrow) {
+		t, err := p.parseTypeExpr()
+		if err != nil {
+			return nil, nil, err
+		}
+		retType = t
+	}
+	return params, retType, nil
+}
+
 func (p *Parser) parseFuncDecl() (ast.Decl, error) {
 	isAsync := false
 	if p.match(lexer.TokenAsync) {
@@ -424,32 +483,9 @@ func (p *Parser) parseFuncDecl() (ast.Decl, error) {
 		}
 	}
 
-	p.expect(lexer.TokenLParen)
-	params := []ast.Param{}
-	if !p.match(lexer.TokenRParen) {
-		for {
-			paramName := p.expect(lexer.TokenIdentifier)
-			p.expect(lexer.TokenColon)
-			typ, err := p.parseTypeExpr()
-			if err != nil {
-				return nil, err
-			}
-			params = append(params, ast.Param{Name: paramName.Lexeme, Type: typ, Span: paramName.Span})
-			if p.match(lexer.TokenComma) {
-				continue
-			}
-			p.expect(lexer.TokenRParen)
-			break
-		}
-	}
-	var retType *ast.TypeExpr
-	// Accept both `func f():T` and `func f() -> T` return-type syntax.
-	if p.match(lexer.TokenColon) || p.match(lexer.TokenArrow) {
-		t, err := p.parseTypeExpr()
-		if err != nil {
-			return nil, err
-		}
-		retType = t
+	params, retType, err := p.parseFuncSignature()
+	if err != nil {
+		return nil, err
 	}
 	if p.match(lexer.TokenFatArrow) {
 		expr, err := p.parseExpr()
@@ -1350,7 +1386,7 @@ func (p *Parser) synchronizeDecl() {
 	// Skip tokens until we find a declaration start or a synchronization point
 	for {
 		switch p.peekKind() {
-		case lexer.TokenEOF, lexer.TokenFunc, lexer.TokenLet, lexer.TokenVar, lexer.TokenStruct, lexer.TokenEnum, lexer.TokenImport:
+		case lexer.TokenEOF, lexer.TokenFunc, lexer.TokenExtern, lexer.TokenLet, lexer.TokenVar, lexer.TokenStruct, lexer.TokenEnum, lexer.TokenImport:
 			return
 		case lexer.TokenSemicolon, lexer.TokenRBrace:
 			// Skip semicolon or closing brace, then continue

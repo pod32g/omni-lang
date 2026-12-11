@@ -1,0 +1,218 @@
+// A bare-metal OmniLang program for x86-64, booted by QEMU (see README.md).
+//
+// boot.S switches to long mode and calls kmain. Everything below runs with no
+// operating system, no libc and no OmniLang runtime: port I/O goes through
+// tiny assembly routines, memory is accessed with the core.mem intrinsics.
+// kmain returns the number of failed self-checks (0 = success).
+
+import core.mem
+
+// Implemented in boot.S (System V AMD64 calling convention).
+extern func outb(port:int, value:int)
+extern func inb(port:int):int
+extern func heap_base():long
+extern func heap_limit():long
+extern func asm_call_sum8():long
+
+// ---------------------------------------------------------------- serial I/O
+
+func com1():int => 0x3F8
+
+func serial_init() {
+    let port:int = com1()
+    outb(port + 1, 0x00)    // disable UART interrupts
+    outb(port + 3, 0x80)    // enable divisor latch
+    outb(port + 0, 0x03)    // divisor 3 = 38400 baud
+    outb(port + 1, 0x00)
+    outb(port + 3, 0x03)    // 8 data bits, no parity, one stop bit
+    outb(port + 2, 0xC7)    // enable and clear FIFOs
+    outb(port + 4, 0x0B)    // RTS/DSR set
+}
+
+func putc(c:int) {
+    // Wait until the transmit holding register is empty (LSR bit 5).
+    while (inb(com1() + 5) & 0x20) == 0 {
+    }
+    outb(com1(), c)
+}
+
+func puts(s:string) {
+    var p:long = mem.str_addr(s)
+    var c:int = mem.load8(p)
+    while c != 0 {
+        putc(c)
+        p = p + (long)1
+        c = mem.load8(p)
+    }
+}
+
+func put_udec(v:long) {
+    if v >= (long)10 {
+        put_udec(v / (long)10)
+    }
+    putc((int)(v % (long)10) + 48)
+}
+
+func put_dec(v:long) {
+    if v < (long)0 {
+        putc(45)
+        put_udec((long)0 - v)
+    } else {
+        put_udec(v)
+    }
+}
+
+func put_hex(v:long, digits:int) {
+    var shift:int = (digits - 1) * 4
+    while shift >= 0 {
+        let nibble:int = (int)((v >> (long)shift) & (long)15)
+        if nibble < 10 {
+            putc(48 + nibble)
+        } else {
+            putc(87 + nibble)
+        }
+        shift = shift - 4
+    }
+}
+
+// ------------------------------------------------------------- self-checks
+
+func check(name:string, ok:bool):int {
+    if ok {
+        puts("[ ok ] ")
+        puts(name)
+        puts("\n")
+        return 0
+    }
+    puts("[FAIL] ")
+    puts(name)
+    puts("\n")
+    return 1
+}
+
+// Called from assembly with eight arguments: six in registers, two on the stack.
+func sum8(a:int, b:int, c:int, d:int, e:int, f:int, g:int, h:int):long {
+    return (long)(a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h)
+}
+
+func fib(n:int):long {
+    if n < 2 {
+        return (long)n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+// ------------------------------------------------------- bump allocator
+
+// The allocator keeps its cursor in the first 8 bytes of the heap region
+// provided by the linker script (__heap_start .. __heap_end).
+func alloc_init() {
+    let base:long = heap_base()
+    mem.store64(base, base + (long)64)
+}
+
+// Returns the address of size bytes aligned to align (a power of two), or 0
+// when the heap is exhausted.
+func alloc(size:long, align:long):long {
+    let base:long = heap_base()
+    let start:long = (mem.load64(base) + align - (long)1) & ((long)0 - align)
+    let end:long = start + size
+    if end > heap_limit() {
+        return (long)0
+    }
+    mem.store64(base, end)
+    return start
+}
+
+func allocator_checks():int {
+    var failures:int = 0
+    alloc_init()
+    let n:int = 40
+    let table:long = alloc((long)n * (long)8, (long)16)
+    failures = failures + check("alloc returns 16-byte aligned memory", table != (long)0 && (table & (long)15) == (long)0)
+
+    // Fill a table of Fibonacci numbers in heap memory, then read it back.
+    mem.store64(table, (long)0)
+    mem.store64(table + (long)8, (long)1)
+    var i:int = 2
+    while i < n {
+        let a:long = mem.load64(table + (long)(i - 1) * (long)8)
+        let b:long = mem.load64(table + (long)(i - 2) * (long)8)
+        mem.store64(table + (long)i * (long)8, a + b)
+        i = i + 1
+    }
+    let f39:long = mem.load64(table + (long)39 * (long)8)
+    puts("fib(39) from heap table = ")
+    put_dec(f39)
+    puts("\n")
+    failures = failures + check("heap table matches recursive fib(25)", mem.load64(table + (long)25 * (long)8) == fib(25))
+    failures = failures + check("fib(39) == 63245986", f39 == (long)63245986)
+
+    let small:long = alloc((long)3, (long)1)
+    let aligned:long = alloc((long)8, (long)8)
+    failures = failures + check("allocations do not overlap", small >= table + (long)n * (long)8 && aligned >= small + (long)3 && (aligned & (long)7) == (long)0)
+    failures = failures + check("oversized allocation fails cleanly", alloc((long)0x10000000, (long)8) == (long)0)
+    return failures
+}
+
+// --------------------------------------------------- integer semantics
+
+func arithmetic_checks():int {
+    var failures:int = 0
+    let max:int = 2147483647
+    let min:int = 0 - max - 1
+    failures = failures + check("int + wraps at 2^31", max + 1 == min)
+    failures = failures + check("int * wraps", 65536 * 65536 == 0)
+    failures = failures + check("division truncates toward zero", (0 - 7) / 2 == 0 - 3 && (0 - 7) % 3 == 0 - 1)
+    failures = failures + check("MIN / -1 == MIN, MIN % -1 == 0", min / (0 - 1) == min && min % (0 - 1) == 0)
+    failures = failures + check("shift count is masked", (1 << 33) == 2)
+    failures = failures + check(">> is arithmetic on int", (0 - 16) >> 2 == 0 - 4)
+    failures = failures + check("byte arithmetic wraps mod 256", (byte)250 + (byte)10 == (byte)4)
+    failures = failures + check("long holds 2^40", ((long)1 << (long)40) == (long)1099511627776)
+    failures = failures + check("long -> int truncates", (int)(long)0x1_0000_0005 == 5)
+    return failures
+}
+
+// ----------------------------------------------------------------- MMIO
+
+// Writes text to the VGA text buffer at 0xB8000 and reads it back.
+func vga_checks():int {
+    let vga:long = (long)0xB8000
+    let msg:long = mem.str_addr("OmniLang on bare metal")
+    var i:int = 0
+    var c:int = mem.load8(msg)
+    while c != 0 {
+        mem.store16(vga + (long)(i * 2), c | (0x1F << 8))
+        i = i + 1
+        c = mem.load8(msg + (long)i)
+    }
+    mem.fence()
+    let cell:int = mem.load16(vga + (long)2)
+    return check("VGA text buffer readback", cell == (109 | (0x1F << 8)))
+}
+
+// ---------------------------------------------------------------- entry
+
+func kmain():int {
+    serial_init()
+    puts("Hello from OmniLang (x86_64-unknown-none)\n")
+
+    var failures:int = 0
+    failures = failures + check("asm -> OmniLang call with 8 args", asm_call_sum8() == (long)204)
+    failures = failures + arithmetic_checks()
+    failures = failures + allocator_checks()
+    failures = failures + vga_checks()
+
+    puts("heap: ")
+    put_dec((heap_limit() - heap_base()) / (long)1024)
+    puts(" KiB, base 0x")
+    put_hex(heap_base() & (long)0xFFF, 3)
+    puts(" mod 4K\n")
+    if failures == 0 {
+        puts("ALL CHECKS PASSED\n")
+    } else {
+        put_dec((long)failures)
+        puts(" CHECK(S) FAILED\n")
+    }
+    return failures
+}

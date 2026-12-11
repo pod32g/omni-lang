@@ -39,6 +39,7 @@ func main() {
 		testMode       = flag.Bool("test", false, "run using the built-in testing harness (vm backend only)")
 		coverage       = flag.Bool("coverage", false, "enable coverage tracking for standard library functions")
 		coverageOutput = flag.String("coverage-output", "", "file path to write coverage data (JSON format)")
+		optLevel       = flag.String("O", "", "MIR optimization level (O0-O3); default: no MIR optimization")
 		help           = flag.Bool("help", false, "show help and exit")
 		showHelp       = flag.Bool("h", false, "show help and exit")
 	)
@@ -138,14 +139,14 @@ func main() {
 			logger.ErrorString("watch mode is not supported with --stdin")
 			os.Exit(2)
 		}
-		if err := watchAndRun(program, programArgs, *backend, *verbose || *verboseAlt, *stats, *coverage, *coverageOutput); err != nil {
+		if err := watchAndRun(program, programArgs, *backend, *optLevel, *verbose || *verboseAlt, *stats, *coverage, *coverageOutput); err != nil {
 			logger.ErrorString(err.Error())
 			os.Exit(1)
 		}
 		return
 	}
 
-	if err := runProgram(program, programArgs, *backend, *verbose || *verboseAlt, *stats, *coverage, *coverageOutput); err != nil {
+	if err := runProgram(program, programArgs, *backend, *optLevel, *verbose || *verboseAlt, *stats, *coverage, *coverageOutput); err != nil {
 		if code, ok := programExitCode(err); ok {
 			if cleanup != nil {
 				cleanup()
@@ -189,6 +190,8 @@ func showUsage() {
 	fmt.Fprintf(os.Stderr, "        print version and exit\n")
 	fmt.Fprintf(os.Stderr, "  -backend, -b string\n")
 	fmt.Fprintf(os.Stderr, "        execution backend (vm|c) (default \"vm\")\n")
+	fmt.Fprintf(os.Stderr, "  -O level\n")
+	fmt.Fprintf(os.Stderr, "        MIR optimization level O0-O3 (default: none)\n")
 	fmt.Fprintf(os.Stderr, "  -stats\n")
 	fmt.Fprintf(os.Stderr, "        print execution duration summary\n")
 	fmt.Fprintf(os.Stderr, "  -test\n")
@@ -257,10 +260,14 @@ func runTests(program string, verbose bool, stats bool, coverageEnabled bool, co
 	return code
 }
 
-func runProgram(program string, args []string, backend string, verbose bool, stats bool, coverageEnabled bool, coverageOutput string) error {
+func runProgram(program string, args []string, backend string, optLevel string, verbose bool, stats bool, coverageEnabled bool, coverageOutput string) error {
 	switch backend {
 	case "vm":
-		err := runner.Run(program, args, verbose)
+		mirOpt := optLevel
+		if mirOpt == "" {
+			mirOpt = "O0"
+		}
+		err := runner.RunOpt(program, args, verbose, mirOpt)
 		// Export coverage data if enabled
 		if coverageEnabled {
 			coverageData, exportErr := vm.ExportCoverage()
@@ -284,13 +291,13 @@ func runProgram(program string, args []string, backend string, verbose bool, sta
 		}
 		return err
 	case "c":
-		return runNative(program, args, verbose, stats)
+		return runNative(program, args, optLevel, verbose, stats)
 	default:
 		return fmt.Errorf("unsupported backend: %s", backend)
 	}
 }
 
-func runNative(program string, args []string, verbose bool, stats bool) error {
+func runNative(program string, args []string, optLevel string, verbose bool, stats bool) error {
 	if filepath.Ext(program) != ".omni" {
 		// Assume it's an already-built binary; execute directly.
 		return execWithStats(program, args, stats)
@@ -314,6 +321,7 @@ func runNative(program string, args []string, verbose bool, stats bool) error {
 		OutputPath:   output,
 		Backend:      "c",
 		OptLevel:     "O2",
+		MIROptLevel:  "O0",
 		Emit:         "exe",
 		DebugInfo:    false,
 		DebugModules: false,
@@ -325,6 +333,13 @@ func runNative(program string, args []string, verbose bool, stats bool) error {
 			logging.String("input", program),
 			logging.String("output", output),
 		)
+	}
+
+	// Without -O the C compiler still optimises (O2) but the MIR is left
+	// unoptimised; with -O both use the requested level.
+	if optLevel != "" {
+		cfg.OptLevel = optLevel
+		cfg.MIROptLevel = optLevel
 	}
 
 	if err := compiler.Compile(cfg); err != nil {
@@ -375,7 +390,7 @@ func writeStdinProgram() (string, func(), error) {
 	return path, cleanup, nil
 }
 
-func watchAndRun(program string, args []string, backend string, verbose bool, stats bool, coverageEnabled bool, coverageOutput string) error {
+func watchAndRun(program string, args []string, backend string, optLevel string, verbose bool, stats bool, coverageEnabled bool, coverageOutput string) error {
 	abs, err := filepath.Abs(program)
 	if err != nil {
 		return fmt.Errorf("resolve program path: %w", err)
@@ -401,7 +416,7 @@ func watchAndRun(program string, args []string, backend string, verbose bool, st
 	logger.InfoFields("Watching file for changes", logging.String("file", abs))
 
 	runOnce := func() {
-		if err := runProgram(program, args, backend, verbose, stats, coverageEnabled, coverageOutput); err != nil {
+		if err := runProgram(program, args, backend, optLevel, verbose, stats, coverageEnabled, coverageOutput); err != nil {
 			logger.ErrorString(err.Error())
 		}
 	}

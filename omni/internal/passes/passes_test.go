@@ -22,7 +22,7 @@ func TestPipelineRun(t *testing.T) {
 		Functions: []*mir.Function{
 			{
 				Name:       "test_func",
-				ReturnType: "void",
+				ReturnType: "int",
 				Params:     []mir.Param{},
 				Blocks: []*mir.BasicBlock{
 					{

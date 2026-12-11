@@ -1,0 +1,15 @@
+import std
+func bump(start:int):int {
+    var n:int = start
+    n = n + 5
+    return start
+}
+func main():int {
+    var a:int = 1
+    var b:int = a
+    b = b + 10
+    std.io.println(a)
+    std.io.println(b)
+    std.io.println(bump(3))
+    return 0
+}

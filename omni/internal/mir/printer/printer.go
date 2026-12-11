@@ -26,6 +26,9 @@ func formatFunction(fn *mir.Function) string {
 	for i, p := range fn.Params {
 		params[i] = fmt.Sprintf("%s:%s", p.Name, p.Type)
 	}
+	if fn.Extern {
+		buf.WriteString("extern ")
+	}
 	buf.WriteString(fmt.Sprintf("func %s(%s):%s\n", fn.Name, strings.Join(params, ","), fn.ReturnType))
 	for _, block := range fn.Blocks {
 		buf.WriteString(fmt.Sprintf("  block %s:\n", block.Name))

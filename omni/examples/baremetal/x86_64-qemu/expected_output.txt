@@ -1,0 +1,20 @@
+Hello from OmniLang (x86_64-unknown-none)
+[ ok ] asm -> OmniLang call with 8 args
+[ ok ] int + wraps at 2^31
+[ ok ] int * wraps
+[ ok ] division truncates toward zero
+[ ok ] MIN / -1 == MIN, MIN % -1 == 0
+[ ok ] shift count is masked
+[ ok ] >> is arithmetic on int
+[ ok ] byte arithmetic wraps mod 256
+[ ok ] long holds 2^40
+[ ok ] long -> int truncates
+[ ok ] alloc returns 16-byte aligned memory
+fib(39) from heap table = 63245986
+[ ok ] heap table matches recursive fib(25)
+[ ok ] fib(39) == 63245986
+[ ok ] allocations do not overlap
+[ ok ] oversized allocation fails cleanly
+[ ok ] VGA text buffer readback
+heap: 1024 KiB, base 0x000 mod 4K
+ALL CHECKS PASSED

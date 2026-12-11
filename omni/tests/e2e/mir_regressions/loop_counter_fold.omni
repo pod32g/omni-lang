@@ -1,0 +1,22 @@
+import std
+// The original "loop variable" constant-folding miscompile: a mutable loop
+// counter starts as `const 0`; folding treated it as the constant 0.
+func main():int {
+    var i:int = 0
+    var sum:int = 0
+    while i < 10 {
+        sum = sum + i
+        i = i + 1
+    }
+    for j:int = 0; j < 3; j++ {
+        sum = sum + 100
+    }
+    let k:int = 2 + 3 * 4
+    if k == 14 {
+        sum = sum + 1
+    } else {
+        sum = sum - 1
+    }
+    std.io.println(sum)
+    return 0
+}

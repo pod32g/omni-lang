@@ -17,8 +17,10 @@ func main():int
     %10 = index.int %0, %7
     %11 = add.int %6, %10
     %12 = assign.int %6, %11
+    br range_loop_latch_3
+  block range_loop_exit_2:
+    ret %6
+  block range_loop_latch_3:
     %13 = add.int %7, 1:int
     %14 = assign.int %7, %13
     br range_loop_header_0
-  block range_loop_exit_2:
-    ret %6

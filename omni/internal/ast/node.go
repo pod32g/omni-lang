@@ -128,6 +128,10 @@ type FuncDecl struct {
 	Body       *BlockStmt
 	ExprBody   Expr // for fat arrow shorthand
 	IsAsync    bool // async function
+	// IsExtern marks a body-less declaration of an external symbol that
+	// follows the platform C calling convention (implemented in assembly,
+	// C, or another object file).
+	IsExtern bool
 }
 
 // TypeParam represents a generic type parameter.
