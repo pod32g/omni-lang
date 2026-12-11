@@ -58,6 +58,19 @@ type DocumentSymbolParams struct {
 	TextDocument TextDocumentIdentifier `json:"textDocument"`
 }
 
+// DocumentFormattingParams are the parameters of textDocument/formatting.
+// The formatting options (tab size, spaces) are ignored: OmniLang has one
+// canonical format (internal/format).
+type DocumentFormattingParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// TextEdit replaces Range with NewText.
+type TextEdit struct {
+	Range   Range  `json:"range"`
+	NewText string `json:"newText"`
+}
+
 // Diagnostic severities.
 const (
 	SeverityError       = 1

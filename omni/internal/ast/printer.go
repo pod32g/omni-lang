@@ -2,7 +2,6 @@ package ast
 
 import (
 	"bytes"
-	"sort"
 	"strings"
 )
 
@@ -348,12 +347,10 @@ func (p *printer) writeExpr(expr Expr) {
 	case *MapLiteralExpr:
 		p.writeLine("MapLiteral {")
 		p.indent(func() {
-			sorted := make([]MapEntry, len(e.Entries))
-			copy(sorted, e.Entries)
-			sort.Slice(sorted, func(i, j int) bool {
-				return sorted[i].Span.Start.Column < sorted[j].Span.Start.Column
-			})
-			for _, entry := range sorted {
+			// Entries are printed in source order. (They used to be sorted
+			// by column, which reordered multi-line map literals and made
+			// the output depend on layout.)
+			for _, entry := range e.Entries {
 				p.writeLine("Entry")
 				p.indent(func() {
 					p.writeExpr(entry.Key)
