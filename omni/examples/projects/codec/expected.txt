@@ -1,0 +1,13 @@
+rle    'aaabccdddd' -> '3a1b2c4d'
+rle    'abc' -> '1a1b1c'
+rle    '' -> ''
+rle    'zzzzzzzzzzzzzzz' -> '15z'
+rle    '  ..!!' -> '2 2.2!'
+base64 '' -> ''
+base64 'f' -> 'Zg=='
+base64 'fo' -> 'Zm8='
+base64 'foo' -> 'Zm9v'
+base64 'foobar' -> 'Zm9vYmFy'
+base64 'Hello, World!' -> 'SGVsbG8sIFdvcmxkIQ=='
+base64 'OmniLang {x: [1,2,3]} ~' -> 'T21uaUxhbmcge3g6IFsxLDIsM119IH4='
+failures: 0

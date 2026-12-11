@@ -1,0 +1,388 @@
+// json - JSON validator, pretty printer and minifier written in OmniLang.
+//
+// Reads data.json, validates it (RFC 8259 grammar: objects, arrays, strings
+// with escapes, numbers with fraction/exponent, true/false/null), prints it
+// re-indented and minified, then runs the validator over a list of broken
+// documents and reports the error position for each.
+//
+// The parser is recursive descent over the raw string. Every step returns a
+// Step {pos, err}; loops are tail-recursive functions because variables
+// assigned inside if/else bodies are miscompiled (MIR rebinding bug).
+import std
+
+struct Step {
+    pos:int
+    err:string
+}
+
+func ok(p:int):Step {
+    return Step{pos: p, err: ""}
+}
+
+func fail(p:int, msg:string):Step {
+    return Step{pos: p, err: msg + " at offset " + p}
+}
+
+// The characters that need escape sequences in OmniLang source.
+// NOTE: on the VM these are wrong - string literals are not unescaped there
+// ("\"" evaluates to a single backslash, "\n" to backslash + 'n') - so the
+// VM rejects every JSON string. There is no portable way to write a double
+// quote: chars cannot be converted to strings or ints.
+func dq():string { return "\"" }
+func bs():string { return "\\" }
+
+func ch(s:string, i:int):string {
+    if i < 0 || i >= std.string.length(s) {
+        return ""
+    }
+    return std.string.substring(s, i, i + 1)
+}
+
+func is_ws(c:string):bool {
+    return c == " " || c == "\n" || c == "\t" || c == "\r"
+}
+
+func is_digit(c:string):bool {
+    return c != "" && std.string.index_of("0123456789", c) >= 0
+}
+
+func is_hex(c:string):bool {
+    return c != "" && std.string.index_of("0123456789abcdefABCDEF", c) >= 0
+}
+
+func ws(s:string, i:int):int {
+    if is_ws(ch(s, i)) {
+        return ws(s, i + 1)
+    }
+    return i
+}
+
+func digits(s:string, i:int):int {
+    if is_digit(ch(s, i)) {
+        return digits(s, i + 1)
+    }
+    return i
+}
+
+// ------------------------------------------------------------- validator
+
+func expect_word(s:string, i:int, w:string):Step {
+    if std.string.substring(s, i, i + std.string.length(w)) == w {
+        return ok(i + std.string.length(w))
+    }
+    return fail(i, "invalid literal")
+}
+
+func parse_number(s:string, start:int):Step {
+    var i:int = start + 0
+    if ch(s, i) == "-" {
+        return parse_unsigned(s, i + 1)
+    }
+    return parse_unsigned(s, i)
+}
+
+func parse_unsigned(s:string, i:int):Step {
+    if !is_digit(ch(s, i)) {
+        return fail(i, "digit expected")
+    }
+    if ch(s, i) == "0" && is_digit(ch(s, i + 1)) {
+        return fail(i, "leading zero")
+    }
+    return parse_fraction(s, digits(s, i))
+}
+
+func parse_fraction(s:string, i:int):Step {
+    if ch(s, i) != "." {
+        return parse_exponent(s, i)
+    }
+    if !is_digit(ch(s, i + 1)) {
+        return fail(i + 1, "digit expected after '.'")
+    }
+    return parse_exponent(s, digits(s, i + 1))
+}
+
+func parse_exponent(s:string, i:int):Step {
+    if ch(s, i) != "e" && ch(s, i) != "E" {
+        return ok(i)
+    }
+    let j:int = i + 1 + sign_len(ch(s, i + 1))
+    if !is_digit(ch(s, j)) {
+        return fail(j, "digit expected in exponent")
+    }
+    return ok(digits(s, j))
+}
+
+func sign_len(c:string):int {
+    if c == "+" || c == "-" {
+        return 1
+    }
+    return 0
+}
+
+// i points just after the opening quote.
+func parse_string_body(s:string, i:int):Step {
+    let c:string = ch(s, i)
+    if c == "" {
+        return fail(i, "unterminated string")
+    }
+    if c == dq() {
+        return ok(i + 1)
+    }
+    if c == "\n" || c == "\t" {
+        return fail(i, "control character in string")
+    }
+    if c != bs() {
+        return parse_string_body(s, i + 1)
+    }
+    let e:string = ch(s, i + 1)
+    if e == "u" {
+        if is_hex(ch(s, i + 2)) && is_hex(ch(s, i + 3)) && is_hex(ch(s, i + 4)) && is_hex(ch(s, i + 5)) {
+            return parse_string_body(s, i + 6)
+        }
+        return fail(i, "bad \\u escape")
+    }
+    if e != "" && std.string.index_of("/bfnrt", e) >= 0 || e == dq() || e == bs() {
+        return parse_string_body(s, i + 2)
+    }
+    return fail(i, "bad escape")
+}
+
+func parse_string(s:string, i:int):Step {
+    if ch(s, i) != dq() {
+        return fail(i, "string expected")
+    }
+    return parse_string_body(s, i + 1)
+}
+
+func parse_value(s:string, start:int, depth:int):Step {
+    let i:int = ws(s, start)
+    let c:string = ch(s, i)
+    if depth > 32 {
+        return fail(i, "nesting too deep")
+    }
+    if c == "{" {
+        let j:int = ws(s, i + 1)
+        if ch(s, j) == "}" {
+            return ok(j + 1)
+        }
+        return parse_members(s, j, depth + 1)
+    }
+    if c == "[" {
+        let j:int = ws(s, i + 1)
+        if ch(s, j) == "]" {
+            return ok(j + 1)
+        }
+        return parse_elements(s, j, depth + 1)
+    }
+    if c == dq() {
+        return parse_string(s, i)
+    }
+    if c == "t" {
+        return expect_word(s, i, "true")
+    }
+    if c == "f" {
+        return expect_word(s, i, "false")
+    }
+    if c == "n" {
+        return expect_word(s, i, "null")
+    }
+    if c == "-" || is_digit(c) {
+        return parse_number(s, i)
+    }
+    if c == "" {
+        return fail(i, "unexpected end of input")
+    }
+    return fail(i, "unexpected '" + c + "'")
+}
+
+func parse_members(s:string, start:int, depth:int):Step {
+    let i:int = ws(s, start)
+    let key:Step = parse_string(s, i)
+    if key.err != "" {
+        return fail(i, "object key expected")
+    }
+    let colon:int = ws(s, key.pos)
+    if ch(s, colon) != ":" {
+        return fail(colon, "':' expected")
+    }
+    let v:Step = parse_value(s, colon + 1, depth)
+    if v.err != "" {
+        return v
+    }
+    let after:int = ws(s, v.pos)
+    if ch(s, after) == "," {
+        return parse_members(s, after + 1, depth)
+    }
+    if ch(s, after) == "}" {
+        return ok(after + 1)
+    }
+    return fail(after, "',' or '}' expected")
+}
+
+func parse_elements(s:string, start:int, depth:int):Step {
+    let v:Step = parse_value(s, start, depth)
+    if v.err != "" {
+        return v
+    }
+    let after:int = ws(s, v.pos)
+    if ch(s, after) == "," {
+        return parse_elements(s, after + 1, depth)
+    }
+    if ch(s, after) == "]" {
+        return ok(after + 1)
+    }
+    return fail(after, "',' or ']' expected")
+}
+
+func validate(s:string):Step {
+    let v:Step = parse_value(s, 0, 0)
+    if v.err != "" {
+        return v
+    }
+    let end:int = ws(s, v.pos)
+    if end < std.string.length(s) {
+        return fail(end, "trailing characters")
+    }
+    return v
+}
+
+// ---------------------------------------------------------- pretty printer
+// Only called on validated input. Output is printed line by line (building
+// one string would need "\n", which the VM does not unescape).
+
+func value_end(s:string, i:int):int {
+    return parse_value(s, i, 0).pos
+}
+
+func trailer(s:string, after:int):string {
+    if ch(s, after) == "," {
+        return ","
+    }
+    return ""
+}
+
+func print_value(s:string, start:int, indent:string, prefix:string, suffix:string) {
+    let i:int = ws(s, start)
+    let c:string = ch(s, i)
+    if c == "{" || c == "[" {
+        let close:string = closer(c)
+        let j:int = ws(s, i + 1)
+        if ch(s, j) == close {
+            std.io.println(indent + prefix + c + close + suffix)
+            return
+        }
+        std.io.println(indent + prefix + c)
+        print_items(s, j, indent + "  ", c == "{")
+        std.io.println(indent + close + suffix)
+        return
+    }
+    std.io.println(indent + prefix + std.string.substring(s, i, value_end(s, i)) + suffix)
+}
+
+func closer(open:string):string {
+    if open == "{" {
+        return "}"
+    }
+    return "]"
+}
+
+// Prints the members/elements starting at i, up to the closing bracket.
+func print_items(s:string, start:int, indent:string, is_object:bool) {
+    let i:int = ws(s, start)
+    let vstart:int = value_start(s, i, is_object)
+    let label:string = key_label(s, i, is_object)
+    let after:int = ws(s, value_end(s, vstart))
+    print_value(s, vstart, indent, label, trailer(s, after))
+    if ch(s, after) == "," {
+        print_items(s, after + 1, indent, is_object)
+    }
+}
+
+func value_start(s:string, i:int, is_object:bool):int {
+    if is_object {
+        return ws(s, parse_string(s, i).pos) + 1
+    }
+    return i
+}
+
+func key_label(s:string, i:int, is_object:bool):string {
+    if is_object {
+        return std.string.substring(s, i, parse_string(s, i).pos) + ": "
+    }
+    return ""
+}
+
+// ---------------------------------------------------------------- minifier
+
+// Copies s without whitespace outside strings.
+// Intended: a loop toggling `in_string` inside if/else; rewritten as
+// recursion that copies whole string tokens at once.
+func minify(s:string, i:int, acc:string):string {
+    let c:string = ch(s, i)
+    if c == "" {
+        return acc
+    }
+    if c == dq() {
+        let end:int = parse_string(s, i).pos
+        return minify(s, end, acc + std.string.substring(s, i, end))
+    }
+    if is_ws(c) {
+        return minify(s, i + 1, acc)
+    }
+    return minify(s, i + 1, acc + c)
+}
+
+// ------------------------------------------------------------------- main
+
+func as_string(s:string):string {
+    // std.os.read_file's result is typed void on C; see wordfreq README.
+    return s
+}
+
+func check_invalid(doc:string):int {
+    let r:Step = validate(doc)
+    if r.err == "" {
+        std.io.println("  NOT REJECTED: " + doc)
+        return 1
+    }
+    std.io.println("  " + doc + "  ->  " + r.err)
+    return 0
+}
+
+func main():int {
+    let doc:string = as_string(std.os.read_file("data.json"))
+    let r:Step = validate(doc)
+    if r.err != "" {
+        std.io.println("data.json is invalid: " + r.err)
+        return 1
+    }
+    std.io.println("data.json is valid (" + std.string.length(doc) + " bytes)")
+    std.io.println("pretty:")
+    print_value(doc, 0, "", "", "")
+    let mini:string = minify(doc, 0, "")
+    std.io.println("minified (" + std.string.length(mini) + " bytes):")
+    std.io.println(mini)
+    std.io.println("minified output re-validates: " + (validate(mini).err == ""))
+
+    std.io.println("invalid documents:")
+    var missed:int = 0
+    missed = missed + check_invalid("{\"a\": 1,}")
+    missed = missed + check_invalid("[1, 2")
+    missed = missed + check_invalid("{\"a\" 1}")
+    missed = missed + check_invalid("[01]")
+    missed = missed + check_invalid("[1.]")
+    missed = missed + check_invalid("[-]")
+    missed = missed + check_invalid("[1e]")
+    missed = missed + check_invalid("[tru]")
+    missed = missed + check_invalid("{\"k\": \"\\x\"}")
+    missed = missed + check_invalid("[\"abc")
+    missed = missed + check_invalid("{1: 2}")
+    missed = missed + check_invalid("[] []")
+    missed = missed + check_invalid("")
+    std.io.println("valid documents:")
+    std.io.println("  [] -> " + validate("[]").err)
+    std.io.println("  0 -> " + validate("0").err)
+    std.io.println("  [true,false,null,-0.5E+10] -> " + validate("[true,false,null,-0.5E+10]").err)
+    std.io.println("missed: " + missed)
+    return 0
+}

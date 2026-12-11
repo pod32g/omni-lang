@@ -1,0 +1,52 @@
+data.json is valid (244 bytes)
+pretty:
+{
+  "name": "OmniLang",
+  "version": [
+    0,
+    5,
+    1
+  ],
+  "stable": false,
+  "maintainers": [
+    {
+      "id": 1,
+      "handle": "pod32g",
+      "langs": [
+        "go",
+        "c"
+      ]
+    },
+    {
+      "id": 2,
+      "handle": "x\"y",
+      "langs": []
+    }
+  ],
+  "ratio": -12.5e-3,
+  "meta": {},
+  "tags": null,
+  "path": "a\\b\/c\u00e9"
+}
+minified (212 bytes):
+{"name":"OmniLang","version":[0,5,1],"stable":false,"maintainers":[{"id":1,"handle":"pod32g","langs":["go","c"]},{"id":2,"handle":"x\"y","langs":[]}],"ratio":-12.5e-3,"meta":{},"tags":null,"path":"a\\b\/c\u00e9"}
+minified output re-validates: true
+invalid documents:
+  {"a": 1,}  ->  object key expected at offset 8
+  [1, 2  ->  ',' or ']' expected at offset 5
+  {"a" 1}  ->  ':' expected at offset 5
+  [01]  ->  leading zero at offset 1
+  [1.]  ->  digit expected after '.' at offset 3
+  [-]  ->  digit expected at offset 2
+  [1e]  ->  digit expected in exponent at offset 3
+  [tru]  ->  invalid literal at offset 1
+  {"k": "\x"}  ->  bad escape at offset 7
+  ["abc  ->  unterminated string at offset 5
+  {1: 2}  ->  object key expected at offset 1
+  [] []  ->  trailing characters at offset 3
+    ->  unexpected end of input at offset 0
+valid documents:
+  [] -> 
+  0 -> 
+  [true,false,null,-0.5E+10] -> 
+missed: 0
