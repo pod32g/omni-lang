@@ -12,6 +12,7 @@ import (
 
 	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/compiler"
+	"github.com/omni-lang/omni/internal/format"
 	"github.com/omni-lang/omni/internal/lexer"
 	"github.com/omni-lang/omni/internal/parser"
 )
@@ -130,9 +131,10 @@ func (s *Server) dispatch(req request) (interface{}, *responseError) {
 					"change":    1, // full
 					"save":      map[string]interface{}{"includeText": true},
 				},
-				"documentSymbolProvider": true,
-				"definitionProvider":     true,
-				"hoverProvider":          true,
+				"documentSymbolProvider":     true,
+				"definitionProvider":         true,
+				"hoverProvider":              true,
+				"documentFormattingProvider": true,
 			},
 			"serverInfo": map[string]interface{}{"name": "omnils"},
 		}, nil
@@ -201,6 +203,16 @@ func (s *Server) dispatch(req request) (interface{}, *responseError) {
 			return nil, nil
 		}
 		return Location{URI: d.uri, Range: spanRange(d.lines, ref.nameSpan)}, nil
+	case "textDocument/formatting":
+		var p DocumentFormattingParams
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		d := s.docs[p.TextDocument.URI]
+		if d == nil {
+			return nil, nil
+		}
+		return formattingEdits(d.text), nil
 	case "textDocument/hover":
 		var p TextDocumentPositionParams
 		if err := decode(&p); err != nil {
@@ -347,4 +359,16 @@ func imports(mod *ast.Module) []*ast.ImportDecl {
 		}
 	}
 	return out
+}
+
+// formattingEdits returns the edits that format text: none if it is already
+// formatted or does not lex, otherwise one edit replacing the whole document.
+func formattingEdits(text string) []TextEdit {
+	out, err := format.Source(text)
+	if err != nil || out == text {
+		return []TextEdit{}
+	}
+	lines := splitLines(text)
+	end := Position{Line: len(lines) - 1, Character: lineUTF16Len(lines[len(lines)-1])}
+	return []TextEdit{{Range: Range{End: end}, NewText: out}}
 }

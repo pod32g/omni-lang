@@ -466,3 +466,41 @@ func TestNonCheckerDiagnostics(t *testing.T) {
 	}
 	c.shutdown()
 }
+
+func TestFormatting(t *testing.T) {
+	c := startServer(t)
+	c.initialize()
+	src := "func main():int{\n  let x=1+2 // sum\nreturn x\n}"
+	uri := writeDoc(t, "fmt.omni", src)
+	c.open(uri, src)
+	resp := c.request("textDocument/formatting", map[string]interface{}{
+		"textDocument": map[string]interface{}{"uri": uri},
+		"options":      map[string]interface{}{"tabSize": 4, "insertSpaces": true},
+	})
+	edits, ok := resp["result"].([]interface{})
+	if !ok || len(edits) != 1 {
+		t.Fatalf("formatting result: %v", resp)
+	}
+	edit := edits[0].(map[string]interface{})
+	if r := rangeOf(edit["range"]); r != [4]int{0, 0, 3, 1} {
+		t.Errorf("edit range = %v", r)
+	}
+	want := "func main():int{\n    let x = 1 + 2 // sum\n    return x\n}\n"
+	if got := edit["newText"]; got != want {
+		t.Errorf("newText = %q, want %q", got, want)
+	}
+
+	// Already formatted, or not lexable: no edits.
+	for _, text := range []string{want, "let s = \"unterminated"} {
+		c.notify("textDocument/didChange", map[string]interface{}{
+			"textDocument":   map[string]interface{}{"uri": uri, "version": 2},
+			"contentChanges": []interface{}{map[string]interface{}{"text": text}},
+		})
+		c.diagnostics(uri)
+		resp = c.request("textDocument/formatting", map[string]interface{}{"textDocument": map[string]interface{}{"uri": uri}})
+		if edits, ok := resp["result"].([]interface{}); !ok || len(edits) != 0 {
+			t.Errorf("%q: expected no edits, got %v", text, resp)
+		}
+	}
+	c.shutdown()
+}
