@@ -206,14 +206,10 @@ fn compile_mir_to_object_with_opt(
         "speed" | "1" | "O1" => {
             flag_builder.set("opt_level", "speed").unwrap();
         }
-        "speed_and_size" | "2" | "O2" => {
+        // Cranelift has no separate "best" or "size" levels; an unknown
+        // value made set() fail and the unwrap abort the host process.
+        "speed_and_size" | "2" | "O2" | "best" | "3" | "O3" | "size" | "s" | "Os" => {
             flag_builder.set("opt_level", "speed_and_size").unwrap();
-        }
-        "best" | "3" | "O3" => {
-            flag_builder.set("opt_level", "best").unwrap();
-        }
-        "size" | "s" | "Os" => {
-            flag_builder.set("opt_level", "size").unwrap();
         }
         _ => {
             flag_builder.set("opt_level", "speed").unwrap(); // Default to speed
