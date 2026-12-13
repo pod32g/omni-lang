@@ -608,18 +608,17 @@ func TestCGenerator(t *testing.T) {
 	})
 
 	t.Run("IsPrimitiveType", func(t *testing.T) {
-		generator := NewCGenerator(module)
 		primitives := []string{"int", "float", "double", "string", "void", "bool", "ptr"}
 		nonPrimitives := []string{"array<int>", "map<string,int>", "Point", "CustomType"}
 
 		for _, typ := range primitives {
-			if !generator.isPrimitiveType(typ) {
+			if !isPrimitiveType(typ) {
 				t.Errorf("Expected isPrimitiveType(%q) to be true", typ)
 			}
 		}
 
 		for _, typ := range nonPrimitives {
-			if generator.isPrimitiveType(typ) {
+			if isPrimitiveType(typ) {
 				t.Errorf("Expected isPrimitiveType(%q) to be false", typ)
 			}
 		}
@@ -2735,7 +2734,7 @@ func TestCGenerator(t *testing.T) {
 		}
 
 		result := generator.output.String()
-		if want := "(__typeof__(int32_t (*)(int32_t)) fn)"; !strings.Contains(result, want) {
+		if want := "(__typeof__(int32_t (*)(int32_t)) p_fn)"; !strings.Contains(result, want) {
 			t.Errorf("expected the parameter list %s in:\n%s", want, result)
 		}
 	})
@@ -3006,6 +3005,7 @@ func TestCGenerator(t *testing.T) {
 
 	t.Run("GenerateCompleteModuleWithStructs", func(t *testing.T) {
 		complexModule := &mir.Module{
+			Structs: []mir.Struct{{Name: "Point", Fields: []mir.StructField{{Name: "x", Type: "int"}, {Name: "y", Type: "int"}}}},
 			Functions: []*mir.Function{
 				{
 					Name:       "test",
@@ -3059,7 +3059,7 @@ func TestCGenerator(t *testing.T) {
 		}
 
 		// Check for struct operations
-		if !strings.Contains(result, "omni_struct") {
+		if !strings.Contains(result, "v2 = v1.f_x;") {
 			t.Error("Expected struct operations in generated code")
 		}
 	})
@@ -3308,6 +3308,7 @@ func TestCGenerator(t *testing.T) {
 
 	t.Run("GenerateModuleWithStructs", func(t *testing.T) {
 		structModule := &mir.Module{
+			Structs: []mir.Struct{{Name: "Point", Fields: []mir.StructField{{Name: "x", Type: "int"}, {Name: "y", Type: "int"}}}},
 			Functions: []*mir.Function{
 				{
 					Name:       "test",
@@ -3355,10 +3356,10 @@ func TestCGenerator(t *testing.T) {
 			t.Fatalf("GenerateC failed: %v", err)
 		}
 
-		if !strings.Contains(result, "omni_struct_create") {
+		if !strings.Contains(result, ".f_x = 1;") {
 			t.Error("Expected struct creation in generated code")
 		}
-		if !strings.Contains(result, "omni_struct_get_int_field") {
+		if !strings.Contains(result, "v2 = v1.f_x;") {
 			t.Error("Expected struct field access in generated code")
 		}
 	})

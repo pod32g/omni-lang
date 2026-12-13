@@ -10,16 +10,16 @@ func TestFunctionTypesInC(t *testing.T) {
 	fn := &mir.Function{Name: "pick", ReturnType: "(int) -> int", Params: []mir.Param{{Name: "f", Type: "(int) -> int"}, {Name: "n", Type: "long"}}}
 	g := NewCGenerator(&mir.Module{Functions: []*mir.Function{fn}})
 	for omni, want := range map[string]string{
-		"() -> void":                         "__typeof__(void (*)())",
-		"(int, string) -> bool":              "__typeof__(int32_t (*)(int32_t, const char*))",
-		"(map<string,int>, array<int>) -> T": "__typeof__(omni_struct_t* (*)(omni_map_t*, omni_slice_t))",
-		"((int) -> int) -> (int) -> long":    "__typeof__(__typeof__(int64_t (*)(int32_t)) (*)(__typeof__(int32_t (*)(int32_t))))",
+		"() -> void":            "__typeof__(void (*)())",
+		"(int, string) -> bool": "__typeof__(int32_t (*)(int32_t, const char*))",
+		"(map<string,int>, array<int>) -> std.web.Context": "__typeof__(omni_struct_t* (*)(omni_map_t*, omni_slice_t))",
+		"((int) -> int) -> (int) -> long":                  "__typeof__(__typeof__(int64_t (*)(int32_t)) (*)(__typeof__(int32_t (*)(int32_t))))",
 	} {
 		if got := g.mapType(omni); got != want {
 			t.Errorf("mapType(%q) = %s, want %s", omni, got, want)
 		}
 	}
-	if got, want := g.functionSignature(fn), "__typeof__(int32_t (*)(int32_t)) omni_fn_pick(__typeof__(int32_t (*)(int32_t)) f, int64_t n)"; got != want {
+	if got, want := g.functionSignature(fn), "__typeof__(int32_t (*)(int32_t)) omni_fn_pick(__typeof__(int32_t (*)(int32_t)) p_f, int64_t p_n)"; got != want {
 		t.Errorf("functionSignature = %s, want %s", got, want)
 	}
 }

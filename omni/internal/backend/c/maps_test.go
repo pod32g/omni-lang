@@ -18,7 +18,7 @@ func TestMapAccessInC(t *testing.T) {
 		{"map<char,double>", "omni_map_put_int_float(m, k, v7);", "r = omni_map_get_int_float(m, k);"},
 		{"map<string,long>", "omni_map_store_string(m, k, (int64_t[]){v7}, sizeof(int64_t));", "else r = 0;"},
 		{"map<long,int>", "omni_map_store_long(m, k, (int32_t[]){v7}, sizeof(int32_t));", "omni_map_find_long(m, k); if (found) r = *(int32_t*)found;"},
-		{"map<int,P>", "(omni_s_P[]){v7}", `else r = (omni_s_P){.n = 0, .s = "", .m = omni_map_create()};`},
+		{"map<int,P>", "(omni_s_P[]){v7}", `else r = (omni_s_P){.f_n = 0, .f_s = "", .f_m = omni_map_create()};`},
 		{"map<int,map<int,int>>", "(omni_map_t*[]){v7}", "else r = omni_map_create();"},
 		{"map<int,F>", "(omni_s_F[]){v7}", "else omni_panic_map_key();"},
 		{"map<string,any>", "omni_map_put_string_any(m, k, omni_any_box((double[]){v7}, sizeof(double)), OMNI_TYPE_FLOAT);", ""},

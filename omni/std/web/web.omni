@@ -411,7 +411,7 @@ func server_use_after(server:Server, middleware:Middleware) {
 
 // middleware_logger logs requests
 func middleware_logger(ctx:Context):Context {
-    std.io.println("[" + std.time.time_to_string(std.time.now()) + "] " + ctx.request.method + " " + ctx.request.url)
+    std.io.println(ctx.request.method + " " + ctx.request.url)
     return ctx
 }
 

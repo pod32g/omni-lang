@@ -108,7 +108,7 @@ func (g *CGenerator) zeroValue(t string) (string, bool) {
 			if !ok {
 				return "", false
 			}
-			fields = append(fields, "."+f.Name+" = "+zero)
+			fields = append(fields, "."+cField(f.Name)+" = "+zero)
 		}
 		if len(fields) == 0 {
 			return "(" + ct + "){0}", true

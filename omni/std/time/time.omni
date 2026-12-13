@@ -119,29 +119,20 @@ func time_from_string(time_str:string):Time {
 // ============================================================================
 
 // time_to_unix converts a Time to a Unix timestamp
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func time_to_unix(t:Time):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return 0
 }
 
 // time_to_string converts a Time to a string in RFC3339 format
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func time_to_string(t:Time):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return ""
 }
 
 // time_to_unix_nano converts a Time to Unix nanoseconds
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func time_to_unix_nano(t:Time):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return 0
 }
 
@@ -307,11 +298,8 @@ func duration_to_days(d:Duration):float {
 }
 
 // duration_to_string converts a Duration to a string
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func duration_to_string(d:Duration):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return ""
 }
 

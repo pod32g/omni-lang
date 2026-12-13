@@ -40,7 +40,7 @@ func make():*Node => new Node
 		// q - 1 negates the offset.
 		"= neg.int %",
 		// new T allocates sizeof(T) bytes.
-		"call.void* malloc, %",
+		"call.void* omni.malloc, %",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in\n%s", want, got)

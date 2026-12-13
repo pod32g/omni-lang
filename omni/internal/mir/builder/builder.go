@@ -1322,11 +1322,11 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 		targetType := fb.mb.typeString(e.Type)
 		pointerType := "*" + targetType
 
-		// malloc(sizeof(T))
+		// malloc(sizeof(T)). The name has a dot: a program may have its own malloc.
 		size := fb.emitSizeofType(targetType)
 		id := fb.fn.NextValue()
 		operands := []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: "malloc"},
+			{Kind: mir.OperandLiteral, Literal: "omni.malloc"},
 			valueOperand(size.ID, size.Type),
 		}
 
@@ -1362,7 +1362,7 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 		// Call free to deallocate memory
 		id := fb.fn.NextValue()
 		operands := []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: "free"},
+			{Kind: mir.OperandLiteral, Literal: "omni.free"},
 			valueOperand(targetValue.ID, targetValue.Type),
 		}
 
@@ -1704,21 +1704,6 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 		operands = append(operands, valueOperand(fn.ID, fn.Type))
 	}
 	id := fb.fn.NextValue()
-	// Normalize alias-only module calls like io.println -> std.io.println
-	if !strings.HasPrefix(calleeName, "std.") && strings.Contains(calleeName, ".") {
-		// Best-effort normalization: if the first segment matches a known std submodule
-		parts := strings.Split(calleeName, ".")
-		switch parts[0] {
-		case "io", "math", "string", "str", "array", "os", "collections":
-			if parts[0] == "str" {
-				// Map str to std.string
-				calleeName = "std.string." + parts[1]
-			} else {
-				calleeName = "std." + calleeName
-			}
-		}
-	}
-
 	// Handle function calls
 	resultType := inferTypePlaceholder
 	typeFromFirstArg := false

@@ -221,6 +221,40 @@ int main(void) {
 	}
 }
 
+// TestFieldAndParameterNames: names with a meaning in C are ordinary names.
+func TestFieldAndParameterNames(t *testing.T) {
+	requireClang(t)
+	src := `
+struct S { register:int register_:int INT32_MAX:int size_t:int }
+func f(v3:int, int32_t:int, short:int, omni_v0:int):int { return (v3 + int32_t) * short + omni_v0 }
+func g():int {
+    let s = S{register: 1, register_: 2, INT32_MAX: 3, size_t: 4}
+    return f(s.register, s.register_, s.INT32_MAX, s.size_t)
+}
+`
+	if _, err := compileObj(t, src, "x86_64-unknown-none", "obj"); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestOwnMemcpy: a program that defines memcpy gets no second, weak one.
+func TestOwnMemcpy(t *testing.T) {
+	requireClang(t)
+	src := `
+struct Big { a:long b:long c:long d:long e:long }
+func memcpy(dst:*byte, src:*byte, n:long):*byte {
+    for i:long = 0; i < n; i++ { dst[i] = src[i] }
+    return dst
+}
+func copy(b:Big):Big { return b }
+`
+	for _, triple := range []string{"x86_64-unknown-none", "aarch64-unknown-none"} {
+		if _, err := compileObj(t, src, triple, "obj"); err != nil {
+			t.Errorf("%s: %v", triple, err)
+		}
+	}
+}
+
 func TestStructDiagnostics(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"recursive by value", "struct A {\n b:B\n}\nstruct B {\n a:A\n}\nfunc f(a:A):int => 1", "contains itself by value"},

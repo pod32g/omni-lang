@@ -4,14 +4,16 @@ import (
 	"strings"
 
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
-// reachableModule drops imported (module-qualified, e.g. std.*) functions
-// that are not reachable from main or from any program-level function:
-// called directly, referenced as a value (func.ref, closures) or named by any
-// literal operand. Std modules declare many functions a program never uses,
-// and some cannot be lowered to C at all. Functions declared by the program
-// itself are always kept. Modules without main are returned unchanged.
+// reachableModule drops functions that nothing uses and that may not compile:
+// those of std modules, some of which have placeholder bodies, and those of the
+// program that have no C signature (generic functions, any and union
+// parameters; the checker rejects their calls). A function is used if main or
+// another program function calls it, refers to it as a value (func.ref,
+// closures) or names it in any literal operand. Modules without main are
+// returned unchanged.
 func reachableModule(mod *mir.Module) *mir.Module {
 	if mod == nil {
 		return mod
@@ -26,7 +28,7 @@ func reachableModule(mod *mir.Module) *mir.Module {
 	seen := map[string]bool{}
 	var work []string
 	for _, fn := range mod.Functions {
-		if !strings.Contains(fn.Name, ".") {
+		if !strings.Contains(fn.Name, ".") && hasCSignature(mod, fn) {
 			work = append(work, fn.Name)
 		}
 	}
@@ -62,6 +64,29 @@ func reachableModule(mod *mir.Module) *mir.Module {
 	return &pruned
 }
 
+// hasCSignature reports whether C has a type for each parameter of fn and for
+// its result.
+func hasCSignature(mod *mir.Module, fn *mir.Function) bool {
+	known := map[string]bool{"array": true, "map": true, "Promise": true}
+	for _, st := range mod.Structs {
+		known[st.Name] = true
+	}
+	ok := true
+	check := func(t string) {
+		ok = ok && !strings.Contains(t, "|")
+		types.Rewrite(t, func(t string) string {
+			base, _, _ := types.Generic(t)
+			ok = ok && (known[base] || isPrimitiveType(base) || isRuntimeStruct(base))
+			return t
+		})
+	}
+	check(fn.ReturnType)
+	for _, p := range fn.Params {
+		check(p.Type)
+	}
+	return ok
+}
+
 // StdRuntimeFunction reports whether calls to the std function name (its
 // qualified name, e.g. std.string.length) are lowered to a C runtime function
 // rather than to the function's compiled OmniLang body, and which one.
@@ -90,15 +115,15 @@ func StdRuntimeFunction(name string) (string, bool) {
 // the array<string> returned by a call), so the C variable gets the right type.
 func inferElementTypes(mod *mir.Module) {
 	for _, fn := range mod.Functions {
-		types := map[mir.ValueID]string{}
+		known := map[mir.ValueID]string{}
 		for _, p := range fn.Params {
-			types[p.ID] = p.Type
+			known[p.ID] = p.Type
 		}
 		for _, b := range fn.Blocks {
 			for i := range b.Instructions {
 				inst := &b.Instructions[i]
 				if inst.ID != mir.InvalidValue && inst.Type != "" && inst.Type != inferTypePlaceholder {
-					types[inst.ID] = inst.Type
+					known[inst.ID] = inst.Type
 				}
 			}
 		}
@@ -111,13 +136,13 @@ func inferElementTypes(mod *mir.Module) {
 				target := inst.Operands[0]
 				t := target.Type
 				if target.Kind == mir.OperandValue {
-					if known, ok := types[target.Value]; ok {
-						t = known
+					if k, ok := known[target.Value]; ok {
+						t = k
 					}
 				}
 				if elem, ok := arrayElem(t); ok && elem != inferTypePlaceholder && elem != "<infer>" {
 					inst.Type = elem
-					types[inst.ID] = elem
+					known[inst.ID] = elem
 				}
 			}
 		}
