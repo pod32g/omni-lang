@@ -34,7 +34,7 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | `core.mem` intrinsics | done (`cb6bf00`) | QEMU demo VGA/heap checks | volatile only |
 | QEMU bare-metal demo (serial, MMIO, allocator, asm↔Omni ABI) | done (`cb6bf00`) | `TestBootInQEMU`, `run.sh` at O0–Os | Multiboot1 + ELF32 rewrap |
 | Global variables (all backends) | done for MIR/VM/freestanding (`12ac09c`); hosted C in progress (semantics stream) | `let`/`var` at top level fail in the MIR builder ("assignment to undefined variable") | needs MIR globals; constant initializers first |
-| Structs as value types with C layout (all backends, then freestanding) | done for user structs (C, VM, freestanding); std handle structs stay references | ADR-004 item 1 | hosted structs are heap linked lists with reference semantics; VM lacks field assignment |
+| Structs as value types with C layout (all backends, then freestanding) | done for every struct (C, VM, freestanding) | ADR-004 item 1 | hosted structs are heap linked lists with reference semantics; VM lacks field assignment |
 | Typed pointers + dereference (`*T`, `&x`) | done (hosted C + freestanding; VM rejects) | semantics.md §5b | `&local` deliberately unsupported (locals are registers) |
 | Fixed-width integer types (`i8`..`u64`) | todo | — | only int/long/byte exist |
 | AArch64 bare-metal boot test (QEMU virt) | todo | objects are generated and inspected | — |
@@ -78,7 +78,8 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | Name resolution | imported declarations are copied under the importer's alias, and std aliases are rewritten afterwards | one step that resolves every name to its full module path |
 | `std.web` | no server; the functions that need one are tagged | sockets on both backends, HTTP parsing, then routes |
 | `std.collections` set, queue, stack, tree types | tagged | generic structs of std on both backends |
-| `std.time` conversions, `std.array.shuffle`, `std.file.read` | tagged | a calendar; random numbers; a byte buffer type |
+| `std.network` HTTP and DNS clients | tagged (the VM used to answer 501 or 200 without a request) | sockets on both backends; the C runtime has an unused client |
+| `std.time` conversions and layouts, `std.array.shuffle`, `std.file.read` | tagged | a calendar; random numbers; a byte buffer type |
 | Async | runs synchronously; async I/O on the VM only | a real executor, or removal |
 
 Dead code to remove with the next change there: MIR operations `file.*`,

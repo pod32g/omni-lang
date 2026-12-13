@@ -939,7 +939,7 @@ func TestCGenerator(t *testing.T) {
 	})
 
 	t.Run("GenerateInstructionMember", func(t *testing.T) {
-		generator := NewCGenerator(module)
+		generator := NewCGenerator(&mir.Module{Structs: []mir.Struct{{Name: "Point", Fields: []mir.StructField{{Name: "x", Type: "int"}}}}})
 
 		// Create struct
 		generator.generateInstruction(&mir.Instruction{
@@ -2284,74 +2284,55 @@ func TestCGenerator(t *testing.T) {
 	})
 
 	t.Run("GenerateInstructionMemberAccessTypes", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test member access with different field types
-		memberTests := []struct {
-			fieldType    string
-			expectedFunc string
-		}{
-			{"string", "omni_struct_get_string_field"},
-			{"float", "omni_struct_get_float_field"},
-			{"double", "omni_struct_get_float_field"},
-			{"bool", "omni_struct_get_bool_field"},
-			{"int", "omni_struct_get_int_field"},
-		}
-
-		for _, tc := range memberTests {
-			// Create struct
-			generator.generateInstruction(&mir.Instruction{
-				ID: 1, Op: "struct.init", Type: "TestStruct",
-				Operands: []mir.Operand{
-					{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-					{Kind: mir.OperandLiteral, Literal: "1", Type: tc.fieldType},
-				},
-			})
-
-			// Test member access
-			err := generator.generateInstruction(&mir.Instruction{
-				ID: 2, Op: "member", Type: tc.fieldType,
-				Operands: []mir.Operand{
-					{Kind: mir.OperandValue, Value: 1, Type: "TestStruct"},
-					{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-				},
-			})
-
-			if err != nil {
-				t.Errorf("generateInstruction failed for member access (%s): %v", tc.fieldType, err)
-			}
-
-			result := generator.output.String()
-			if !strings.Contains(result, tc.expectedFunc) {
-				t.Errorf("Expected %s in output for field type %s, got: %s", tc.expectedFunc, tc.fieldType, result)
+		// The type of a field is the declared one, whatever the instruction says.
+		for _, inferred := range []bool{false, true} {
+			for _, fieldType := range []string{"string", "float", "double", "bool", "int"} {
+				generator := NewCGenerator(&mir.Module{Structs: []mir.Struct{{Name: "TestStruct", Fields: []mir.StructField{{Name: "field", Type: fieldType}}}}})
+				if err := generator.generateInstruction(&mir.Instruction{
+					ID: 1, Op: "struct.init", Type: "TestStruct",
+					Operands: []mir.Operand{
+						{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
+						{Kind: mir.OperandLiteral, Literal: "1", Type: fieldType},
+					},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				member := &mir.Instruction{
+					ID: 2, Op: "member", Type: fieldType,
+					Operands: []mir.Operand{
+						{Kind: mir.OperandValue, Value: 1, Type: "TestStruct"},
+						{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
+					},
+				}
+				if inferred {
+					member.Type = "<infer>"
+				}
+				if err := generator.generateInstruction(member); err != nil {
+					t.Fatal(err)
+				}
+				if got := generator.valueTypes[2]; got != fieldType {
+					t.Errorf("a %s field has type %q", fieldType, got)
+				}
+				if result := generator.output.String(); !strings.Contains(result, "v2 = v1.f_field;") {
+					t.Errorf("field type %s: no field access in: %s", fieldType, result)
+				}
 			}
 		}
 	})
 
-	t.Run("GenerateInstructionMemberAccessInferred", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Create struct
-		generator.generateInstruction(&mir.Instruction{
-			ID: 1, Op: "struct.init", Type: "TestStruct",
-			Operands: []mir.Operand{
-				{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-				{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
-			},
-		})
-		generator.valueTypes[1] = "TestStruct"
-
-		// Test member access with inferred type
-		err := generator.generateInstruction(&mir.Instruction{
-			ID: 2, Op: "member", Type: "<infer>",
-			Operands: []mir.Operand{
-				{Kind: mir.OperandValue, Value: 1, Type: "TestStruct"},
-				{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-			},
-		})
-
-		if err != nil {
-			t.Errorf("generateInstruction failed for member access (inferred): %v", err)
+	t.Run("GenerateInstructionMemberOfNoStruct", func(t *testing.T) {
+		for _, op := range []string{"member", "member.assign"} {
+			err := NewCGenerator(module).generateInstruction(&mir.Instruction{
+				ID: 2, Op: op, Type: "int",
+				Operands: []mir.Operand{
+					{Kind: mir.OperandValue, Value: 1, Type: "Unknown"},
+					{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
+					{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
+				},
+			})
+			if err == nil {
+				t.Errorf("%s of a type that is not a struct is no error", op)
+			}
 		}
 	})
 

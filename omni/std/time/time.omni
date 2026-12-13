@@ -433,9 +433,8 @@ func time_zone_name():string {
 // ============================================================================
 
 // time_format formats a time according to the given layout
-// [PARTIAL] Basic RFC3339 formatting available via time_to_string, custom layouts pending
+// @unimplemented: layouts are not supported yet; time_to_string gives RFC 3339
 func time_format(t:Time, layout:string):string {
-    // For now, use RFC3339 format. Full layout parsing would require more complex implementation
     return time_to_string(t)
 }
 

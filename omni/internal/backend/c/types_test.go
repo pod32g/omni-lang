@@ -8,12 +8,12 @@ import (
 
 func TestFunctionTypesInC(t *testing.T) {
 	fn := &mir.Function{Name: "pick", ReturnType: "(int) -> int", Params: []mir.Param{{Name: "f", Type: "(int) -> int"}, {Name: "n", Type: "long"}}}
-	g := NewCGenerator(&mir.Module{Functions: []*mir.Function{fn}})
+	g := NewCGenerator(&mir.Module{Structs: []mir.Struct{{Name: "std.time.Time"}}, Functions: []*mir.Function{fn}})
 	for omni, want := range map[string]string{
 		"() -> void":            "__typeof__(void (*)())",
 		"(int, string) -> bool": "__typeof__(int32_t (*)(int32_t, const char*))",
-		"(map<string,int>, array<int>) -> std.web.Context": "__typeof__(omni_struct_t* (*)(omni_map_t*, omni_slice_t))",
-		"((int) -> int) -> (int) -> long":                  "__typeof__(__typeof__(int64_t (*)(int32_t)) (*)(__typeof__(int32_t (*)(int32_t))))",
+		"(map<string,int>, array<int>) -> std.time.Time": "__typeof__(omni_g_std_x2Etime_x2ETime (*)(omni_map_t*, omni_slice_t))",
+		"((int) -> int) -> (int) -> long":                "__typeof__(__typeof__(int64_t (*)(int32_t)) (*)(__typeof__(int32_t (*)(int32_t))))",
 	} {
 		if got := g.mapType(omni); got != want {
 			t.Errorf("mapType(%q) = %s, want %s", omni, got, want)

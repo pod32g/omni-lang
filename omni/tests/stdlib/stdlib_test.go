@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -34,7 +35,7 @@ const (
 type stdFunc struct {
 	Module, Name, Signature string
 	Decl                    *ast.FuncDecl
-	Placeholder             bool // body only returns a default value / its input
+	Placeholder             bool // body only returns a default value / its input, or ignores a parameter
 	Tag                     moduleloader.Unimplemented
 	Tagged                  bool
 	VM, C                   string
@@ -155,6 +156,40 @@ func isPlaceholder(fn *ast.FuncDecl) bool {
 	return false
 }
 
+// unusedParameter returns the name of a parameter that the body of fn does not
+// mention: whatever the caller passes, the result is the same.
+func unusedParameter(fn *ast.FuncDecl) string {
+	used := map[string]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if !v.IsNil() {
+				if id, ok := v.Interface().(*ast.IdentifierExpr); ok {
+					used[strings.Split(id.Name, ".")[0]] = true
+				}
+				walk(v.Elem())
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				walk(v.Field(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(&fn.Body))
+	walk(reflect.ValueOf(&fn.ExprBody))
+	for _, p := range fn.Params {
+		if !used[p.Name] {
+			return p.Name
+		}
+	}
+	return ""
+}
+
 func typeString(t *ast.TypeExpr) string {
 	switch {
 	case t == nil:
@@ -211,7 +246,7 @@ func inventory(t *testing.T) []*stdFunc {
 			if !ok || strings.HasPrefix(fn.Name, "_") {
 				continue
 			}
-			f := &stdFunc{Module: mod, Name: fn.Name, Decl: fn, Signature: signature(fn), Placeholder: isPlaceholder(fn)}
+			f := &stdFunc{Module: mod, Name: fn.Name, Decl: fn, Signature: signature(fn), Placeholder: isPlaceholder(fn) || unusedParameter(fn) != ""}
 			out = append(out, f)
 		}
 	}

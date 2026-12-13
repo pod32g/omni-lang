@@ -161,13 +161,12 @@ errors in a string literal, and `(char)0` converts to the empty string. A
   changes `a[0]`, and a callee can update its argument's elements.
 * Indexing is bounds-checked. `a[i]` with `i < 0` or `i >= len(a)` is a
   runtime panic: `panic: index out of range [i] with length n`.
-* Structs declared by the program are values: assignment, parameter passing
+* Structs, those of std modules too, are values: assignment, parameter passing
   and returns copy them (fields are copied the same way, so an array field
   still shares its elements). `var q = p; q.x = 5` leaves `p` unchanged, and
   a callee's changes to a struct parameter are not visible to the caller.
   The hosted C backend lays them out as C structs (`omni_s_<Name>`, fields in
-  declaration order). Structs of std modules are values too, except those of
-  `std.network` and `std.web`, which are handles of the C runtime and shared.
+  declaration order).
 * A struct literal gives every field a value, once. A missing field is a
   compile error, not a zero.
 * A struct cannot contain itself by value, directly or through other structs;

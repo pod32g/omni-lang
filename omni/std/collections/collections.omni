@@ -154,6 +154,7 @@ func set_clear(s:set<int>) {
 
 // set_union creates a new set containing all elements from both sets
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 func set_union(a:set<int>, b:set<int>):set<int> {
     var result:set<int> = set_create()
     // This is an intrinsic function that will be wired to the runtime
@@ -163,6 +164,7 @@ func set_union(a:set<int>, b:set<int>):set<int> {
 
 // set_intersection creates a new set containing only elements in both sets
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 func set_intersection(a:set<int>, b:set<int>):set<int> {
     var result:set<int> = set_create()
     // This is an intrinsic function that will be wired to the runtime
@@ -172,6 +174,7 @@ func set_intersection(a:set<int>, b:set<int>):set<int> {
 
 // set_difference creates a new set containing elements in a but not in b
 // [IMPLEMENTED] Implemented in runtime
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 func set_difference(a:set<int>, b:set<int>):set<int> {
     var result:set<int> = set_create()
     // This is an intrinsic function that will be wired to the runtime

@@ -113,17 +113,18 @@ func (g *CGenerator) arrayConcatExpr(inst *mir.Instruction, left, right string) 
 // stdRuntimeCalls maps std functions to runtime C functions called with the
 // same arguments (docs/STDLIB.md).
 var stdRuntimeCalls = map[string]string{
-	"std.collections.size":   "omni_map_size",
-	"std.collections.get":    "omni_map_get_string_int",
-	"std.collections.set":    "omni_map_put_string_int",
-	"std.collections.has":    "omni_map_contains_string",
-	"std.collections.remove": "omni_map_remove_string",
-	"std.collections.clear":  "omni_map_clear",
-	"std.collections.keys":   "omni_map_keys_sorted_string_int",
-	"std.collections.values": "omni_map_values_sorted_string_int",
-	"std.collections.copy":   "omni_map_copy_string_int",
-	"std.collections.merge":  "omni_map_merge_string_int",
-	"std.os.args":            "omni_args_slice",
+	"std.collections.size":    "omni_map_size",
+	"std.collections.get":     "omni_map_get_string_int",
+	"std.collections.set":     "omni_map_put_string_int",
+	"std.collections.has":     "omni_map_contains_string",
+	"std.collections.remove":  "omni_map_remove_string",
+	"std.collections.clear":   "omni_map_clear",
+	"std.collections.keys":    "omni_map_keys_sorted_string_int",
+	"std.collections.values":  "omni_map_values_sorted_string_int",
+	"std.collections.copy":    "omni_map_copy_string_int",
+	"std.collections.merge":   "omni_map_merge_string_int",
+	"std.os.args":             "omni_args_slice",
+	"std.string.format_float": "omni_format_float",
 }
 
 // emitStdRuntimeCall lowers a call listed in stdRuntimeCalls.

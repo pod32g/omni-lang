@@ -214,6 +214,7 @@ char* omni_int_to_string(int32_t value);
 char* omni_long_to_string(int64_t value);
 char* omni_char_to_string(int32_t code_point);
 char* omni_float_to_string(double value);
+char* omni_format_float(double value, int32_t precision);
 char* omni_bool_to_string(int32_t value);
 int32_t omni_string_to_int(const char* str);
 double omni_string_to_float(const char* str);
@@ -385,15 +386,6 @@ typedef struct omni_ip_address {
     int32_t is_ipv6;
 } omni_ip_address_t;
 
-typedef struct omni_url {
-    char scheme[32];
-    char host[256];
-    int32_t port;
-    char path[512];
-    char query[512];
-    char fragment[256];
-} omni_url_t;
-
 typedef struct omni_http_request {
     char method[16];
     char url[512];
@@ -407,18 +399,6 @@ typedef struct omni_http_response {
     omni_map_t* headers;
     char* body;
 } omni_http_response_t;
-
-// IP address functions
-omni_ip_address_t* omni_ip_parse(const char* ip_str);
-int32_t omni_ip_is_valid(const char* ip_str);
-int32_t omni_ip_is_private(omni_ip_address_t* ip);
-int32_t omni_ip_is_loopback(omni_ip_address_t* ip);
-char* omni_ip_to_string(omni_ip_address_t* ip);
-
-// URL functions
-omni_url_t* omni_url_parse(const char* url_str);
-char* omni_url_to_string(omni_url_t* url);
-int32_t omni_url_is_valid(const char* url_str);
 
 // DNS functions
 omni_ip_address_t** omni_dns_lookup(const char* hostname, int32_t* count);
@@ -442,10 +422,7 @@ char* omni_http_request_get_header(omni_http_request_t* req, const char* name);
 void omni_http_request_destroy(omni_http_request_t* req);
 
 // Forward declarations for web framework (needed before function declarations)
-// Note: omni_struct_t is defined later, so we use a forward declaration here
-struct omni_struct;
 struct omni_server;
-typedef struct omni_struct omni_struct_t;
 typedef struct omni_server omni_server_t;
 
 // HTTP server functions
@@ -453,11 +430,6 @@ omni_http_request_t* omni_http_parse_request(const char* raw_request);
 char* omni_http_build_response(omni_http_response_t* resp);
 void omni_http_parse_query(const char* query_string, omni_map_t* params);
 int32_t omni_http_match_path(const char* pattern, const char* path, omni_map_t* params);
-
-// Context functions (for std.web framework)
-void* omni_context_body_json(omni_struct_t* ctx);
-omni_struct_t* omni_context_json(omni_struct_t* ctx, void* data);
-omni_struct_t* omni_context_file(omni_struct_t* ctx, const char* path);
 
 // WebSocket functions (stubs)
 
@@ -567,28 +539,8 @@ int32_t omni_socket_close(int32_t socket);
 
 // Network utility functions
 int32_t omni_network_is_connected();
-omni_ip_address_t* omni_network_get_local_ip();
+char* omni_local_ip();
 int32_t omni_network_ping(const char* host);
-
-// Struct operations
-// Note: omni_struct_t is forward declared above for web framework functions
-omni_struct_t* omni_struct_create();
-void omni_struct_destroy(omni_struct_t* struct_ptr);
-void omni_struct_set_string_field(omni_struct_t* struct_ptr, const char* field_name, const char* value);
-void omni_struct_set_int_field(omni_struct_t* struct_ptr, const char* field_name, int32_t value);
-void omni_struct_set_float_field(omni_struct_t* struct_ptr, const char* field_name, double value);
-void omni_struct_set_bool_field(omni_struct_t* struct_ptr, const char* field_name, int32_t value);
-void omni_struct_set_array_field(omni_struct_t* struct_ptr, const char* field_name, void* array_value, int32_t element_type, int32_t array_length);
-void omni_struct_set_map_field(omni_struct_t* struct_ptr, const char* field_name, omni_map_t* map_value);
-void omni_struct_set_struct_field(omni_struct_t* struct_ptr, const char* field_name, omni_struct_t* struct_value);
-void omni_struct_set_null_field(omni_struct_t* struct_ptr, const char* field_name);
-void omni_struct_set_slice_field(omni_struct_t* struct_ptr, const char* field_name, omni_slice_t value);
-omni_slice_t omni_struct_get_slice_field(omni_struct_t* struct_ptr, const char* field_name);
-const char* omni_struct_get_string_field(omni_struct_t* struct_ptr, const char* field_name);
-int32_t omni_struct_get_int_field(omni_struct_t* struct_ptr, const char* field_name);
-double omni_struct_get_float_field(omni_struct_t* struct_ptr, const char* field_name);
-int32_t omni_struct_get_bool_field(omni_struct_t* struct_ptr, const char* field_name);
-omni_struct_t* omni_struct_get_struct_field(omni_struct_t* struct_ptr, const char* field_name);
 
 double omni_pow(double x, double y);
 double omni_sqrt(double x);

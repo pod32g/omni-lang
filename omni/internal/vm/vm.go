@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
-	urlpkg "net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -2410,6 +2408,17 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 				return Result{Type: "string", Value: FormatFloat(fVal)}, true
 			}
 		}
+	case "std.string.format_float":
+		if len(operands) == 2 {
+			value, okValue := operandValue(fr, operands[0]).Value.(float64)
+			precision, okPrecision := operandValue(fr, operands[1]).Value.(int)
+			if okValue && okPrecision {
+				if math.IsNaN(value) || math.IsInf(value, 0) {
+					return Result{Type: "string", Value: FormatFloat(value)}, true
+				}
+				return Result{Type: "string", Value: strconv.FormatFloat(value, 'f', max(precision, 0), 64)}, true
+			}
+		}
 	case "std.string_to_int":
 		if len(operands) == 1 {
 			s := operandValue(fr, operands[0])
@@ -3164,86 +3173,6 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 			}
 		}
 		return Result{Type: "int", Value: -1}, true
-	case "std.network.ip_parse":
-		if len(operands) == 1 {
-			if ipStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				return Result{Type: "std.network.IPAddress", Value: buildIPAddressStruct(ipStr)}, true
-			}
-		}
-		return Result{Type: "std.network.IPAddress", Value: buildIPAddressStruct("")}, true
-	case "std.network.ip_is_valid":
-		if len(operands) == 1 {
-			if ipStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				return Result{Type: "bool", Value: net.ParseIP(ipStr) != nil}, true
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.ip_is_private":
-		if len(operands) == 1 {
-			if ipStr, ok := ipValueToString(operandValue(fr, operands[0])); ok {
-				if ip := net.ParseIP(ipStr); ip != nil {
-					return Result{Type: "bool", Value: ip.IsPrivate()}, true
-				}
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.ip_is_loopback":
-		if len(operands) == 1 {
-			if ipStr, ok := ipValueToString(operandValue(fr, operands[0])); ok {
-				if ip := net.ParseIP(ipStr); ip != nil {
-					return Result{Type: "bool", Value: ip.IsLoopback()}, true
-				}
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.ip_to_string":
-		if len(operands) == 1 {
-			if ipStr, ok := ipValueToString(operandValue(fr, operands[0])); ok {
-				return Result{Type: "string", Value: ipStr}, true
-			}
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.network.url_parse":
-		if len(operands) == 1 {
-			if urlStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				if parsed, urlErr := urlpkg.Parse(urlStr); urlErr == nil {
-					return Result{Type: "std.network.URL", Value: buildURLStruct(parsed)}, true
-				}
-			}
-		}
-		return Result{Type: "std.network.URL", Value: buildURLStruct(nil)}, true
-	case "std.network.url_to_string":
-		if len(operands) == 1 {
-			val := operandValue(fr, operands[0])
-			if val.Type == "string" {
-				return val, true
-			}
-			if urlStr, ok := urlFromStruct(val); ok {
-				return Result{Type: "string", Value: urlStr}, true
-			}
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.network.url_is_valid":
-		if len(operands) == 1 {
-			if urlStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				if parsed, parseErr := urlpkg.Parse(urlStr); parseErr == nil && parsed.Scheme != "" && parsed.Host != "" {
-					return Result{Type: "bool", Value: true}, true
-				}
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.dns_lookup":
-		return Result{Type: "array<std.network.IPAddress>", Value: []map[string]interface{}{}}, true
-	case "std.network.dns_reverse_lookup":
-		return Result{Type: "string", Value: ""}, true
-	case "std.network.http_get":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
-	case "std.network.http_post":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
-	case "std.network.http_put":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
-	case "std.network.http_delete":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
 	}
 
 	return Result{}, false
@@ -4341,109 +4270,6 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
-}
-
-func buildIPAddressStruct(address string) map[string]interface{} {
-	info := map[string]interface{}{
-		"address": address,
-		"is_ipv4": false,
-		"is_ipv6": false,
-	}
-	if address == "" {
-		return info
-	}
-	ip := net.ParseIP(address)
-	if ip == nil {
-		return info
-	}
-	if ip.To4() != nil {
-		info["is_ipv4"] = true
-	} else if ip.To16() != nil {
-		info["is_ipv6"] = true
-	}
-	return info
-}
-
-func buildURLStruct(u *urlpkg.URL) map[string]interface{} {
-	result := map[string]interface{}{
-		"scheme":   "",
-		"host":     "",
-		"port":     0,
-		"path":     "",
-		"query":    "",
-		"fragment": "",
-	}
-	if u == nil {
-		return result
-	}
-	result["scheme"] = u.Scheme
-	result["host"] = u.Hostname()
-	if port := u.Port(); port != "" {
-		if p, err := strconv.Atoi(port); err == nil {
-			result["port"] = p
-		}
-	}
-	result["path"] = u.EscapedPath()
-	result["query"] = u.RawQuery
-	result["fragment"] = u.Fragment
-	return result
-}
-
-func urlFromStruct(val Result) (string, bool) {
-	data, ok := val.Value.(map[string]interface{})
-	if !ok {
-		return "", false
-	}
-	scheme, _ := data["scheme"].(string)
-	host, _ := data["host"].(string)
-	var port int
-	switch v := data["port"].(type) {
-	case int:
-		port = v
-	case float64:
-		port = int(v)
-	}
-	path, _ := data["path"].(string)
-	query, _ := data["query"].(string)
-	fragment, _ := data["fragment"].(string)
-	if scheme == "" || host == "" {
-		return "", false
-	}
-	assembled := &urlpkg.URL{
-		Scheme:   scheme,
-		Path:     path,
-		RawQuery: strings.TrimPrefix(query, "?"),
-		Fragment: strings.TrimPrefix(fragment, "#"),
-	}
-	if port > 0 {
-		assembled.Host = fmt.Sprintf("%s:%d", host, port)
-	} else {
-		assembled.Host = host
-	}
-	return assembled.String(), true
-}
-
-func buildHTTPPlaceholderResponse() map[string]interface{} {
-	return map[string]interface{}{
-		"status_code": 501,
-		"status_text": "Not Implemented",
-		"headers":     map[string]string{},
-		"body":        "",
-	}
-}
-
-func ipValueToString(val Result) (string, bool) {
-	if val.Type == "string" {
-		if s, ok := val.Value.(string); ok {
-			return s, true
-		}
-	}
-	if m, ok := val.Value.(map[string]interface{}); ok {
-		if address, ok := m["address"].(string); ok {
-			return address, true
-		}
-	}
-	return "", false
 }
 
 // toFloat64 converts an int or float Result to float64.

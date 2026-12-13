@@ -1059,534 +1059,15 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			g.emitMapStore(inst.Type, varName, g.getOperandValue(inst.Operands[i]), inst.Operands[i+1])
 		}
 	case "struct.init":
-		if g.isValueStruct(inst.Type) {
-			g.emitValueStructInit(inst)
-			return nil
-		}
-		// Handle struct initialization
-		varName := g.getVariableName(inst.ID)
-		// Assign to already declared variable
-		g.output.WriteString(fmt.Sprintf("  %s = omni_struct_create();\n", varName))
-
-		// Process field-value pairs from operands
-		// Handle different operand formats: [field1Value, field2Value, ...] or [field1Name, field1Value, field2Name, field2Value, ...]
-		if len(inst.Operands) > 0 {
-			// Check if first operand is a field name (literal) or field value
-			if len(inst.Operands) >= 2 && inst.Operands[0].Kind == mir.OperandLiteral {
-				// Named field format: [field1Name, field1Value, field2Name, field2Value, ...]
-				// Skip first operand if it's a struct type (odd number of operands)
-				startIndex := 0
-				if len(inst.Operands)%2 == 1 {
-					startIndex = 1 // First operand is struct type
-				}
-
-				// Process field-value pairs
-				for i := startIndex; i < len(inst.Operands); i += 2 {
-					if i+1 < len(inst.Operands) {
-						fieldName := inst.Operands[i].Literal
-						fieldValueOp := inst.Operands[i+1]
-						fieldValue := g.getOperandValue(fieldValueOp)
-
-						// Determine field type from the value operand type
-						// Priority: 1) operand Type field (set by MIR builder - most reliable), 2) stored valueTypes, 3) lookup from module
-						fieldType := ""
-
-						// First, check the operand's Type field (set by MIR builder via valueOperand)
-						// This is the most reliable source since it's set directly by the MIR builder
-						// The MIR builder sets this in valueOperand(value.ID, value.Type) where value.Type should be "string"
-						if fieldValueOp.Type != "" && fieldValueOp.Type != inferTypePlaceholder && fieldValueOp.Type != "<infer>" {
-							fieldType = fieldValueOp.Type
-							// Store it for future use
-							if fieldValueOp.Kind == mir.OperandValue {
-								g.valueTypes[fieldValueOp.Value] = fieldType
-							}
-						}
-
-						// Also check stored types (should have been set when we pre-populated)
-						if fieldType == "" && fieldValueOp.Kind == mir.OperandValue {
-							if storedType, ok := g.valueTypes[fieldValueOp.Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-								fieldType = storedType
-							}
-						}
-
-						// If still not found, try to look it up from the module's functions
-						// Search in reverse order (most recent functions first) to find the instruction
-						if fieldType == "" && fieldValueOp.Kind == mir.OperandValue && g.module != nil {
-							// Search all functions and blocks to find the instruction that produces this value
-							for i := len(g.module.Functions) - 1; i >= 0; i-- {
-								fn := g.module.Functions[i]
-								for _, block := range fn.Blocks {
-									for _, inst := range block.Instructions {
-										if inst.ID == fieldValueOp.Value {
-											// Found the instruction - use its type
-											// First check the instruction's Type field (most reliable)
-											if inst.Type != "" && inst.Type != inferTypePlaceholder {
-												fieldType = inst.Type
-												g.valueTypes[fieldValueOp.Value] = inst.Type
-												goto foundTypeInLookup
-											} else if inst.Op == "const" && len(inst.Operands) > 0 {
-												// For const instructions, check the operand type or infer from literal
-												if inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-													fieldType = inst.Operands[0].Type
-													g.valueTypes[fieldValueOp.Value] = fieldType
-													goto foundTypeInLookup
-												} else if inst.Operands[0].Kind == mir.OperandLiteral {
-													// Infer type from literal value
-													lit := inst.Operands[0].Literal
-													if strings.HasPrefix(lit, "\"") && strings.HasSuffix(lit, "\"") {
-														fieldType = "string"
-														g.valueTypes[fieldValueOp.Value] = "string"
-													} else if lit == "true" || lit == "false" {
-														fieldType = "bool"
-														g.valueTypes[fieldValueOp.Value] = "bool"
-													} else if strings.Contains(lit, ".") {
-														fieldType = "float"
-														g.valueTypes[fieldValueOp.Value] = "float"
-													} else {
-														fieldType = "int"
-														g.valueTypes[fieldValueOp.Value] = "int"
-													}
-													if fieldType != "" {
-														goto foundTypeInLookup
-													}
-												}
-											}
-										}
-									}
-								}
-							}
-						foundTypeInLookup:
-						}
-
-						// Check if it's a literal operand (string literals)
-						if fieldValueOp.Kind == mir.OperandLiteral {
-							// Check if it's a string literal
-							if strings.HasPrefix(fieldValueOp.Literal, "\"") && strings.HasSuffix(fieldValueOp.Literal, "\"") {
-								fieldType = "string"
-							}
-						}
-
-						// Last resort: if we still don't have a type and it's a value operand,
-						// try to find the const instruction and check its literal or type
-						if (fieldType == "" || fieldType == "<inferred>") && fieldValueOp.Kind == mir.OperandValue && g.module != nil {
-							for _, fn := range g.module.Functions {
-								for _, block := range fn.Blocks {
-									for _, inst := range block.Instructions {
-										if inst.ID == fieldValueOp.Value {
-											// Found the instruction that produces this value
-											// First, always check the instruction's Type field (most reliable)
-											// For const instructions, this should be "string", "int", "bool", etc.
-											// The MIR builder sets inst.Type to "string" for string literals
-											if inst.Type != "" && inst.Type != inferTypePlaceholder {
-												fieldType = inst.Type
-												g.valueTypes[fieldValueOp.Value] = fieldType
-												goto foundType
-											}
-											// If it's a const instruction and Type is not set, check the operand
-											if inst.Op == "const" && len(inst.Operands) > 0 {
-												// Check the operand's type
-												if inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-													fieldType = inst.Operands[0].Type
-													g.valueTypes[fieldValueOp.Value] = fieldType
-													goto foundType
-												} else if inst.Operands[0].Kind == mir.OperandLiteral {
-													// Infer from literal value - this is the fallback
-													lit := inst.Operands[0].Literal
-													if strings.HasPrefix(lit, "\"") && strings.HasSuffix(lit, "\"") {
-														fieldType = "string"
-														g.valueTypes[fieldValueOp.Value] = "string"
-													} else if lit == "true" || lit == "false" {
-														fieldType = "bool"
-														g.valueTypes[fieldValueOp.Value] = "bool"
-													} else if strings.Contains(lit, ".") {
-														fieldType = "float"
-														g.valueTypes[fieldValueOp.Value] = "float"
-													} else {
-														fieldType = "int"
-														g.valueTypes[fieldValueOp.Value] = "int"
-													}
-													goto foundType
-												}
-											} else if inst.Type != "" && inst.Type != inferTypePlaceholder {
-												// For non-const instructions, use the instruction's type
-												fieldType = inst.Type
-												g.valueTypes[fieldValueOp.Value] = fieldType
-												goto foundType
-											}
-										}
-									}
-								}
-							}
-						foundType:
-						}
-
-						// Before defaulting to int, do one final check - maybe the type wasn't found
-						// but we can still infer it from the const instruction's literal
-						if (fieldType == "" || fieldType == "<inferred>") && fieldValueOp.Kind == mir.OperandValue && g.module != nil {
-							// Try one more time to find the const instruction and check its literal
-							for _, fn := range g.module.Functions {
-								for _, block := range fn.Blocks {
-									for _, inst := range block.Instructions {
-										if inst.ID == fieldValueOp.Value && inst.Op == "const" && len(inst.Operands) > 0 {
-											if inst.Operands[0].Kind == mir.OperandLiteral {
-												lit := inst.Operands[0].Literal
-												if strings.HasPrefix(lit, "\"") && strings.HasSuffix(lit, "\"") {
-													fieldType = "string"
-													g.valueTypes[fieldValueOp.Value] = "string"
-													goto finalTypeFound
-												} else if lit == "true" || lit == "false" {
-													fieldType = "bool"
-													g.valueTypes[fieldValueOp.Value] = "bool"
-													goto finalTypeFound
-												} else if strings.Contains(lit, ".") {
-													fieldType = "float"
-													g.valueTypes[fieldValueOp.Value] = "float"
-													goto finalTypeFound
-												} else {
-													// For numeric literals, default to int
-													fieldType = "int"
-													g.valueTypes[fieldValueOp.Value] = "int"
-													goto finalTypeFound
-												}
-											}
-										}
-									}
-								}
-							}
-						finalTypeFound:
-						}
-
-						// Default to int if still no type, but warn about it
-						if fieldType == "" || fieldType == "<inferred>" {
-							g.errors = append(g.errors, fmt.Sprintf("could not infer type for struct field '%s' in struct.init, defaulting to int (this may cause incorrect behavior)", fieldName))
-							fieldType = "int"
-						}
-
-						// Use appropriate setter based on field type
-						switch fieldType {
-						case "string":
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						case "float", "double":
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						case "bool":
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						default:
-							// Check for complex types
-							if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-								// Arrays are stored as a boxed omni_slice_t header.
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else if strings.HasPrefix(fieldType, "map<") {
-								// Map type
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_map_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else if fieldType == "null" || fieldValue == "NULL" || fieldValue == "nil" || (fieldValueOp.Kind == mir.OperandLiteral && fieldValueOp.Literal == "nil") {
-								// Null/nil value
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_null_field(%s, \"%s\");\n", varName, fieldName))
-							} else if !isPrimitiveType(fieldType) && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-								// Struct type (not a primitive, not an array, not a map, not a function)
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_struct_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else if !isPrimitiveType(fieldType) {
-								// Unknown complex type - try to handle as struct
-								g.output.WriteString(fmt.Sprintf("  // WARNING: Unknown complex type %s for field %s, treating as struct\n", fieldType, fieldName))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_struct_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else {
-								// Default to int for unknown primitive types
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							}
-						}
-					}
-				}
-			} else {
-				// Positional field format: [field1Value, field2Value, ...]
-				// We need to know the struct field names and order
-				// For now, we'll use generic field names based on position
-				// This is a limitation - ideally we'd look up the struct definition
-				// but that information isn't easily accessible in the C generator
-				for i, fieldValueOp := range inst.Operands {
-					// Skip first operand if it's the struct type name
-					if i == 0 && fieldValueOp.Kind == mir.OperandLiteral {
-						// This might be the struct type name, skip it
-						continue
-					}
-
-					fieldValue := g.getOperandValue(fieldValueOp)
-					// Determine field type from the value operand
-					fieldType := ""
-					if fieldValueOp.Type != "" && fieldValueOp.Type != inferTypePlaceholder {
-						fieldType = fieldValueOp.Type
-					} else if fieldValueOp.Kind == mir.OperandValue {
-						if storedType, ok := g.valueTypes[fieldValueOp.Value]; ok && storedType != "" {
-							fieldType = storedType
-						}
-					}
-
-					// Default to int if type not found
-					if fieldType == "" {
-						fieldType = "int"
-					}
-
-					// Use generic field name based on position
-					fieldIndex := i
-					if inst.Operands[0].Kind == mir.OperandLiteral {
-						fieldIndex = i - 1 // Adjust if first operand was type name
-					}
-					fieldName := fmt.Sprintf("field%d", fieldIndex)
-
-					// Use appropriate setter based on field type
-					switch fieldType {
-					case "string":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-					default:
-						// Check for complex types
-						if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-							// Arrays are stored as a boxed omni_slice_t header.
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						} else if strings.HasPrefix(fieldType, "map<") {
-							// Map type
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_map_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						} else if fieldType == "null" || fieldValue == "NULL" || fieldValue == "nil" || (fieldValueOp.Kind == mir.OperandLiteral && fieldValueOp.Literal == "nil") {
-							// Null/nil value
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_null_field(%s, \"%s\");\n", varName, fieldName))
-						} else if !isPrimitiveType(fieldType) && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-							// Struct type (not a primitive, not an array, not a map, not a function)
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_struct_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						} else {
-							// Default to int for unknown primitive types
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						}
-					}
-				}
-			}
-		}
+		g.emitValueStructInit(inst)
 	case "member":
-		if len(inst.Operands) >= 2 && inst.ID != mir.InvalidValue {
-			base := inst.Operands[0]
-			if g.isValueStruct(g.operandType(base)) {
-				g.output.WriteString(fmt.Sprintf("  %s = %s.%s;\n", g.getVariableName(inst.ID), g.getOperandValue(base), cField(inst.Operands[1].Literal)))
-				if ft, ok := g.structFieldType(g.operandType(base), inst.Operands[1].Literal); ok {
-					g.valueTypes[inst.ID] = ft
-				}
-				return nil
-			}
-			if _, isArray := arrayElem(inst.Type); isArray {
-				g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_slice_field(%s, \"%s\");\n", g.getVariableName(inst.ID), g.getOperandValue(base), inst.Operands[1].Literal))
-				return nil
-			}
+		base, field := inst.Operands[0], inst.Operands[1].Literal
+		ft, ok := g.structFieldType(g.operandType(base), field)
+		if !ok {
+			return fmt.Errorf("c backend: field %s of a %s, which is not a struct", field, g.operandType(base))
 		}
-		// Handle struct member access
-		if len(inst.Operands) >= 2 {
-			structVar := g.getOperandValue(inst.Operands[0])
-			fieldName := inst.Operands[1].Literal
-			varName := g.getVariableName(inst.ID)
-
-			// Determine field type from instruction type
-			// The type checker should have already substituted type parameters for generic structs
-			// (e.g., Box<int>.value should have inst.Type = "int", not "T")
-			// Special handling for known HTTPResponse fields - use field name to infer type
-			fieldType := inst.Type
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				// Infer from common field names in std structs (HTTPRequest/HTTPResponse/URL/Context)
-				switch fieldName {
-				case "body", "status_text", "method", "url", "path", "host", "scheme", "query", "fragment", "address", "content_type", "name", "filename":
-					fieldType = "string"
-				case "status_code", "port", "socket", "size":
-					fieldType = "int"
-				case "is_ipv4", "is_ipv6":
-					fieldType = "bool"
-				case "request", "response":
-					fieldType = "omni_struct_t*"
-				}
-			}
-
-			// If type is not set or is a placeholder, try to infer it
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				// Try to get the struct type and look up the field
-				if inst.Operands[0].Kind == mir.OperandValue {
-					if structType, ok := g.valueTypes[inst.Operands[0].Value]; ok && structType != "" && structType != inferTypePlaceholder {
-						// Check if this is a generic struct (e.g., "Box<int>")
-						if strings.Contains(structType, "<") && strings.Contains(structType, ">") {
-							// Extract base name and type arguments
-							baseName, typeArgs := g.extractGenericType(structType)
-							if baseName != "" && len(typeArgs) > 0 {
-								// For generic structs, we'd need struct field definitions to do substitution
-								// But the type checker should have already done this, so inst.Type should be set
-								// If it's not, we'll fall back to checking the operand type
-							}
-						}
-					}
-				}
-
-				// Check operand type as fallback
-				if (fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder) && len(inst.Operands) > 0 {
-					if inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-						// This is the struct type, not the field type, but we can use it as a hint
-						// The real field type should come from inst.Type set by the type checker
-					}
-				}
-
-				// Last resort: default to int (but this should rarely happen if type checker is working correctly)
-				if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-					fieldType = "int"
-				}
-			}
-
-			// Ensure we strip any generic syntax that might have leaked through
-			// The type should already be the concrete type (e.g., "int" not "T" or "Box<int>")
-			if strings.Contains(fieldType, "<") {
-				// This shouldn't happen if type checker did its job, but handle it gracefully
-				// Extract the inner type if it's a generic
-				if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-					// Field type is an array, keep it as is
-				} else {
-					// Try to extract base type
-					fieldType = strings.TrimSpace(fieldType)
-				}
-			}
-
-			// Special handling for HTTPResponse struct - use direct field access
-			// Check if the struct variable is an HTTPResponse type
-			structType := ""
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok && storedType != "" {
-					structType = storedType
-				}
-			}
-			// Check if this is an HTTPResponse by checking the variable's stored type
-			// HTTP functions return HTTPResponse type, which gets stored in valueTypes
-			isHTTPResponse := strings.Contains(structType, "HTTPResponse")
-
-			// Also check the operand's type field if structType wasn't found
-			if !isHTTPResponse && inst.Operands[0].Type != "" {
-				isHTTPResponse = strings.Contains(inst.Operands[0].Type, "HTTPResponse")
-			}
-
-			// Last resort: only assume HTTPResponse for status_code/status_text fields since
-			// `body` is shared with Context; using ->body on an opaque Context pointer is invalid C.
-			if !isHTTPResponse && (fieldName == "status_code" || fieldName == "status_text") {
-				if inst.Operands[0].Kind == mir.OperandValue && structType == "" {
-					isHTTPResponse = true
-				}
-			}
-
-			if isHTTPResponse {
-				// HTTPResponse is a concrete struct - use direct field access
-				if fieldName == "status_code" {
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = %s->status_code;\n", varName, structVar))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  int32_t %s = %s->status_code;\n", varName, structVar))
-					}
-					g.valueTypes[inst.ID] = "int"
-				} else if fieldName == "body" {
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = %s->body;\n", varName, structVar))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  const char* %s = %s->body;\n", varName, structVar))
-					}
-					g.valueTypes[inst.ID] = "string"
-				} else if fieldName == "status_text" {
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = %s->status_text;\n", varName, structVar))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  const char* %s = %s->status_text;\n", varName, structVar))
-					}
-					g.valueTypes[inst.ID] = "string"
-				} else {
-					// Unknown field - fall back to generic accessor (shouldn't happen)
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field((omni_struct_t*)%s, \"%s\");\n", varName, structVar, fieldName))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field((omni_struct_t*)%s, \"%s\");\n", varName, structVar, fieldName))
-					}
-					g.valueTypes[inst.ID] = "int"
-				}
-			} else if fieldName == "body" || fieldName == "status_text" {
-				// Generic struct with body/status_text fields - use generic getter
-				if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  const char* %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				}
-				g.valueTypes[inst.ID] = "string"
-			} else if fieldName == "status_code" {
-				// Generic struct with status_code field - use generic getter
-				if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				}
-				g.valueTypes[inst.ID] = "int"
-			} else if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-				// Variable already declared at top - just assign
-				if fieldName == "body" || fieldName == "status_text" {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "string"
-				} else if fieldName == "status_code" {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "int"
-				} else {
-					// Use appropriate getter based on field type
-					switch fieldType {
-					case "string":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "string"
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_float_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = fieldType
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_bool_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "bool"
-					case "omni_struct_t*":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "omni_struct_t*"
-					default:
-						if !isPrimitiveType(fieldType) && fieldType != "" && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-							g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "omni_struct_t*"
-						} else {
-							g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "int"
-						}
-					}
-				}
-			} else {
-				// Variable not declared - declare inline
-				if fieldName == "body" || fieldName == "status_text" {
-					g.output.WriteString(fmt.Sprintf("  const char* %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "string"
-				} else if fieldName == "status_code" {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "int"
-				} else {
-					// Use appropriate getter based on field type
-					switch fieldType {
-					case "string":
-						g.output.WriteString(fmt.Sprintf("  const char* %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "string"
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  double %s = omni_struct_get_float_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = fieldType
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_bool_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "bool"
-					case "omni_struct_t*":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "omni_struct_t*"
-					default:
-						if !isPrimitiveType(fieldType) && fieldType != "" && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-							g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "omni_struct_t*"
-						} else {
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "int"
-						}
-					}
-				}
-			}
-		}
+		g.output.WriteString(fmt.Sprintf("  %s = %s.%s;\n", g.getVariableName(inst.ID), g.getOperandValue(base), cField(field)))
+		g.valueTypes[inst.ID] = ft
 	case "index.assign":
 		if len(inst.Operands) >= 3 {
 			target := g.getOperandValue(inst.Operands[0])
@@ -1599,94 +1080,15 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			}
 		}
 	case "member.assign":
-		if len(inst.Operands) >= 3 && g.isValueStruct(g.operandType(inst.Operands[0])) {
-			// The operand holds a struct value: update that copy only.
-			value := g.getOperandValue(inst.Operands[2])
-			g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", g.getOperandValue(inst.Operands[0]), cField(inst.Operands[1].Literal), value))
-			if inst.ID != mir.InvalidValue {
-				g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), value))
-			}
-			return nil
+		base, field := inst.Operands[0], inst.Operands[1].Literal
+		if _, ok := g.structFieldType(g.operandType(base), field); !ok {
+			return fmt.Errorf("c backend: field %s of a %s, which is not a struct", field, g.operandType(base))
 		}
-		if len(inst.Operands) >= 3 && g.isArrayOperand(inst.Operands[2]) {
-			g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n",
-				g.getOperandValue(inst.Operands[0]), inst.Operands[1].Literal, g.getOperandValue(inst.Operands[2])))
-			return nil
-		}
-		// Handle struct field assignment: obj.field = value
-		if len(inst.Operands) >= 3 {
-			structVar := g.getOperandValue(inst.Operands[0])
-			fieldName := inst.Operands[1].Literal
-			fieldValue := g.getOperandValue(inst.Operands[2])
-
-			// Determine field type from instruction type or operand type
-			fieldType := inst.Type
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				if inst.Operands[2].Type != "" && inst.Operands[2].Type != inferTypePlaceholder {
-					fieldType = inst.Operands[2].Type
-				} else if inst.Operands[2].Kind == mir.OperandValue {
-					if storedType, ok := g.valueTypes[inst.Operands[2].Value]; ok && storedType != "" {
-						fieldType = storedType
-					}
-				}
-			}
-
-			// Default to int if type not found
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				fieldType = "int"
-			}
-
-			// Special handling for HTTPResponse struct - use direct field access
-			structType := ""
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok && storedType != "" {
-					structType = storedType
-				}
-			}
-			isHTTPResponse := strings.Contains(structType, "HTTPResponse")
-			if !isHTTPResponse && inst.Operands[0].Type != "" {
-				isHTTPResponse = strings.Contains(inst.Operands[0].Type, "HTTPResponse")
-			}
-
-			// Use direct field assignment for HTTPResponse
-			if isHTTPResponse {
-				if fieldName == "status_code" {
-					g.output.WriteString(fmt.Sprintf("  %s->status_code = %s;\n", structVar, fieldValue))
-				} else if fieldName == "body" {
-					g.output.WriteString(fmt.Sprintf("  %s->body = %s;\n", structVar, fieldValue))
-				} else if fieldName == "status_text" {
-					g.output.WriteString(fmt.Sprintf("  %s->status_text = %s;\n", structVar, fieldValue))
-				} else {
-					// Unknown field - fall back to generic setter
-					switch fieldType {
-					case "string":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					default:
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					}
-				}
-			} else {
-				// Generic struct - use generic setters
-				switch fieldType {
-				case "string":
-					// Handle string literals specially
-					if inst.Operands[2].Kind == mir.OperandLiteral && strings.HasPrefix(inst.Operands[2].Literal, "\"") && strings.HasSuffix(inst.Operands[2].Literal, "\"") {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", structVar, fieldName, g.literal(inst.Operands[2].Literal)))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					}
-				case "float", "double":
-					g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-				case "bool":
-					g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-				default:
-					g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-				}
-			}
+		// The operand holds a struct value: update that copy only.
+		value := g.getOperandValue(inst.Operands[2])
+		g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", g.getOperandValue(base), cField(field), value))
+		if inst.ID != mir.InvalidValue {
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), value))
 		}
 	case "cmp.eq", "cmp.neq", "cmp.lt", "cmp.lte", "cmp.gt", "cmp.gte":
 		// Handle comparison operations
@@ -2458,27 +1860,8 @@ func (g *CGenerator) mapType(omniType string) string {
 		return "omni_map_t*"
 	}
 
-	// Handle struct types: struct<Field1Type,Field2Type,...>
-	if strings.HasPrefix(omniType, "struct<") && strings.HasSuffix(omniType, ">") {
-		return "omni_struct_t*"
-	}
-
-	// Handle special web framework types
-	if omniType == "std.web.Server" || omniType == "Server" {
-		return "omni_server_t*"
-	}
-	if omniType == "std.web.Handler" || omniType == "Handler" {
-		return "void*" // Function pointer
-	}
-	if omniType == "std.web.Middleware" || omniType == "Middleware" {
-		return "void*" // Function pointer
-	}
 	if omniType == "any" || omniType == "null" {
 		return "void*"
-	}
-
-	if isRuntimeStruct(omniType) {
-		return "omni_struct_t*"
 	}
 
 	switch omniType {
@@ -2698,36 +2081,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 	case "std.collections.binary_tree_clear":
 		return "omni_binary_tree_clear"
 	// Network functions
-	case "std.network.ip_parse":
-		return "omni_ip_parse"
-	case "std.network.ip_is_valid":
-		return "omni_ip_is_valid"
-	case "std.network.ip_is_private":
-		return "omni_ip_is_private"
-	case "std.network.ip_is_loopback":
-		return "omni_ip_is_loopback"
-	case "std.network.ip_to_string":
-		return "omni_ip_to_string"
-	case "std.network.url_parse":
-		return "omni_url_parse"
-	case "std.network.url_to_string":
-		return "omni_url_to_string"
-	case "std.network.url_is_valid":
-		return "omni_url_is_valid"
-	case "std.network.dns_lookup":
-		return "omni_dns_lookup"
-	case "std.network.dns_reverse_lookup":
-		return "omni_dns_reverse_lookup"
-	case "std.network.http_get":
-		return "omni_http_get"
-	case "std.network.http_post":
-		return "omni_http_post"
-	case "std.network.http_put":
-		return "omni_http_put"
-	case "std.network.http_delete":
-		return "omni_http_delete"
-	case "std.network.http_request":
-		return "omni_http_request"
 	case "std.network.socket_create":
 		return "omni_socket_create"
 	case "std.network.socket_connect":
@@ -2746,8 +2099,8 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_socket_close"
 	case "std.network.network_is_connected":
 		return "omni_network_is_connected"
-	case "std.network.network_get_local_ip":
-		return "omni_network_get_local_ip"
+	case "std.network._local_ip":
+		return "omni_local_ip"
 	case "std.network.network_ping":
 		return "omni_network_ping"
 
@@ -3204,21 +2557,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.collections.binary_tree_is_empty": "omni_binary_tree_is_empty",
 		"std.collections.binary_tree_clear":    "omni_binary_tree_clear",
 		// Network functions
-		"std.network.ip_parse":             "omni_ip_parse",
-		"std.network.ip_is_valid":          "omni_ip_is_valid",
-		"std.network.ip_is_private":        "omni_ip_is_private",
-		"std.network.ip_is_loopback":       "omni_ip_is_loopback",
-		"std.network.ip_to_string":         "omni_ip_to_string",
-		"std.network.url_parse":            "omni_url_parse",
-		"std.network.url_to_string":        "omni_url_to_string",
-		"std.network.url_is_valid":         "omni_url_is_valid",
-		"std.network.dns_lookup":           "omni_dns_lookup",
-		"std.network.dns_reverse_lookup":   "omni_dns_reverse_lookup",
-		"std.network.http_get":             "omni_http_get",
-		"std.network.http_post":            "omni_http_post",
-		"std.network.http_put":             "omni_http_put",
-		"std.network.http_delete":          "omni_http_delete",
-		"std.network.http_request":         "omni_http_request",
 		"std.network.socket_create":        "omni_socket_create",
 		"std.network.socket_connect":       "omni_socket_connect",
 		"std.network.socket_bind":          "omni_socket_bind",
@@ -3228,7 +2566,7 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.network.socket_receive":       "omni_socket_receive",
 		"std.network.socket_close":         "omni_socket_close",
 		"std.network.network_is_connected": "omni_network_is_connected",
-		"std.network.network_get_local_ip": "omni_network_get_local_ip",
+		"std.network._local_ip":            "omni_local_ip",
 		"std.network.network_ping":         "omni_network_ping",
 
 		// Web framework functions
@@ -3361,21 +2699,6 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.collections.binary_tree_is_empty":       true,
 		"std.collections.binary_tree_clear":          true,
 		// Network functions
-		"std.network.ip_parse":             true,
-		"std.network.ip_is_valid":          true,
-		"std.network.ip_is_private":        true,
-		"std.network.ip_is_loopback":       true,
-		"std.network.ip_to_string":         true,
-		"std.network.url_parse":            true,
-		"std.network.url_to_string":        true,
-		"std.network.url_is_valid":         true,
-		"std.network.dns_lookup":           true,
-		"std.network.dns_reverse_lookup":   true,
-		"std.network.http_get":             true,
-		"std.network.http_post":            true,
-		"std.network.http_put":             true,
-		"std.network.http_delete":          true,
-		"std.network.http_request":         true,
 		"std.network.socket_create":        true,
 		"std.network.socket_connect":       true,
 		"std.network.socket_bind":          true,
@@ -3385,76 +2708,16 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.network.socket_receive":       true,
 		"std.network.socket_close":         true,
 		"std.network.network_is_connected": true,
-		"std.network.network_get_local_ip": true,
+		"std.network._local_ip":            true,
 		"std.network.network_ping":         true,
 		// Web framework functions
-		"std.web.server_create":                    true,
-		"std.web.server_listen":                    true,
-		"std.web.server_listen_tls":                true,
-		"std.web.server_close":                     true,
-		"std.web.server_graceful_shutdown":         true,
-		"std.web.server_get":                       true,
-		"std.web.server_post":                      true,
-		"std.web.server_put":                       true,
-		"std.web.server_delete":                    true,
-		"std.web.server_patch":                     true,
-		"std.web.server_all":                       true,
-		"std.web.server_route":                     true,
-		"std.web.server_group":                     true,
-		"std.web.server_use":                       true,
-		"std.web.server_use_before":                true,
-		"std.web.server_use_after":                 true,
-		"std.web.group_get":                        true,
-		"std.web.group_post":                       true,
-		"std.web.group_use":                        true,
-		"std.web.context_param":                    true,
-		"std.web.context_query":                    true,
-		"std.web.context_query_all":                true,
-		"std.web.context_header":                   true,
-		"std.web.context_set_header":               true,
-		"std.web.context_status":                   true,
-		"std.web.context_html":                     true,
-		"std.web.context_redirect":                 true,
-		"std.web.context_cookie":                   true,
-		"std.web.context_get_cookie":               true,
-		"std.web.context_body":                     true,
-		"std.web.context_set_state":                true,
-		"std.web.context_get_state":                true,
-		"std.web.context_file":                     true,
-		"std.web.context_body_json":                true,
-		"std.web.context_text":                     true,
-		"std.web.context_json":                     true,
-		"std.web.context_body_form":                true,
-		"std.web.context_files":                    true,
-		"std.web.middleware_logger":                true,
-		"std.web.middleware_cors":                  true,
-		"std.web.middleware_json_parser":           true,
-		"std.web.middleware_form_parser":           true,
-		"std.web.middleware_multipart_parser_impl": true,
-		"std.web.middleware_multipart_parser":      true,
-		"std.web.middleware_static_impl":           true,
-		"std.web.middleware_static":                true,
-		"std.web.template_render":                  true,
-		"std.web.template_load":                    true,
-		"std.web.template_cache_enable":            true,
-		"std.web.validate_request":                 true,
-		"std.web.test_client_create":               true,
-		"std.web.test_client_get":                  true,
-		"std.web.test_client_post":                 true,
-		"std.web.test_response_status":             true,
-		"std.web.test_response_body":               true,
-		"std.web.test_response_headers":            true,
-		"std.web.test_response_json":               true,
-		"std.web.server_websocket":                 true,
-		"std.web.websocket_send":                   true,
-		"std.web.websocket_receive":                true,
-		"std.web.websocket_close":                  true,
-		"std.web.validate_string":                  true,
-		"std.web.validate_int":                     true,
-		"std.web.validate_email":                   true,
-		"std.web.validate_url":                     true,
-		"std.web.sanitize_html":                    true,
-		"std.web.sanitize_sql":                     true,
+		"std.web.template_load":   true,
+		"std.web.validate_string": true,
+		"std.web.validate_int":    true,
+		"std.web.validate_email":  true,
+		"std.web.validate_url":    true,
+		"std.web.sanitize_html":   true,
+		"std.web.sanitize_sql":    true,
 		// Memory management functions
 		"std.panic":   true,
 		"std.malloc":  true,
@@ -3854,9 +3117,7 @@ func valueStructCType(name string) string {
 
 // isValueStruct reports whether t names a struct declared by the program that
 // is lowered as a C struct with value semantics (ADR-004); each instance of a
-// generic struct is one of its own. Structs declared by std modules (qualified
-// names; several are backed by runtime handles) and user structs whose name
-// shadows a std struct keep the legacy omni_struct_t* representation.
+// generic struct is one of its own.
 func (g *CGenerator) isValueStruct(t string) bool {
 	if g.valueStructs == nil {
 		g.collectValueStructs()
@@ -3876,7 +3137,6 @@ func (g *CGenerator) collectValueStructs() {
 	for i := range g.module.Structs {
 		st := &g.module.Structs[i]
 		switch {
-		case isRuntimeStruct(st.Name):
 		case len(st.TypeParams) > 0:
 			generic[st.Name] = st
 		default:
@@ -3943,12 +3203,6 @@ func (g *CGenerator) collectValueStructs() {
 			}
 		}
 	}
-}
-
-// isRuntimeStruct reports whether the C runtime defines the struct: the std
-// modules for networking use handles that it allocates.
-func isRuntimeStruct(name string) bool {
-	return strings.HasPrefix(name, "std.network.") || strings.HasPrefix(name, "std.web.")
 }
 
 // writeStructTypes emits the C definitions of the value structs: typedefs

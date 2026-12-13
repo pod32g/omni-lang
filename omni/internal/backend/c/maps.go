@@ -124,8 +124,6 @@ func (g *CGenerator) zeroValue(t string) (string, bool) {
 		return "(omni_slice_t){0}", true
 	case "omni_map_t*":
 		return "omni_map_create()", true
-	case "omni_struct_t*":
-		return "omni_struct_create()", true
 	default:
 		if strings.HasPrefix(t, "*") {
 			return "(" + ct + ")0", true
