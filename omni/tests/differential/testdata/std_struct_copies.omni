@@ -1,0 +1,43 @@
+// The structs of std, and those that happen to have the name of one, are values
+// like any other: assignments, calls, arrays and maps copy them.
+import std
+
+struct Time { hour:int label:string }
+struct Route { path:string hops:array<int> }
+
+func later(t:Time):Time {
+    t.hour = t.hour + 1
+    return t
+}
+
+func bump(d:std.time.Duration):int {
+    var e = d
+    e.seconds = e.seconds + 5
+    return e.seconds
+}
+func main():int {
+    let d = std.time.Duration{seconds: 1, nanoseconds: 2}
+    var e = d
+    e.seconds = 7
+    std.io.println("${d.seconds} ${e.seconds} ${bump(d)} ${d.seconds}")
+    let k = std.time.Duration{seconds: 3, nanoseconds: 4}
+    var xs = [d, k]
+    var x0 = xs[0]
+    x0.seconds = 9
+    std.io.println("${xs[0].seconds} ${xs[1].seconds} ${x0.seconds}")
+    let m = {"a": d}
+    var y = m["a"]
+    y.seconds = 11
+    std.io.println("${m["a"].seconds} ${y.seconds}")
+
+    let noon = Time{hour: 12, label: "noon"}
+    var other = noon
+    other.hour = 1
+    other.label = "one"
+    std.io.println("${noon.hour} ${noon.label} ${other.hour} ${other.label} ${later(noon).hour} ${noon.hour}")
+    let r = Route{path: "/a", hops: [1, 2]}
+    var r2 = r
+    r2.path = "/b"
+    std.io.println("${r.path} ${r2.path} ${len(r.hops)}")
+    return 0
+}

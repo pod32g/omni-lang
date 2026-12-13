@@ -1,0 +1,31 @@
+import std
+import std.string as text
+import units
+
+struct Point { x:float y:float }
+struct Box<T> { value:T label:string }
+enum Kind { Small Large }
+type Scale = (float) -> float
+
+func origin():Point { return Point{x: 0, y: 0} }
+func moved(p:Point, by:int):Point {
+    var q = p
+    q.x = q.x + (float)by
+    return q
+}
+func kind(p:Point):Kind {
+    if p.x > 10.0 { return Kind.Large }
+    return Kind.Small
+}
+func describe(p:Point):string { return "${kind(p)}(${p.x}, ${p.y})" }
+func half(n:int):float { return n }
+func total(xs:array<float>):float {
+    var sum:float = 0
+    for x in xs { sum = sum + x }
+    return sum
+}
+func fixed():float { return total([1, 2]) / 4.0 }
+func apply(f:Scale, p:Point):Point { return Point{x: f(p.x), y: f(p.y)} }
+func boxed(n:int):Box<int> { return Box<int>{value: n, label: text.to_upper("n")} }
+func metres(km:int):int { return units.metres(km) }
+func table():map<string,Point> { return {"a": origin(), "b": Point{x: 1, y: 2}} }

@@ -1,0 +1,12 @@
+import std
+
+struct Op { name:string run:(int,int)->int }
+
+func add(a:int,b:int):int { return a + b }
+
+func main():int {
+    let o = Op{name: "add", run: add}
+    let f = o.run
+    std.io.println(o.name + " " + f(2, 3))
+    return 0
+}

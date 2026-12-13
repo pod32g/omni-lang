@@ -52,9 +52,9 @@ flags.
 
 ### Not available on cross targets
 
-The runtime is always compiled without `HAVE_LIBCURL`, on the host too, so
-the `std.network` HTTP client functions are stubs in compiled programs on
-every target. The VM is unaffected.
+`std.network` has no HTTP client and no DNS client yet, on any target or on
+the VM: `http_get` and the others are compile errors. Sockets work in compiled
+programs.
 
 ## Verification (2026-12, macOS 27.0.1 arm64 host, zig 0.16.0, Docker 29.9)
 

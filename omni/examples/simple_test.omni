@@ -1,5 +1,7 @@
 // Simple test to verify the testing framework works
 
+import std
+
 func test_simple_math() -> int {
     std.test.start("Simple Math Test");
 

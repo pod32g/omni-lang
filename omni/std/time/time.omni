@@ -1,5 +1,7 @@
 // std.time - Time and date utilities for OmniLang
 
+import std.math
+
 // ============================================================================
 // Time Structure
 // ============================================================================
@@ -117,29 +119,20 @@ func time_from_string(time_str:string):Time {
 // ============================================================================
 
 // time_to_unix converts a Time to a Unix timestamp
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func time_to_unix(t:Time):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return 0
 }
 
 // time_to_string converts a Time to a string in RFC3339 format
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func time_to_string(t:Time):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return ""
 }
 
 // time_to_unix_nano converts a Time to Unix nanoseconds
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func time_to_unix_nano(t:Time):int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return 0
 }
 
@@ -238,9 +231,9 @@ func duration_create(seconds:int, nanoseconds:int):Duration {
 
 // duration_from_seconds creates a Duration from seconds
 func duration_from_seconds(seconds:float):Duration {
-    let whole_seconds:int = std.math.floor(seconds)
-    let fractional_seconds:float = seconds - whole_seconds
-    let nanoseconds:int = std.math.floor(fractional_seconds * 1000000000.0)
+    let whole_seconds:int = (int)std.math.floor(seconds)
+    let fractional_seconds:float = seconds - (float)whole_seconds
+    let nanoseconds:int = (int)std.math.floor(fractional_seconds * 1000000000.0)
 
     return Duration{
         seconds: whole_seconds,
@@ -281,7 +274,7 @@ func duration_from_days(days:float):Duration {
 
 // duration_to_seconds converts a Duration to seconds
 func duration_to_seconds(d:Duration):float {
-    return d.seconds + (d.nanoseconds / 1000000000.0)
+    return (float)d.seconds + (float)d.nanoseconds / 1000000000.0
 }
 
 // duration_to_milliseconds converts a Duration to milliseconds
@@ -305,11 +298,8 @@ func duration_to_days(d:Duration):float {
 }
 
 // duration_to_string converts a Duration to a string
-// [IMPLEMENTED] Implemented in runtime
-// @unimplemented(vm): only available in compiled programs
+// @unimplemented: conversions of Time and Duration have no implementation yet
 func duration_to_string(d:Duration):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return ""
 }
 
@@ -443,9 +433,8 @@ func time_zone_name():string {
 // ============================================================================
 
 // time_format formats a time according to the given layout
-// [PARTIAL] Basic RFC3339 formatting available via time_to_string, custom layouts pending
+// @unimplemented: layouts are not supported yet; time_to_string gives RFC 3339
 func time_format(t:Time, layout:string):string {
-    // For now, use RFC3339 format. Full layout parsing would require more complex implementation
     return time_to_string(t)
 }
 

@@ -1,0 +1,13 @@
+// A program's own malloc and free are not the ones behind new and delete.
+// vm-unsupported: pointers are not supported by the VM backend
+import std
+func malloc(a:int):int { return a * 2 }
+func free(a:int):int { return a * 3 }
+func realloc(a:int):int { return a * 4 }
+func main():int {
+    let p = new int
+    *p = 4
+    std.io.println("${*p} ${malloc(1)} ${free(1)} ${realloc(1)}")
+    delete p
+    return 0
+}

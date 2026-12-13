@@ -35,7 +35,13 @@ exactly the `extern` functions the program calls (verified by
 `TestKernelObjectHasNoHiddenDependencies`). C compilers lower struct copies
 and zero-initialisation to `memcpy`/`memset` calls even in freestanding mode,
 so when a program uses structs the generated C also defines **weak**
-byte-loop `memcpy` and `memset`; link a strong definition to replace them.
+byte-loop `memcpy` and `memset`; link a strong definition to replace them, or
+write them in OmniLang as `memcpy(dst:*byte, src:*byte, n:long):*byte` and
+`memset(dst:*byte, value:int, n:long):*byte`.
+
+Because functions keep their names, a function cannot be called like a C
+keyword, a `<stdint.h>` type or anything starting with `omni_`: the compiler
+says so. Variables and parameters can have any name.
 
 ## Language subset
 
@@ -73,7 +79,7 @@ executes `__builtin_trap()` (`ud2` on x86-64, `brk` on AArch64) because there
 is no runtime to print a panic message.
 
 Integer literals are `int` unless they are the direct operand of a cast:
-`(long)5000000000`, `(byte)200`, `(int)0xFFFFFFFF` (hex/binary/octal literals
+`(long)5000000000`, `(byte)200`, `(int)0xFFFFFFFF` (hex and binary literals
 are bit patterns).
 
 ### `extern func`
@@ -122,8 +128,10 @@ func make_pair(x:long):Pair => Pair{a: x, b: x * (long)2}
   memory (see typed pointers below).
 * Not yet: generic structs, float fields, arrays or maps as fields, arrays of
   structs, struct globals. Each is a compile-time error.
-* Field names that are C keywords get a trailing `_` in C (layout is
-  unaffected).
+* Field names that are C keywords or `<stdint.h>` types, or end in `_`, get a
+  trailing `_` in C (layout is unaffected).
+* `new` and `delete` are compile-time errors: there is no heap. Write an
+  allocator over `core.mem`, as the example kernels do.
 
 ### `core.mem` intrinsics
 

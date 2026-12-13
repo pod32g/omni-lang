@@ -1,0 +1,33 @@
+// Collections and structs in slots whose type is a type parameter.
+// error(c): the generic function pair is not supported by the C backend
+import std
+struct P { x:float tags:array<string> }
+func pair<T>(a:T, b:T):array<T> { return [a, b] }
+func table<T>(a:T):map<string, T> { return {"k": a} }
+func via<T>(a:T, f:(T) -> int):int {
+    let xs = [a]
+    return f(xs[0])
+}
+func main():int {
+    let nested = pair(pair(1.0, 2.0), pair(3.0, 4.0))
+    std.io.println(nested[1][1] + nested[0][0])
+    std.io.println(len(nested[0]))
+    for row in nested { for v in row { std.io.println(v + 0.5) } }
+    std.io.println(via([1, 2, 3], |a| len(a) + a[2]))
+    std.io.println(via({"a": 5}, |m| m["a"] + len(m)))
+    std.io.println(via(P{x: 2.0, tags: ["t", "u"]}, |p| len(p.tags) + (int)(p.x * 2.0)))
+    let t = table(pair("a", "b"))
+    std.io.println(t["k"][1] + "!")
+    let ps = pair(P{x: 0.5, tags: ["q"]}, P{x: 1.5, tags: []})
+    ps[0].x = 7.5
+    std.io.println(ps[0].x + ps[1].x)
+    let q = ps[0]
+    std.io.println(q.tags[0])
+    let grown = std.array.append(nested, pair(9.0, 8.0))
+    std.io.println(grown[2][0] + (float)len(grown))
+    nested[0][1] = 20.5
+    std.io.println(nested[0][1])
+    std.io.println(std.array.index_of(nested[0], 20.5))
+    std.io.println(std.array.contains(pair('x', 'y'), 'y'))
+    return 0
+}

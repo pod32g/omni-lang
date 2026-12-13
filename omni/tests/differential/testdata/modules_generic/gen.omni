@@ -1,0 +1,2 @@
+func last<T>(xs:array<T>):T { return xs[len(xs) - 1] }
+func pair<T>(a:T, b:T):array<T> { return [a, b] }

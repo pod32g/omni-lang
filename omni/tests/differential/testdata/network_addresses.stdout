@@ -1,0 +1,53 @@
+10.0.0.1 true true false true false
+172.16.0.1 true true false true false
+172.32.0.1 true true false false false
+192.168.255.1 true true false true false
+127.1.2.3 true true false false true
+8.8.8.8 true true false false false
+999.1.1.1 false false false false false
+1.2.3 false false false false false
+1.2.3.4.5 false false false false false
+010.0.0.1 false false false false false
+1.2.3.-4 false false false false false
+ false false false false false
+:: true false true false false
+::1 true false true false true
+fd00::1 true false true true false
+fe80::1 true false true false false
+1:2:3:4:5:6:7:8 true false true false false
+1:2:3:4:5:6:7:: true false true false false
+::ffff:127.0.0.1 true false true false true
+::ffff:10.0.0.1 true false true true false
+1:2:3:4:5:6:7:8:: false false false false false
+1::2::3 false false false false false
+:1 false false false false false
+12345:: false false false false false
+g:: false false false false false
+fe80::1%en0 false false false false false
+a:b false false false false false
+1.2.3.4:: false false false false false
+https://example.com:8080/a/b?x=1&y=2#top true [https][example.com][8080][/a/b][x=1&y=2][top] https://example.com:8080/a/b?x=1&y=2#top
+HTTP://h true [http][h][0][][][] http://h
+http://h:/p true [http][h][0][/p][][] http://h/p
+ftp://me:pw@h:21/ true [ftp][h][21][/][][] ftp://h:21/
+http://[::1]:80/x true [http][::1][80][/x][][] http://[::1]:80/x
+http://h?q=http://z/#f?g true [http][h][0][][q=http://z/][f?g] http://h?q=http://z/#f?g
+http://h:80 true [http][h][80][][][] http://h:80
+a+b://h/@x:1 true [a+b][h][0][/@x:1][][] a+b://h/@x:1
+h.com/a false [][][0][][][] ://
+://h false [][][0][][][] ://
+http:// false [][][0][][][] ://
+http://:80 false [][][0][][][] ://
+http://h:70000 false [][][0][][][] ://
+http://h:8a false [][][0][][][] ://
+http://h / false [][][0][][][] ://
+1a://h false [][][0][][][] ://
+http://[1.2.3.4]/ false [][][0][][][] ://
+http://a:b:c false [][][0][][][] ://
+8.8.4.4 1.1.1.1
+1.1.1.1
+/x
+GET http://h/ text b []
+200 text b true false false v
+404 text b false true false v
+503 text b false false true v

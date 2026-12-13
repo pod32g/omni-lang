@@ -1,0 +1,14 @@
+9 9 --name=omni --end
+-1: none
+0: first
+1: second
+2: last
+3: none
+name: true omni
+level: true 3
+loud: true true
+path: true /tmp/a=b
+end: true true
+na: false default
+first: false default
+: false default

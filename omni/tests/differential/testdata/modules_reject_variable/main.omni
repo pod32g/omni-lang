@@ -1,0 +1,3 @@
+// error: module-level variables are not supported in imported modules
+import helper
+func main():int { return helper.next() }

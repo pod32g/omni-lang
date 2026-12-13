@@ -1,0 +1,18 @@
+// error(c): the generic function pick is not supported by the C backend
+// Literals passed to generic functions take the type inferred for the call.
+import std
+func pick<T>(a:T, b:T, first:bool):T {
+    if first { return a }
+    return b
+}
+func wrap<T>(x:T):array<T> { return [x] }
+func size<K,V>(m:map<K,V>):int { return len(m) }
+func main():int {
+    let m:map<string,array<float>> = {"a": [1.5]}
+    let p = pick(m, {}, false)
+    let q = pick([1.5], [], false)
+    let r = pick([1.5], [2, 3], false)
+    std.io.println("${len(p)} ${len(q)} ${r[1]} ${wrap('x')[0]} ${size({'a': 1})}")
+    std.io.println("${len([1, 2, 3])} ${[4, 5][1]} ${{"k": 'v'}["k"]}")
+    return 0
+}

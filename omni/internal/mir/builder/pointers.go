@@ -223,8 +223,7 @@ func (fb *functionBuilder) lowerAddressOf(e ast.Expr) (mirValue, error) {
 		}
 		return fb.emitPtrField(base, x.Member)
 	}
-	pos := e.Span().Start
-	return mirValue{}, fmt.Errorf("mir builder: %d:%d: cannot take the address of this expression: only globals and memory reached through pointers have addresses", pos.Line, pos.Column)
+	return mirValue{}, unsupported(e.Span(), "only globals and memory reached through pointers have addresses; allocate with new or use a global", "cannot take the address of this expression")
 }
 
 // lowerMemoryIncrement lowers x++ / x-- where x is memory reached through a

@@ -187,6 +187,9 @@ func TestFreestandingDiagnostics(t *testing.T) {
 		{"float", "func f(x:float):float { return x }", "floating-point type float"},
 		{"unknown core module", "import core.io\nfunc f():int { return 1 }", "unknown core module"},
 		{"bad symbol name", "func omni_init():int { return 1 }", "reserved prefix omni_"},
+		{"stdint name", "func INT32_MAX():int { return 1 }", "is defined by <stdint.h>"},
+		{"memcpy signature", "func memcpy(a:int):int { return a }", "must be declared as memcpy(dst:*byte, src:*byte, n:long):*byte"},
+		{"new", "func f() {\n let p = new int\n delete p\n}", "heap allocation (new/delete) is not available on freestanding targets"},
 		{"exceptions", "func f(x:int):int {\n if x > 0 { throw \"no\" }\n return 1\n}", "exceptions require the OmniLang runtime"},
 		{"literal range", "func f():long { return (long)0x1_0000_0000_0000_0000 }", "overflows"},
 	}

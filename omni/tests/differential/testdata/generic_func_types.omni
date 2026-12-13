@@ -1,0 +1,20 @@
+// error(c): the generic function box is not supported by the C backend
+// Generic functions keep the types of the values passed to them.
+import std
+struct Box<T> { v:T }
+func box<T>(x:T):Box<T> { return Box<T>{v: x} }
+func second<T>(xs:array<T>):T { return xs[1] }
+func rep<T>(x:T, n:int):array<T> {
+    var out:array<T> = []
+    for var i:int = 0; i < n; i++ { out = std.array.append(out, x) }
+    return out
+}
+func main():int {
+    std.io.println("${box('a').v}${box(1.5).v}${box("s").v}${box((long)5000000000).v}")
+    std.io.println("${second(['a', 'b'])}${second(rep('c', 2))}${second(rep(true, 2))}")
+    let cs:array<char> = rep('d', 3)
+    std.io.println("${cs[2]} ${std.array.contains(cs, 'd')}")
+    let m = {"k": rep('e', 1)}
+    std.io.println(m["k"][0])
+    return 0
+}

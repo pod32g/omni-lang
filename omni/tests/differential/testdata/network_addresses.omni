@@ -1,0 +1,38 @@
+// The parts of IP addresses and URLs, and the structs of std.network as values.
+import std
+func main():int {
+    let addresses = ["10.0.0.1", "172.16.0.1", "172.32.0.1", "192.168.255.1", "127.1.2.3", "8.8.8.8",
+        "999.1.1.1", "1.2.3", "1.2.3.4.5", "010.0.0.1", "1.2.3.-4", "",
+        "::", "::1", "fd00::1", "fe80::1", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7::", "::ffff:127.0.0.1", "::ffff:10.0.0.1",
+        "1:2:3:4:5:6:7:8::", "1::2::3", ":1", "12345::", "g::", "fe80::1%en0", "a:b", "1.2.3.4::"]
+    for a in addresses {
+        let ip = std.network.ip_parse(a)
+        std.io.println("${a} ${std.network.ip_is_valid(a)} ${ip.is_ipv4} ${ip.is_ipv6} ${std.network.ip_is_private(ip)} ${std.network.ip_is_loopback(ip)}")
+    }
+    let urls = ["https://example.com:8080/a/b?x=1&y=2#top", "HTTP://h", "http://h:/p", "ftp://me:pw@h:21/", "http://[::1]:80/x",
+        "http://h?q=http://z/#f?g", "http://h:80", "a+b://h/@x:1",
+        "h.com/a", "://h", "http://", "http://:80", "http://h:70000", "http://h:8a", "http://h /", "1a://h", "http://[1.2.3.4]/", "http://a:b:c"]
+    for u in urls {
+        let p = std.network.url_parse(u)
+        std.io.println("${u} ${std.network.url_is_valid(u)} [${p.scheme}][${p.host}][${p.port}][${p.path}][${p.query}][${p.fragment}] ${std.network.url_to_string(p)}")
+    }
+
+    var other = std.network.ip_parse("8.8.4.4")
+    var copy = other
+    copy.address = "1.1.1.1"
+    std.io.println(std.network.ip_to_string(other) + " " + std.network.ip_to_string(copy))
+    let list = [other, copy]
+    std.io.println(list[1].address)
+    let by_name:map<string, std.network.URL> = {"home": std.network.url_parse("http://h/x")}
+    std.io.println(by_name["home"].path)
+
+    let get = std.network.http_request_create("GET", "http://h/")
+    let post = std.network.http_request_set_body(std.network.http_request_set_header(get, "A", "b"), "text")
+    std.io.println("${post.method} ${post.url} ${post.body} ${std.network.http_request_get_header(post, "A")} [${get.body}]")
+    let headers:map<string, string> = {"K": "v"}
+    for code in [200, 404, 503] {
+        let r = std.network.HTTPResponse{status_code: code, status_text: "text", headers: headers, body: "b"}
+        std.io.println("${r.status_code} ${r.status_text} ${r.body} ${std.network.http_response_is_success(r)} ${std.network.http_response_is_client_error(r)} ${std.network.http_response_is_server_error(r)} ${std.network.http_response_get_header(r, "K")}")
+    }
+    return 0
+}

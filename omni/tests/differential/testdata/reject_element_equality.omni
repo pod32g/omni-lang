@@ -1,0 +1,6 @@
+// error: std.array.contains compares values with ==, which is not defined on
+import std
+func main():int {
+    std.io.println(std.array.contains([[1], [2]], [1]))
+    return 0
+}

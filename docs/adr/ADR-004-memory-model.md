@@ -1,6 +1,10 @@
 # ADR-004: Memory model and value semantics
 
-Status: proposed (2026-12). Implementation not started; see `docs/BACKLOG.md`.
+Status: items 1 and 2 (struct values, arrays with a length) are implemented on
+all backends, also for generic structs and for structs in arrays and maps. Item 3
+(reference counting) is a proposal: nothing of it exists, and the hosted runtime
+still frees almost nothing. The table below describes the state before the
+decision.
 
 ## Context: what the implementation does today
 

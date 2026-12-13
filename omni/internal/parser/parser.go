@@ -9,207 +9,29 @@ import (
 	"github.com/omni-lang/omni/internal/lexer"
 )
 
-// transformTokensForNestedGenerics converts >> tokens to two > tokens in generic contexts
-// Only treats < as generic delimiter when it follows an identifier in a CLEAR type context
-// (e.g., after : in declarations, after ( in function parameters, etc.)
-// This prevents mangling ordinary comparisons like "a < b >> 1"
-func transformTokensForNestedGenerics(tokens []lexer.Token) []lexer.Token {
-	var result []lexer.Token
-	genericDepth := 0
-
-	// Helper to check if a token kind indicates we're in a type context
-	// (e.g., after :, catch, function parameters, etc.)
-	isTypeContextMarker := func(kind lexer.Kind) bool {
-		switch kind {
-		case lexer.TokenColon, // let x: Type<...>
-			lexer.TokenLParen,   // func f(x: Type<...>) or catch (e: Type<...>)
-			lexer.TokenComma,    // func f(x: Type<...>, y: ...)
-			lexer.TokenArrow,    // (Type<...>) -> ReturnType
-			lexer.TokenLBracket, // []Type<...>
-			lexer.TokenStar,     // *Type<...>
-			lexer.TokenQuestion: // Type<...>?
-			return true
+// splitShifts replaces each >> by two > tokens. Two type argument lists may
+// close at once (array<array<int>>), and only the parser knows where: it
+// expects a > there, and parseShift joins adjacent ones elsewhere.
+func splitShifts(tokens []lexer.Token) []lexer.Token {
+	result := make([]lexer.Token, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok.Kind != lexer.TokenRShift {
+			result = append(result, tok)
+			continue
 		}
-		return false
+		middle := tok.Span.Start
+		middle.Column++
+		result = append(result,
+			lexer.Token{Kind: lexer.TokenGreater, Lexeme: ">", Span: lexer.Span{Start: tok.Span.Start, End: middle}},
+			lexer.Token{Kind: lexer.TokenGreater, Lexeme: ">", Span: lexer.Span{Start: middle, End: tok.Span.End}})
 	}
-
-	// Helper to check if a token kind indicates an expression context
-	// (where < is definitely a comparison, not a generic)
-	isExpressionContext := func(kind lexer.Kind) bool {
-		switch kind {
-		case lexer.TokenAndAnd, lexer.TokenOrOr, // &&, ||
-			lexer.TokenEqualEqual, lexer.TokenBangEqual, // ==, !=
-			lexer.TokenLessEqual, lexer.TokenGreaterEqual, // <=, >=
-			lexer.TokenAssign,                 // =
-			lexer.TokenPlus, lexer.TokenMinus, // +, -
-			lexer.TokenStar, lexer.TokenSlash, // *, /
-			lexer.TokenPercent,   // %
-			lexer.TokenRShift,    // >> (shift operator)
-			lexer.TokenLShift,    // <<
-			lexer.TokenSemicolon, // ;
-			lexer.TokenRParen,    // ) (end of expression)
-			lexer.TokenRBracket,  // ] (end of array access)
-			lexer.TokenRBrace:    // } (end of block)
-			return true
-		}
-		return false
-	}
-
-	for i, token := range tokens {
-		if token.Kind == lexer.TokenLess {
-			// Only treat < as generic if:
-			// 1. It follows an identifier
-			// 2. AND we're in a type context (previous token indicates type context)
-			// 3. AND the next token is a valid type argument starter
-			if i > 0 && tokens[i-1].Kind == lexer.TokenIdentifier {
-				// Check if we're in a type context by looking at tokens before the identifier
-				inTypeContext := false
-				if i >= 2 {
-					// Look back further to find type context markers
-					for j := i - 2; j >= 0 && j >= i-10; j-- { // Look back up to 10 tokens
-						if isTypeContextMarker(tokens[j].Kind) {
-							inTypeContext = true
-							break
-						}
-						// Stop if we hit an expression context marker
-						if isExpressionContext(tokens[j].Kind) {
-							break
-						}
-						// Stop if we hit certain keywords that indicate expression context
-						if tokens[j].Kind == lexer.TokenIf ||
-							tokens[j].Kind == lexer.TokenWhile ||
-							tokens[j].Kind == lexer.TokenFor ||
-							tokens[j].Kind == lexer.TokenReturn {
-							break
-						}
-					}
-				}
-
-				// Also check if we're already in a generic context
-				if genericDepth > 0 {
-					inTypeContext = true
-				}
-
-				// Check next token to see if it's a valid type argument starter
-				if i+1 < len(tokens) {
-					nextToken := tokens[i+1]
-					// Valid type argument starters: identifier, [, *, (, <, or we're in generics
-					// Also handle cases like []Bar<Baz> where [] starts the type argument
-					validTypeArgStart := nextToken.Kind == lexer.TokenIdentifier ||
-						nextToken.Kind == lexer.TokenLBracket || // []Type<...>
-						nextToken.Kind == lexer.TokenStar || // *Type<...>
-						nextToken.Kind == lexer.TokenLParen || // (Type<...>)
-						nextToken.Kind == lexer.TokenLess || // nested generic
-						genericDepth > 0
-
-					// If next token is clearly an expression operator, it's NOT a generic
-					if isExpressionContext(nextToken.Kind) {
-						validTypeArgStart = false
-					}
-
-					// Also check if the token after next is a valid type continuation
-					// (e.g., for []Bar, we need to see [ followed by ] then identifier)
-					if !validTypeArgStart && i+2 < len(tokens) {
-						nextNextToken := tokens[i+2]
-						// []Type pattern: [ followed by ] then identifier
-						if nextToken.Kind == lexer.TokenLBracket &&
-							nextNextToken.Kind == lexer.TokenRBracket &&
-							i+3 < len(tokens) &&
-							tokens[i+3].Kind == lexer.TokenIdentifier {
-							validTypeArgStart = true
-						}
-					}
-
-					// Box<array<int>>{...}: type arguments of a struct
-					// literal in expression context.
-					if !inTypeContext && validTypeArgStart && structLiteralTypeArgs(tokens, i) {
-						inTypeContext = true
-					}
-
-					if inTypeContext && validTypeArgStart {
-						genericDepth++
-						result = append(result, token)
-						continue
-					}
-				}
-			}
-			// Not a generic delimiter, pass through
-			result = append(result, token)
-		} else if token.Kind == lexer.TokenGreater {
-			if genericDepth > 0 {
-				genericDepth--
-			}
-			result = append(result, token)
-		} else if token.Kind == lexer.TokenRShift {
-			// Transform >> to two > tokens when in generic context
-			if genericDepth > 0 {
-				// Create two separate > tokens with proper spans
-				firstEnd := token.Span.Start
-				firstEnd.Column++
-				firstGreater := lexer.Token{
-					Kind:   lexer.TokenGreater,
-					Lexeme: ">",
-					Span:   lexer.Span{Start: token.Span.Start, End: firstEnd},
-				}
-				secondStart := firstEnd
-				secondGreater := lexer.Token{
-					Kind:   lexer.TokenGreater,
-					Lexeme: ">",
-					Span:   lexer.Span{Start: secondStart, End: token.Span.End},
-				}
-				result = append(result, firstGreater, secondGreater)
-				// Both `>` close a generic level; without this a later
-				// shift (`8 >> 2`) was split into `> >` too.
-				genericDepth -= 2
-				if genericDepth < 0 {
-					genericDepth = 0
-				}
-			} else {
-				// Not in generic context, pass through as shift operator
-				result = append(result, token)
-			}
-		} else {
-			result = append(result, token)
-		}
-	}
-
 	return result
 }
 
-// structLiteralTypeArgs reports whether the `<` at tokens[start] opens type
-// arguments that are closed (by `>` or `>>`) directly before a `{`, i.e. the
-// type arguments of a struct literal such as Box<array<int>>{...}. Only
-// tokens that can appear in a type are allowed in between, and the scan is
-// bounded by maxGenericLookahead.
-func structLiteralTypeArgs(tokens []lexer.Token, start int) bool {
-	depth := 0
-	limit := start + maxGenericLookahead
-	if limit > len(tokens) {
-		limit = len(tokens)
-	}
-	for i := start; i < limit; i++ {
-		switch tokens[i].Kind {
-		case lexer.TokenLess:
-			depth++
-		case lexer.TokenGreater:
-			depth--
-		case lexer.TokenRShift:
-			depth -= 2
-		case lexer.TokenIdentifier, lexer.TokenOptional, lexer.TokenComma, lexer.TokenDot,
-			lexer.TokenLBracket, lexer.TokenRBracket, lexer.TokenStar, lexer.TokenQuestion,
-			lexer.TokenLParen, lexer.TokenRParen, lexer.TokenArrow, lexer.TokenPipe:
-			continue
-		default:
-			return false
-		}
-		if depth == 0 {
-			return i+1 < len(tokens) && tokens[i+1].Kind == lexer.TokenLBrace
-		}
-		if depth < 0 {
-			return false
-		}
-	}
-	return false
+// atRightShift reports whether the next two tokens are a >> in the source.
+func (p *Parser) atRightShift() bool {
+	return p.peekKind() == lexer.TokenGreater && p.peekKindN(1) == lexer.TokenGreater &&
+		p.tokens[p.pos].Span.End == p.tokens[p.pos+1].Span.Start
 }
 
 // Parse consumes the provided source and returns an abstract syntax tree.
@@ -218,13 +40,12 @@ func Parse(filename, input string) (*ast.Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Transform >> tokens to two > tokens in generic contexts
-	transformedTokens := transformTokensForNestedGenerics(tokens)
+	tokens = splitShifts(tokens)
 	p := &Parser{
 		filename:      filename,
-		tokens:        transformedTokens,
+		tokens:        tokens,
 		lines:         splitLines(input),
-		declaredTypes: collectDeclaredTypes(transformedTokens),
+		declaredTypes: collectDeclaredTypes(tokens),
 	}
 	mod, err := p.parseModule()
 	if err != nil {
@@ -1088,19 +909,24 @@ func (p *Parser) parseShift() (ast.Expr, error) {
 	chain := 0
 	defer func() { p.leave(chain) }()
 	for {
-		switch p.peekKind() {
-		case lexer.TokenLShift, lexer.TokenRShift:
-			p.enter(1)
-			chain++
-			op := p.advance()
-			right, err := p.parseTerm()
-			if err != nil {
-				return nil, err
-			}
-			left = &ast.BinaryExpr{SpanInfo: lexer.Span{Start: left.Span().Start, End: right.Span().End}, Left: left, Op: op.Lexeme, Right: right}
+		var op string
+		switch {
+		case p.match(lexer.TokenLShift):
+			op = "<<"
+		case p.atRightShift():
+			p.advance()
+			p.advance()
+			op = ">>"
 		default:
 			return left, nil
 		}
+		p.enter(1)
+		chain++
+		right, err := p.parseTerm()
+		if err != nil {
+			return nil, err
+		}
+		left = &ast.BinaryExpr{SpanInfo: lexer.Span{Start: left.Span().Start, End: right.Span().End}, Left: left, Op: op, Right: right}
 	}
 }
 
@@ -1562,14 +1388,6 @@ func (p *Parser) findGenericArgsEnd(start int) int {
 			if depth == 0 {
 				return i
 			}
-		case lexer.TokenRShift:
-			depth -= 2
-			if depth <= 0 {
-				if depth == 0 {
-					return i
-				}
-				return -1
-			}
 		}
 		if depth < 0 {
 			return -1
@@ -1749,7 +1567,7 @@ func (p *Parser) parseTypeExpr() (*ast.TypeExpr, error) {
 	return firstType, nil
 }
 
-// parseGenericTypeArgs parses generic type arguments with proper handling of nested generics
+// parseGenericTypeArgs parses the type arguments after a <, and the closing >.
 func (p *Parser) parseGenericTypeArgs() ([]*ast.TypeExpr, error) {
 	// Reject empty generic argument lists: <>
 	if p.match(lexer.TokenGreater) {
@@ -1758,7 +1576,7 @@ func (p *Parser) parseGenericTypeArgs() ([]*ast.TypeExpr, error) {
 
 	args := []*ast.TypeExpr{}
 	for {
-		arg, err := p.parseTypeExprWithNestedGenerics()
+		arg, err := p.parseTypeExpr()
 		if err != nil {
 			return nil, err
 		}
@@ -1766,201 +1584,9 @@ func (p *Parser) parseGenericTypeArgs() ([]*ast.TypeExpr, error) {
 		if p.match(lexer.TokenComma) {
 			continue
 		}
-		// Handle nested generics: array<array<int>> should parse as array<array<int>>
-		// Check if we have >> (right shift) - this means the transformer missed it
-		// We need to split it into two > tokens
-		if p.peekKind() == lexer.TokenRShift {
-			// The transformer should have split >> into two > tokens, but it missed this case.
-			// For now, report an error - the transformer should be improved to catch all cases.
-			// In the future, we could split it here by inserting tokens into the stream.
-			p.advance() // consume the >> token
-			return nil, p.errorAtCurrent("unexpected >> in generic type arguments (this should have been split by the token transformer)")
-		}
 		p.expect(lexer.TokenGreater)
 		return args, nil
 	}
-}
-
-// parseTypeExprWithNestedGenerics is a specialized version that handles >> in generic contexts
-func (p *Parser) parseTypeExprWithNestedGenerics() (*ast.TypeExpr, error) {
-	// Parse the first type
-	firstType, err := p.parseSingleTypeWithNestedGenerics()
-	if err != nil {
-		return nil, err
-	}
-
-	// Check if this is a union type (has | after it)
-	if p.match(lexer.TokenPipe) {
-		// This is a union type
-		unionType := &ast.TypeExpr{
-			SpanInfo: firstType.SpanInfo,
-			IsUnion:  true,
-			Members:  []*ast.TypeExpr{firstType},
-		}
-
-		// Parse additional union members
-		for {
-			member, err := p.parseSingleTypeWithNestedGenerics()
-			if err != nil {
-				return nil, err
-			}
-			unionType.Members = append(unionType.Members, member)
-			unionType.SpanInfo.End = member.SpanInfo.End
-
-			if !p.match(lexer.TokenPipe) {
-				break
-			}
-		}
-		return unionType, nil
-	}
-
-	return firstType, nil
-}
-
-// parseSingleTypeWithNestedGenerics handles >> tokens in generic contexts
-func (p *Parser) parseSingleTypeWithNestedGenerics() (*ast.TypeExpr, error) {
-	p.enter(nestingCost)
-	defer p.leave(nestingCost)
-	// Handle array types: []Type
-	if p.match(lexer.TokenLBracket) {
-		start := p.previous().Span.Start
-		p.expect(lexer.TokenRBracket)
-		elementType, err := p.parseSingleTypeWithNestedGenerics()
-		if err != nil {
-			return nil, err
-		}
-		span := lexer.Span{Start: start, End: elementType.SpanInfo.End}
-		return &ast.TypeExpr{SpanInfo: span, Name: "[]", Args: []*ast.TypeExpr{elementType}}, nil
-	}
-
-	// Handle pointer types: *Type or *(Type)
-	if p.match(lexer.TokenStar) {
-		starToken := p.previous() // Capture the * token for correct span
-		var baseType *ast.TypeExpr
-		var err error
-
-		if p.match(lexer.TokenLParen) {
-			// Parse *(Type) - parentheses around type
-			baseType, err = p.parseTypeExprWithNestedGenerics()
-			if err != nil {
-				return nil, err
-			}
-			p.expect(lexer.TokenRParen)
-		} else {
-			// Parse *Type - direct type
-			baseType, err = p.parseSingleTypeWithNestedGenerics()
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		// Span should start at the * token, not the base type
-		span := lexer.Span{Start: starToken.Span.Start, End: baseType.SpanInfo.End}
-
-		// For union types, store the base type in Args
-		if baseType.IsUnion {
-			return &ast.TypeExpr{SpanInfo: span, Name: "*", Args: baseType.Members}, nil
-		}
-
-		// Preserve generic arguments and other flags from baseType
-		// Create a new TypeExpr that wraps the base type with pointer semantics
-		return &ast.TypeExpr{
-			SpanInfo:     span,
-			Name:         "*" + baseType.Name,
-			Args:         baseType.Args,         // Preserve generic arguments
-			IsOptional:   baseType.IsOptional,   // Preserve optional flag
-			OptionalType: baseType.OptionalType, // Preserve optional type if present
-		}, nil
-	}
-
-	// Handle parentheses around types: (Type) or function types: (int, string) -> bool
-	if p.match(lexer.TokenLParen) {
-		start := p.previous().Span.Start
-
-		// Try to parse as function type first
-		paramTypes := []*ast.TypeExpr{}
-
-		// Parse parameter types
-		if !p.match(lexer.TokenRParen) {
-			for {
-				paramType, err := p.parseSingleTypeWithNestedGenerics()
-				if err != nil {
-					return nil, err
-				}
-				paramTypes = append(paramTypes, paramType)
-
-				if p.match(lexer.TokenRParen) {
-					break
-				}
-				if !p.match(lexer.TokenComma) {
-					return nil, p.errorAtCurrent("expected ',' or ')' in function type")
-				}
-			}
-		}
-
-		// Check if this is a function type: (params) -> returnType
-		if p.match(lexer.TokenArrow) {
-			returnType, err := p.parseTypeExprWithNestedGenerics()
-			if err != nil {
-				return nil, err
-			}
-			span := lexer.Span{Start: start, End: returnType.SpanInfo.End}
-			return &ast.TypeExpr{
-				SpanInfo:   span,
-				IsFunction: true,
-				ParamTypes: paramTypes,
-				ReturnType: returnType,
-			}, nil
-		}
-
-		// If no -> found, this is just a parenthesized type
-		if len(paramTypes) == 1 {
-			return paramTypes[0], nil
-		}
-
-		// Multiple types without -> is an error
-		return nil, p.errorAtCurrent("multiple types in parentheses must be followed by '->' for function type")
-	}
-
-	// Handle simple identifier types and qualified types (e.g., math.Point, pkg.sub.Type).
-	// `optional` is a keyword but users write `optional<int>` as a type name;
-	// accept it as an identifier here.
-	var nameTok lexer.Token
-	if p.peekKind() == lexer.TokenOptional {
-		nameTok = p.advance()
-	} else {
-		nameTok = p.expect(lexer.TokenIdentifier)
-	}
-	typeName := nameTok.Lexeme
-	startSpan := nameTok.Span
-
-	// Consume additional .-separated identifiers for qualified types
-	for p.match(lexer.TokenDot) {
-		nextIdent := p.expect(lexer.TokenIdentifier)
-		typeName += "." + nextIdent.Lexeme
-	}
-
-	typeExpr := &ast.TypeExpr{SpanInfo: lexer.Span{Start: startSpan.Start, End: p.previous().Span.End}, Name: typeName}
-	if p.match(lexer.TokenLess) {
-		args, err := p.parseGenericTypeArgs()
-		if err != nil {
-			return nil, err
-		}
-		typeExpr.Args = args
-		typeExpr.SpanInfo.End = p.previous().Span.End
-	}
-
-	// Check for optional type syntax: T?
-	if p.match(lexer.TokenQuestion) {
-		span := lexer.Span{Start: typeExpr.SpanInfo.Start, End: p.previous().Span.End}
-		return &ast.TypeExpr{
-			SpanInfo:     span,
-			IsOptional:   true,
-			OptionalType: typeExpr,
-		}, nil
-	}
-
-	return typeExpr, nil
 }
 
 // parseSingleType parses a single type (not a union)
@@ -2460,7 +2086,6 @@ func (p *Parser) parseStringInterpolation(tok lexer.Token) (ast.Expr, error) {
 			exprStartCol := tok.Span.Start.Column + exprStartOffset
 
 			// Create a temporary parser to parse just this expression
-			// Apply the same token transform as the main parser
 			rawTokens, err := lexer.LexAll(p.filename, exprContent)
 			if err != nil {
 				// Map error back to original file location
@@ -2475,11 +2100,9 @@ func (p *Parser) parseStringInterpolation(tok lexer.Token) (ast.Expr, error) {
 				}
 				return nil, fmt.Errorf("failed to parse interpolation expression: %v", err)
 			}
-			// Apply the same transformTokensForNestedGenerics transform
-			tempTokens := transformTokensForNestedGenerics(rawTokens)
 			tempParser := &Parser{
 				filename:      p.filename, // Use original filename, not "interpolation"
-				tokens:        tempTokens,
+				tokens:        splitShifts(rawTokens),
 				lines:         p.lines, // Use original lines for context
 				depth:         p.depth, // Nested interpolations count towards the nesting limit
 				interpDepth:   p.interpDepth + 1,

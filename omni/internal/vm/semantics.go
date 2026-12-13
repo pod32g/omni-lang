@@ -3,7 +3,6 @@ package vm
 import (
 	"math"
 	"strconv"
-	"strings"
 )
 
 // Numeric semantics shared with the C backend; see docs/spec/semantics.md.
@@ -118,7 +117,7 @@ func FormatFloat(f float64) string {
 // FormatFloat, chars print as their UTF-8 encoding.
 func printable(res Result) interface{} {
 	if c, ok := res.Value.(int); ok && res.Type == "char" {
-		return string(rune(c))
+		return charToString(c)
 	}
 	switch v := res.Value.(type) {
 	case float64:
@@ -129,67 +128,11 @@ func printable(res Result) interface{} {
 	return res.Value
 }
 
-// charLiteralValue returns the code point of a char literal such as 'A' or
-// '\n' (same escapes as string literals).
-func charLiteralValue(lit string) int {
-	if len(lit) >= 2 && lit[0] == '\'' && lit[len(lit)-1] == '\'' {
-		lit = lit[1 : len(lit)-1]
+// charToString returns the UTF-8 encoding of a code point. Strings hold no NUL
+// (docs/spec/semantics.md 5), so the char 0 gives the empty string.
+func charToString(c int) string {
+	if c == 0 {
+		return ""
 	}
-	for _, r := range decodeStringLiteral("\"" + lit + "\"") {
-		return int(r)
-	}
-	return 0
-}
-
-// decodeStringLiteral decodes a quoted string literal with the lexer's escape
-// sequences: \n \t \r \\ \" \' \0 \xHH \uHHHH. Unquoted input is returned
-// as is (minus stray quotes).
-func decodeStringLiteral(lit string) string {
-	if len(lit) < 2 || lit[0] != '"' || lit[len(lit)-1] != '"' {
-		return strings.Trim(lit, "\"")
-	}
-	body := lit[1 : len(lit)-1]
-	if !strings.Contains(body, "\\") {
-		return body
-	}
-	var b strings.Builder
-	for i := 0; i < len(body); i++ {
-		c := body[i]
-		if c != '\\' || i+1 >= len(body) {
-			b.WriteByte(c)
-			continue
-		}
-		i++
-		switch body[i] {
-		case 'n':
-			b.WriteByte('\n')
-		case 't':
-			b.WriteByte('\t')
-		case 'r':
-			b.WriteByte('\r')
-		case '0':
-			b.WriteByte(0)
-		case 'x':
-			if i+2 < len(body) {
-				if v, err := strconv.ParseUint(body[i+1:i+3], 16, 8); err == nil {
-					b.WriteByte(byte(v))
-					i += 2
-					continue
-				}
-			}
-			b.WriteString("\\x")
-		case 'u':
-			if i+4 < len(body) {
-				if v, err := strconv.ParseUint(body[i+1:i+5], 16, 32); err == nil {
-					b.WriteRune(rune(v))
-					i += 4
-					continue
-				}
-			}
-			b.WriteString("\\u")
-		default: // \\ \" \'
-			b.WriteByte(body[i])
-		}
-	}
-	return b.String()
+	return string(rune(c))
 }

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
-	urlpkg "net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/omni-lang/omni/internal/logging"
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 // instructionHandler defines the signature for instruction execution functions
@@ -314,69 +313,6 @@ func execAwait(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 	return operand, nil
 }
 
-func hasFlag(name string) bool {
-	args := cloneCLIArgs()
-	if len(args) == 0 {
-		return false
-	}
-	bare := "--" + name
-	withValue := bare + "="
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, withValue) || arg == bare {
-			return true
-		}
-	}
-	return false
-}
-
-func getFlagValue(name, defaultValue string) string {
-	args := cloneCLIArgs()
-	if len(args) == 0 {
-		return defaultValue
-	}
-	bare := "--" + name
-	withValue := bare + "="
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, withValue) {
-			return arg[len(withValue):]
-		}
-		if arg == bare {
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-				return args[i+1]
-			}
-			return "true"
-		}
-	}
-	return defaultValue
-}
-
-func positionalArgValue(index int, defaultValue string) string {
-	if index < 0 {
-		return defaultValue
-	}
-	args := cloneCLIArgs()
-	if len(args) == 0 {
-		return defaultValue
-	}
-	positionals := 0
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, "--") {
-			if !strings.Contains(arg, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-				i++
-			}
-			continue
-		}
-		if positionals == index {
-			return arg
-		}
-		positionals++
-	}
-	return defaultValue
-}
-
 func buildTestingSuiteStruct(id int) map[string]interface{} {
 	return map[string]interface{}{
 		"id": id,
@@ -551,6 +487,9 @@ func Execute(mod *mir.Module, entry string) (res Result, err error) {
 		return Result{}, err
 	}
 	m := newMachine(funcs, mod.Functions, globals)
+	for i := range mod.Structs {
+		m.structs[mod.Structs[i].Name] = &mod.Structs[i]
+	}
 	value, execErr := m.execFunction(fn, nil, nil)
 	var uncaught ExceptionError
 	if errors.As(execErr, &uncaught) {
@@ -654,7 +593,9 @@ func newGlobalStore(globals []mir.Global) (*globalStore, error) {
 	for _, g := range globals {
 		var v Result
 		if g.Init == "" {
-			v = zeroValue(g.Type)
+			if v, _ = zeroValue(g.Type, nil); v.Type == "" {
+				v.Type = g.Type
+			}
 		} else {
 			var err error
 			if v, err = literalResult(mir.Operand{Kind: mir.OperandLiteral, Literal: g.Init, Type: g.Type}); err != nil {
@@ -666,18 +607,56 @@ func newGlobalStore(globals []mir.Global) (*globalStore, error) {
 	return st, nil
 }
 
-func zeroValue(typ string) Result {
+// zeroValue returns the zero value of typ: 0, "", false, an empty array or
+// map, a struct of zero values. Functions have none, and so neither do structs
+// that hold one (docs/spec/semantics.md 5c).
+func zeroValue(typ string, structs map[string]*mir.Struct) (Result, bool) {
 	switch typ {
-	case "int", "long", "byte":
-		return Result{Type: typ, Value: 0}
+	case "int", "long", "byte", "char":
+		return Result{Type: typ, Value: 0}, true
 	case "float", "double":
-		return Result{Type: typ, Value: 0.0}
+		return Result{Type: typ, Value: 0.0}, true
 	case "bool":
-		return Result{Type: typ, Value: false}
+		return Result{Type: typ, Value: false}, true
 	case "string":
-		return Result{Type: typ, Value: ""}
+		return Result{Type: typ, Value: ""}, true
 	}
-	return Result{Type: typ}
+	if elem, ok := types.ArrayElem(typ); ok {
+		return Result{Type: typ, Value: emptyArray(elem)}, true
+	}
+	if _, _, ok := types.MapOf(typ); ok {
+		return Result{Type: typ, Value: map[interface{}]interface{}{}}, true
+	}
+	base, args, _ := types.Generic(typ)
+	st := structs[base]
+	if st == nil || len(st.TypeParams) != len(args) {
+		return Result{}, false
+	}
+	fields := make(map[string]interface{}, len(st.Fields))
+	for _, f := range st.Fields {
+		zero, ok := zeroValue(types.Substitute(f.Type, st.TypeParams, args), structs)
+		if !ok {
+			return Result{}, false
+		}
+		fields[f.Name] = zero.Value
+	}
+	return Result{Type: typ, Value: fields}, true
+}
+
+// emptyArray returns the VM's representation of an array<elem> without
+// elements.
+func emptyArray(elem string) interface{} {
+	switch elem {
+	case "int":
+		return []int{}
+	case "string":
+		return []string{}
+	case "float", "double":
+		return []float64{}
+	case "bool":
+		return []bool{}
+	}
+	return []interface{}{}
 }
 
 // execGlobal handles global.load and global.store.
@@ -904,7 +883,7 @@ blocks:
 
 // ExceptionError is an OmniLang exception (throw) propagating out of a
 // function. Execute turns one that reaches the entry function into the
-// uncaught-exception panic (docs/spec/semantics.md, section 7).
+// uncaught-exception panic (docs/spec/semantics.md, section 6a).
 type ExceptionError struct {
 	Msg string
 }
@@ -917,13 +896,14 @@ func (e ExceptionError) Error() string { return "uncaught exception: " + e.Msg }
 type machine struct {
 	funcs   map[string]*mir.Function
 	globals *globalStore
+	structs map[string]*mir.Struct         // the module's struct declarations
 	decoded map[*mir.Function]*decodedFunc // read-only after newMachine
 	mu      sync.Mutex
 	extra   map[*mir.Function]*decodedFunc // functions outside the module
 }
 
 func newMachine(funcs map[string]*mir.Function, all []*mir.Function, globals *globalStore) *machine {
-	m := &machine{funcs: funcs, globals: globals, decoded: make(map[*mir.Function]*decodedFunc, len(all))}
+	m := &machine{funcs: funcs, globals: globals, structs: map[string]*mir.Struct{}, decoded: make(map[*mir.Function]*decodedFunc, len(all))}
 	// Decode every function up front, in two phases so that decoded calls
 	// can point at their callee's decodedFunc; afterwards the cache is only
 	// read (async goroutines included).
@@ -1356,7 +1336,8 @@ func execStructInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 			}
 
 			fieldValue := operandValue(fr, fieldValueOp)
-			structValue[fieldNameOp.Literal] = copyValue(fieldValue.Value)
+			field := fieldNameOp.Literal
+			structValue[field] = store(fr.m.fieldType(inst.Type, field), fieldValue)
 		}
 	} else {
 		// Positional field format: [field1Value, field2Value, ...]
@@ -1414,6 +1395,8 @@ func execMember(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction)
 				}
 			case bool:
 				fieldType = "bool"
+			case charInAny:
+				return load(declared, fieldValue), nil
 			case map[string]interface{}:
 				// A nested struct: a copy (structs are values).
 				fieldType = declared
@@ -1527,7 +1510,7 @@ func execArrayInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instructi
 		elements := make([]interface{}, len(inst.Operands))
 		for i, op := range inst.Operands {
 			val := operandValue(fr, op)
-			elements[i] = copyValue(val.Value)
+			elements[i] = store(elementType, val)
 		}
 		arrayValue = elements
 	}
@@ -1569,40 +1552,20 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 	target := operandValue(fr, inst.Operands[0])
 	index := operandValue(fr, inst.Operands[1])
 
-	// Handle map indexing first (no need to convert index to int)
-	if strings.HasPrefix(target.Type, "map<") {
-		mapValue, ok := target.Value.(map[interface{}]interface{})
+	// The value says whether it is a map or an array: its type may be that of
+	// a slot, such as any or a type parameter.
+	if mapValue, ok := target.Value.(map[interface{}]interface{}); ok {
+		_, valueType, ok := types.MapOf(target.Type)
 		if !ok {
-			return Result{}, fmt.Errorf("index: target is not a map")
+			valueType = inst.Type
 		}
-
-		// Get the value type from the map type
-		_, valueType, err := parseMapTypes(target.Type)
-		if err != nil {
-			return Result{}, fmt.Errorf("index: invalid map type %s: %v", target.Type, err)
+		if v, exists := mapValue[index.Value]; exists {
+			return load(valueType, v), nil
 		}
-
-		// Look up the key in the map
-		keyValue := index.Value
-		if foundValue, exists := mapValue[keyValue]; exists {
-			// Ensure the found value has the correct type
-			return Result{Type: valueType, Value: foundValue}, nil
+		if zero, ok := zeroValue(valueType, fr.m.structs); ok {
+			return zero, nil
 		}
-
-		// Key not found - return zero value for the value type
-		switch valueType {
-		case "int":
-			return Result{Type: "int", Value: 0}, nil
-		case "string":
-			return Result{Type: "string", Value: ""}, nil
-		case "float", "double":
-			return Result{Type: "float", Value: 0.0}, nil
-		case "bool":
-			return Result{Type: "bool", Value: false}, nil
-		default:
-			// For unknown types, return nil
-			return Result{Type: valueType, Value: nil}, nil
-		}
+		return Result{}, PanicError{Msg: "the map has no such key, and its value type has no zero value"}
 	}
 
 	// For arrays, convert index to int
@@ -1611,45 +1574,40 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 		return Result{}, fmt.Errorf("index: index must be int, got %s", index.Type)
 	}
 
-	// Handle array indexing
-	if strings.HasPrefix(target.Type, "[]<") || strings.HasPrefix(target.Type, "array<") || strings.HasPrefix(target.Type, "[]") {
-		switch arr := target.Value.(type) {
-		case []int:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "int", Value: arr[indexVal]}, nil
-		case []string:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "string", Value: arr[indexVal]}, nil
-		case []float64:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "float", Value: arr[indexVal]}, nil
-		case []bool:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "bool", Value: arr[indexVal]}, nil
-		case []interface{}:
-			// Arrays of structs (and other non-primitive elements).
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			elemType := arrayElemType(target.Type)
-			if elemType == "" {
-				elemType = inst.Type
-			}
-			return Result{Type: elemType, Value: copyValue(arr[indexVal])}, nil
-		default:
-			return Result{}, fmt.Errorf("index: unsupported array type %T", target.Value)
+	switch arr := target.Value.(type) {
+	case []int:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
 		}
+		return Result{Type: "int", Value: arr[indexVal]}, nil
+	case []string:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		return Result{Type: "string", Value: arr[indexVal]}, nil
+	case []float64:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		return Result{Type: "float", Value: arr[indexVal]}, nil
+	case []bool:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		return Result{Type: "bool", Value: arr[indexVal]}, nil
+	case []interface{}:
+		// Arrays of structs (and other non-primitive elements).
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		elemType := arrayElemType(target.Type)
+		if elemType == "" {
+			elemType = inst.Type
+		}
+		return load(elemType, arr[indexVal]), nil
+	default:
+		return Result{}, fmt.Errorf("index: a value of type %s (%T) does not support indexing", target.Type, target.Value)
 	}
-
-	return Result{}, fmt.Errorf("index: target type %s does not support indexing", target.Type)
 }
 
 // execIndexAssign handles `target[index] = value` for maps and arrays. Arrays
@@ -1664,7 +1622,8 @@ func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruc
 	value := operandValue(fr, inst.Operands[2])
 
 	if m, ok := target.Value.(map[interface{}]interface{}); ok {
-		m[index.Value] = value.Value
+		_, valueType, _ := types.MapOf(target.Type)
+		m[index.Value] = store(valueType, value)
 		return value, nil
 	}
 	i, err := toInt(index)
@@ -1712,7 +1671,7 @@ func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruc
 	case []interface{}:
 		length = len(arr)
 		if i >= 0 && i < length {
-			arr[i] = copyValue(value.Value)
+			arr[i] = store(arrayElemType(target.Type), value)
 		}
 	default:
 		return Result{}, fmt.Errorf("index.assign: unsupported target type %s (%T)", target.Type, target.Value)
@@ -1725,14 +1684,9 @@ func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruc
 
 // execMapInit handles map initialization
 func execMapInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
-	// Extract key and value types from map type (e.g., "map<string,int>" -> "string", "int")
-	keyType, valueType, err := parseMapTypes(inst.Type)
-	if err != nil {
-		return Result{}, fmt.Errorf("map.init: invalid map type %s: %v", inst.Type, err)
-	}
-
 	// Create a map from the operands (key-value pairs)
 	mapValue := make(map[interface{}]interface{})
+	_, valueType, _ := types.MapOf(inst.Type)
 
 	// Process operands in pairs (key, value, key, value, ...)
 	for i := 0; i < len(inst.Operands); i += 2 {
@@ -1743,37 +1697,10 @@ func execMapInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction
 		key := operandValue(fr, inst.Operands[i])
 		value := operandValue(fr, inst.Operands[i+1])
 
-		// Validate key and value types
-		if key.Type != keyType {
-			return Result{}, fmt.Errorf("map.init: key type mismatch, expected %s, got %s", keyType, key.Type)
-		}
-		if value.Type != valueType {
-			return Result{}, fmt.Errorf("map.init: value type mismatch, expected %s, got %s", valueType, value.Type)
-		}
-
-		// Store in map
-		mapValue[key.Value] = value.Value
+		mapValue[key.Value] = store(valueType, value)
 	}
 
 	return Result{Type: inst.Type, Value: mapValue}, nil
-}
-
-// parseMapTypes extracts key and value types from a map type string
-func parseMapTypes(mapType string) (string, string, error) {
-	if !strings.HasPrefix(mapType, "map<") || !strings.HasSuffix(mapType, ">") {
-		return "", "", fmt.Errorf("invalid map type format")
-	}
-
-	inner := mapType[4 : len(mapType)-1] // Remove "map<" and ">"
-	parts := strings.Split(inner, ",")
-	if len(parts) != 2 {
-		return "", "", fmt.Errorf("map type must have exactly 2 type parameters")
-	}
-
-	keyType := strings.TrimSpace(parts[0])
-	valueType := strings.TrimSpace(parts[1])
-
-	return keyType, valueType, nil
 }
 
 func execArithmetic(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
@@ -2057,12 +1984,6 @@ func execCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 
 	fn, ok := funcs[callee]
 	if !ok {
-		// Check if it's an imported module function (contains a dot but not std.*)
-		if strings.Contains(callee, ".") && !strings.HasPrefix(callee, "std.") {
-			// For now, return a default value for imported functions
-			// In a real implementation, this would need to load and execute the imported module
-			return Result{Type: "int", Value: 0}, nil
-		}
 		// Record coverage for std library functions that aren't intrinsics
 		if strings.HasPrefix(callee, "std.") {
 			recordCoverage(callee, "", 0)
@@ -2206,6 +2127,8 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 			case []interface{}:
 				return Result{Type: "int", Value: len(v)}, true
 			case string:
+				return Result{Type: "int", Value: len(v)}, true
+			case map[interface{}]interface{}:
 				return Result{Type: "int", Value: len(v)}, true
 			}
 		}
@@ -2483,6 +2406,17 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 			if f.Type == "float" || f.Type == "double" {
 				fVal := f.Value.(float64)
 				return Result{Type: "string", Value: FormatFloat(fVal)}, true
+			}
+		}
+	case "std.string.format_float":
+		if len(operands) == 2 {
+			value, okValue := operandValue(fr, operands[0]).Value.(float64)
+			precision, okPrecision := operandValue(fr, operands[1]).Value.(int)
+			if okValue && okPrecision {
+				if math.IsNaN(value) || math.IsInf(value, 0) {
+					return Result{Type: "string", Value: FormatFloat(value)}, true
+				}
+				return Result{Type: "string", Value: strconv.FormatFloat(value, 'f', max(precision, 0), 64)}, true
 			}
 		}
 	case "std.string_to_int":
@@ -2977,46 +2911,6 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 			args = []string{}
 		}
 		return Result{Type: "array<string>", Value: args}, true
-	case "std.os.has_flag":
-		if len(operands) == 1 {
-			name, err := toString(operandValue(fr, operands[0]))
-			if err != nil {
-				return Result{Type: "bool", Value: false}, true
-			}
-			return Result{Type: "bool", Value: hasFlag(name)}, true
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.os.get_flag":
-		if len(operands) == 2 {
-			name, err1 := toString(operandValue(fr, operands[0]))
-			if err1 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			def, err2 := toString(operandValue(fr, operands[1]))
-			if err2 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			return Result{Type: "string", Value: getFlagValue(name, def)}, true
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.os.positional_arg":
-		if len(operands) == 2 {
-			index, err1 := toInt(operandValue(fr, operands[0]))
-			if err1 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			def, err2 := toString(operandValue(fr, operands[1]))
-			if err2 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			return Result{Type: "string", Value: positionalArgValue(index, def)}, true
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.os.args_count":
-		cliArgsMu.RLock()
-		count := len(cliArgs)
-		cliArgsMu.RUnlock()
-		return Result{Type: "int", Value: count}, true
 	case "std.os.exit":
 		code := 0
 		if len(operands) >= 1 {
@@ -3253,21 +3147,6 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 		promiseID := newPromise()
 		rejectPromise(promiseID, fmt.Errorf("invalid arguments"))
 		return Result{Type: "Promise", Value: promiseID}, true
-	case "std.file.read":
-		if len(operands) == 3 {
-			handle, errHandle := toInt(operandValue(fr, operands[0]))
-			// buffer operand ignored in VM; present for parity
-			_ = operandValue(fr, operands[1])
-			size, errSize := toInt(operandValue(fr, operands[2]))
-			if errHandle == nil && errSize == nil {
-				read, readErr := vmFileRead(handle, size)
-				if readErr != nil {
-					return Result{Type: "int", Value: -1}, true
-				}
-				return Result{Type: "int", Value: read}, true
-			}
-		}
-		return Result{Type: "int", Value: -1}, true
 	case "std.file.seek":
 		if len(operands) == 3 {
 			handle, errHandle := toInt(operandValue(fr, operands[0]))
@@ -3294,86 +3173,6 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 			}
 		}
 		return Result{Type: "int", Value: -1}, true
-	case "std.network.ip_parse":
-		if len(operands) == 1 {
-			if ipStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				return Result{Type: "std.network.IPAddress", Value: buildIPAddressStruct(ipStr)}, true
-			}
-		}
-		return Result{Type: "std.network.IPAddress", Value: buildIPAddressStruct("")}, true
-	case "std.network.ip_is_valid":
-		if len(operands) == 1 {
-			if ipStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				return Result{Type: "bool", Value: net.ParseIP(ipStr) != nil}, true
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.ip_is_private":
-		if len(operands) == 1 {
-			if ipStr, ok := ipValueToString(operandValue(fr, operands[0])); ok {
-				if ip := net.ParseIP(ipStr); ip != nil {
-					return Result{Type: "bool", Value: ip.IsPrivate()}, true
-				}
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.ip_is_loopback":
-		if len(operands) == 1 {
-			if ipStr, ok := ipValueToString(operandValue(fr, operands[0])); ok {
-				if ip := net.ParseIP(ipStr); ip != nil {
-					return Result{Type: "bool", Value: ip.IsLoopback()}, true
-				}
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.ip_to_string":
-		if len(operands) == 1 {
-			if ipStr, ok := ipValueToString(operandValue(fr, operands[0])); ok {
-				return Result{Type: "string", Value: ipStr}, true
-			}
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.network.url_parse":
-		if len(operands) == 1 {
-			if urlStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				if parsed, urlErr := urlpkg.Parse(urlStr); urlErr == nil {
-					return Result{Type: "std.network.URL", Value: buildURLStruct(parsed)}, true
-				}
-			}
-		}
-		return Result{Type: "std.network.URL", Value: buildURLStruct(nil)}, true
-	case "std.network.url_to_string":
-		if len(operands) == 1 {
-			val := operandValue(fr, operands[0])
-			if val.Type == "string" {
-				return val, true
-			}
-			if urlStr, ok := urlFromStruct(val); ok {
-				return Result{Type: "string", Value: urlStr}, true
-			}
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.network.url_is_valid":
-		if len(operands) == 1 {
-			if urlStr, err := toString(operandValue(fr, operands[0])); err == nil {
-				if parsed, parseErr := urlpkg.Parse(urlStr); parseErr == nil && parsed.Scheme != "" && parsed.Host != "" {
-					return Result{Type: "bool", Value: true}, true
-				}
-			}
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.network.dns_lookup":
-		return Result{Type: "array<std.network.IPAddress>", Value: []map[string]interface{}{}}, true
-	case "std.network.dns_reverse_lookup":
-		return Result{Type: "string", Value: ""}, true
-	case "std.network.http_get":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
-	case "std.network.http_post":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
-	case "std.network.http_put":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
-	case "std.network.http_delete":
-		return Result{Type: "std.network.HTTPResponse", Value: buildHTTPPlaceholderResponse()}, true
 	}
 
 	return Result{}, false
@@ -3424,9 +3223,14 @@ func literalResult(op mir.Operand) (Result, error) {
 		return Result{}, fmt.Errorf("invalid bool literal %q", op.Literal)
 	case "char":
 		// A char is a Unicode code point (see docs/spec/semantics.md).
-		return Result{Type: typ, Value: charLiteralValue(op.Literal)}, nil
+		c, err := types.DecodeChar(op.Literal)
+		return Result{Type: typ, Value: int(c)}, err
 	case "string":
-		return Result{Type: typ, Value: decodeStringLiteral(op.Literal)}, nil
+		if !strings.HasPrefix(op.Literal, "\"") {
+			return Result{Type: typ, Value: op.Literal}, nil // hand-built MIR
+		}
+		s, err := types.DecodeString(op.Literal)
+		return Result{Type: typ, Value: s}, err
 	case "null":
 		return Result{Type: typ, Value: nil}, nil
 	default:
@@ -3522,7 +3326,7 @@ func toFloat(value Result) (float64, error) {
 
 func toString(value Result) (string, error) {
 	if c, ok := value.Value.(int); ok && value.Type == "char" {
-		return string(rune(c)), nil
+		return charToString(c), nil
 	}
 	switch v := value.Value.(type) {
 	case string:
@@ -4468,109 +4272,6 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-func buildIPAddressStruct(address string) map[string]interface{} {
-	info := map[string]interface{}{
-		"address": address,
-		"is_ipv4": false,
-		"is_ipv6": false,
-	}
-	if address == "" {
-		return info
-	}
-	ip := net.ParseIP(address)
-	if ip == nil {
-		return info
-	}
-	if ip.To4() != nil {
-		info["is_ipv4"] = true
-	} else if ip.To16() != nil {
-		info["is_ipv6"] = true
-	}
-	return info
-}
-
-func buildURLStruct(u *urlpkg.URL) map[string]interface{} {
-	result := map[string]interface{}{
-		"scheme":   "",
-		"host":     "",
-		"port":     0,
-		"path":     "",
-		"query":    "",
-		"fragment": "",
-	}
-	if u == nil {
-		return result
-	}
-	result["scheme"] = u.Scheme
-	result["host"] = u.Hostname()
-	if port := u.Port(); port != "" {
-		if p, err := strconv.Atoi(port); err == nil {
-			result["port"] = p
-		}
-	}
-	result["path"] = u.EscapedPath()
-	result["query"] = u.RawQuery
-	result["fragment"] = u.Fragment
-	return result
-}
-
-func urlFromStruct(val Result) (string, bool) {
-	data, ok := val.Value.(map[string]interface{})
-	if !ok {
-		return "", false
-	}
-	scheme, _ := data["scheme"].(string)
-	host, _ := data["host"].(string)
-	var port int
-	switch v := data["port"].(type) {
-	case int:
-		port = v
-	case float64:
-		port = int(v)
-	}
-	path, _ := data["path"].(string)
-	query, _ := data["query"].(string)
-	fragment, _ := data["fragment"].(string)
-	if scheme == "" || host == "" {
-		return "", false
-	}
-	assembled := &urlpkg.URL{
-		Scheme:   scheme,
-		Path:     path,
-		RawQuery: strings.TrimPrefix(query, "?"),
-		Fragment: strings.TrimPrefix(fragment, "#"),
-	}
-	if port > 0 {
-		assembled.Host = fmt.Sprintf("%s:%d", host, port)
-	} else {
-		assembled.Host = host
-	}
-	return assembled.String(), true
-}
-
-func buildHTTPPlaceholderResponse() map[string]interface{} {
-	return map[string]interface{}{
-		"status_code": 501,
-		"status_text": "Not Implemented",
-		"headers":     map[string]string{},
-		"body":        "",
-	}
-}
-
-func ipValueToString(val Result) (string, bool) {
-	if val.Type == "string" {
-		if s, ok := val.Value.(string); ok {
-			return s, true
-		}
-	}
-	if m, ok := val.Value.(map[string]interface{}); ok {
-		if address, ok := m["address"].(string); ok {
-			return address, true
-		}
-	}
-	return "", false
-}
-
 // toFloat64 converts an int or float Result to float64.
 func toFloat64(r Result) (float64, bool) {
 	switch v := r.Value.(type) {
@@ -4605,6 +4306,53 @@ func copyValue(v interface{}) interface{} {
 	return c
 }
 
+// charInAny is a char in an array, map or struct field whose type is not char
+// but any, a union or a type parameter. These hold values without their types;
+// a char is the only value that would turn into another one (an int) that way.
+type charInAny int
+
+// store returns what a container with elements (or a field) of type slot
+// holds for r.
+func store(slot string, r Result) interface{} {
+	if c, ok := r.Value.(int); ok && r.Type == "char" && slot != "char" {
+		return charInAny(c)
+	}
+	return copyValue(r.Value)
+}
+
+// load returns the value that a container with elements (or a field) of type
+// slot holds as v. If slot is any, a union or a type parameter, the value tells
+// its type; numbers that are Go ints need no more than that they are not floats.
+func load(slot string, v interface{}) Result {
+	switch v := v.(type) {
+	case charInAny:
+		return Result{Type: "char", Value: int(v)}
+	case float64:
+		if slot != "double" {
+			slot = "float"
+		}
+	case string:
+		slot = "string"
+	case bool:
+		slot = "bool"
+	}
+	return Result{Type: slot, Value: copyValue(v)}
+}
+
+// fieldType returns the declared type of a field of the struct type typ, or
+// "" if it is not known.
+func (m *machine) fieldType(typ, field string) string {
+	base, args, _ := types.Generic(typ)
+	if st := m.structs[base]; st != nil && len(st.TypeParams) == len(args) {
+		for _, f := range st.Fields {
+			if f.Name == field {
+				return types.Substitute(f.Type, st.TypeParams, args)
+			}
+		}
+	}
+	return ""
+}
+
 // copyResult returns r with its struct value (if any) copied.
 func copyResult(r Result) Result {
 	if _, ok := r.Value.(map[string]interface{}); ok {
@@ -4615,12 +4363,8 @@ func copyResult(r Result) Result {
 
 // arrayElemType returns T for array<T> / []<T> types, or "" if unknown.
 func arrayElemType(t string) string {
-	for _, p := range []string{"array<", "[]<"} {
-		if strings.HasPrefix(t, p) && strings.HasSuffix(t, ">") {
-			return strings.TrimSpace(t[len(p) : len(t)-1])
-		}
-	}
-	return ""
+	elem, _ := types.ArrayElem(t)
+	return elem
 }
 
 // execMemberAssign handles `obj.field = value` on a struct held in a
@@ -4639,7 +4383,8 @@ func execMemberAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instru
 		return Result{}, fmt.Errorf("member.assign: target is not a struct")
 	}
 	value := operandValue(fr, inst.Operands[2])
-	structValue[inst.Operands[1].Literal] = copyValue(value.Value)
+	field := inst.Operands[1].Literal
+	structValue[field] = store(fr.m.fieldType(target.Type, field), value)
 	return value, nil
 }
 

@@ -1,5 +1,7 @@
 // std.network - Basic networking utilities for OmniLang
 
+import std
+
 // ============================================================================
 // Network Structures
 // ============================================================================
@@ -41,40 +43,48 @@ struct HTTPResponse {
 // IP Address Functions
 // ============================================================================
 
-// ip_parse parses an IP address string
-// [IMPLEMENTED] Implemented in runtime
+// ip_parse makes an IPAddress of its text. Both is_ipv4 and is_ipv6 are false
+// if the text is not an address; see ip_is_valid.
 func ip_parse(ip_str:string):IPAddress {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
+    let size = len(_ip_numbers(ip_str))
     return IPAddress{
         address: ip_str,
-        is_ipv4: true,
-        is_ipv6: false
+        is_ipv4: size == 4,
+        is_ipv6: size == 8
     }
 }
 
-// ip_is_valid checks if an IP address string is valid
-// [IMPLEMENTED] Implemented in runtime
+// ip_is_valid checks if a string is an IPv4 address such as 192.168.0.1 or an
+// IPv6 address such as fe80::1, without a zone or a prefix length
 func ip_is_valid(ip_str:string):bool {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return false
+    return len(_ip_numbers(ip_str)) > 0
 }
 
-// ip_is_private checks if an IP address is private
-// [IMPLEMENTED] Implemented in runtime
+// ip_is_private checks if an IP address is private: 10.0.0.0/8, 172.16.0.0/12,
+// 192.168.0.0/16 or fc00::/7
 func ip_is_private(ip:IPAddress):bool {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return false
+    let n = _mapped_ipv4(_ip_numbers(ip.address))
+    if len(n) == 4 {
+        return n[0] == 10 || (n[0] == 172 && n[1] >= 16 && n[1] < 32) || (n[0] == 192 && n[1] == 168)
+    }
+    return len(n) == 8 && n[0] >= 0xfc00 && n[0] < 0xfe00
 }
 
-// ip_is_loopback checks if an IP address is loopback
-// [IMPLEMENTED] Implemented in runtime
+// ip_is_loopback checks if an IP address is loopback: 127.0.0.0/8 or ::1
 func ip_is_loopback(ip:IPAddress):bool {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return false
+    let n = _mapped_ipv4(_ip_numbers(ip.address))
+    if len(n) == 4 {
+        return n[0] == 127
+    }
+    if len(n) != 8 || n[7] != 1 {
+        return false
+    }
+    for i:int = 0; i < 7; i++ {
+        if n[i] != 0 {
+            return false
+        }
+    }
+    return true
 }
 
 // ip_to_string converts an IP address to a string
@@ -82,52 +92,220 @@ func ip_to_string(ip:IPAddress):string {
     return ip.address
 }
 
+// _ip_numbers returns the 4 bytes of an IPv4 address or the 8 groups of an
+// IPv6 address, and [] if the text is neither.
+func _ip_numbers(text:string):array<int> {
+    let none:array<int> = []
+    if !std.string.contains(text, ":") {
+        return _ipv4_bytes(text)
+    }
+    // At most one "::" stands for one group of zeros or more.
+    let gap = std.string.index_of(text, "::")
+    if gap < 0 {
+        let all = _ipv6_groups(text)
+        if len(all) != 8 {
+            return none
+        }
+        return all
+    }
+    let before = std.string.substring(text, 0, gap)
+    let after = std.string.substring(text, gap + 2, len(text))
+    let head = _ipv6_groups(before)
+    let tail = _ipv6_groups(after)
+    let bad_head = len(head) == 0 && before != ""
+    let bad_tail = len(tail) == 0 && after != ""
+    if bad_head || bad_tail || std.string.contains(before, ".") || len(head) + len(tail) > 7 {
+        return none
+    }
+    var groups = head
+    for i:int = len(head) + len(tail); i < 8; i++ {
+        groups = std.array.append(groups, 0)
+    }
+    for group in tail {
+        groups = std.array.append(groups, group)
+    }
+    return groups
+}
+
+// _ipv4_bytes returns the bytes of a dotted address, and [] if it is not one.
+// A leading zero is an error: some programs read 010 as 8, others as 10.
+func _ipv4_bytes(text:string):array<int> {
+    let none:array<int> = []
+    var bytes:array<int> = []
+    for part in std.string.split(text, ".") {
+        if len(part) == 0 || len(part) > 3 || !std.string.is_digit(part) {
+            return none
+        }
+        let value = std.string_to_int(part)
+        if value > 255 || (len(part) > 1 && std.string.starts_with(part, "0")) {
+            return none
+        }
+        bytes = std.array.append(bytes, value)
+    }
+    if len(bytes) != 4 {
+        return none
+    }
+    return bytes
+}
+
+// _ipv6_groups returns the groups between colons, and [] if one is wrong. The
+// last one can be an IPv4 address, which is two groups.
+func _ipv6_groups(text:string):array<int> {
+    let none:array<int> = []
+    var groups:array<int> = []
+    let parts = std.string.split(text, ":")
+    for i:int = 0; i < len(parts); i++ {
+        let part = parts[i]
+        if i == len(parts) - 1 && std.string.contains(part, ".") {
+            let bytes = _ipv4_bytes(part)
+            if len(bytes) != 4 {
+                return none
+            }
+            groups = std.array.append(groups, bytes[0] * 256 + bytes[1])
+            return std.array.append(groups, bytes[2] * 256 + bytes[3])
+        }
+        if len(part) == 0 || len(part) > 4 {
+            return none
+        }
+        var value = 0
+        for j:int = 0; j < len(part); j++ {
+            let digit = std.string.index_of("0123456789abcdef", std.string.to_lower(std.string.substring(part, j, j + 1)))
+            if digit < 0 {
+                return none
+            }
+            value = value * 16 + digit
+        }
+        groups = std.array.append(groups, value)
+    }
+    return groups
+}
+
+// _mapped_ipv4 returns the 4 bytes of an IPv4 address written as IPv6, such as
+// ::ffff:127.0.0.1, and any other address as it is.
+func _mapped_ipv4(n:array<int>):array<int> {
+    if len(n) != 8 || n[5] != 0xffff {
+        return n
+    }
+    for i:int = 0; i < 5; i++ {
+        if n[i] != 0 {
+            return n
+        }
+    }
+    return [n[6] / 256, n[6] % 256, n[7] / 256, n[7] % 256]
+}
+
 // ============================================================================
 // URL Functions
 // ============================================================================
 
-// url_parse parses a URL string
-// [IMPLEMENTED] Implemented in runtime
+// url_parse splits a URL such as https://example.com:8080/a?b=1#top into its
+// parts. port is 0 if the URL does not name one. The path, the query and the
+// fragment are as written (see std.string.decode_url); a user name and password
+// before the host are left out. If the URL is not valid, every part is empty.
 func url_parse(url_str:string):URL {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return URL{
-        scheme: "http",
-        host: "localhost",
-        port: 80,
-        path: "/",
-        query: "",
-        fragment: ""
+    let invalid = URL{scheme: "", host: "", port: 0, path: "", query: "", fragment: ""}
+    for i:int = 0; i < len(url_str); i++ {
+        if std.string.char_at(url_str, i) <= ' ' {
+            return invalid
+        }
     }
+    let colon = std.string.index_of(url_str, "://")
+    if colon <= 0 {
+        return invalid
+    }
+    let scheme = std.string.to_lower(std.string.substring(url_str, 0, colon))
+    for i:int = 0; i < len(scheme); i++ {
+        let c = std.string.char_at(scheme, i)
+        let letter = c >= 'a' && c <= 'z'
+        let other = (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+        if !letter && (i == 0 || !other) {
+            return invalid
+        }
+    }
+
+    var rest = std.string.substring(url_str, colon + 3, len(url_str))
+    var fragment = ""
+    let hash = std.string.index_of(rest, "#")
+    if hash >= 0 {
+        fragment = std.string.substring(rest, hash + 1, len(rest))
+        rest = std.string.substring(rest, 0, hash)
+    }
+    var query = ""
+    let question = std.string.index_of(rest, "?")
+    if question >= 0 {
+        query = std.string.substring(rest, question + 1, len(rest))
+        rest = std.string.substring(rest, 0, question)
+    }
+    var path = ""
+    let slash = std.string.index_of(rest, "/")
+    if slash >= 0 {
+        path = std.string.substring(rest, slash, len(rest))
+        rest = std.string.substring(rest, 0, slash)
+    }
+    var host = std.string.substring(rest, std.string.last_index_of(rest, "@") + 1, len(rest))
+
+    // An IPv6 address is in brackets: http://[::1]:80/
+    var port_text = ""
+    if std.string.starts_with(host, "[") {
+        let end = std.string.index_of(host, "]")
+        if end < 0 {
+            return invalid
+        }
+        port_text = std.string.substring(host, end + 1, len(host))
+        host = std.string.substring(host, 1, end)
+        if !std.string.contains(host, ":") || !ip_is_valid(host) {
+            return invalid
+        }
+    } else {
+        let port_at = std.string.index_of(host, ":")
+        if port_at >= 0 {
+            port_text = std.string.substring(host, port_at, len(host))
+            host = std.string.substring(host, 0, port_at)
+        }
+    }
+    var port = 0
+    if port_text != "" {
+        let digits = std.string.substring(port_text, 1, len(port_text))
+        if !std.string.starts_with(port_text, ":") || len(digits) > 5 {
+            return invalid
+        }
+        if digits != "" {
+            if !std.string.is_digit(digits) {
+                return invalid
+            }
+            port = std.string_to_int(digits)
+        }
+    }
+    if host == "" || port > 65535 {
+        return invalid
+    }
+    return URL{scheme: scheme, host: host, port: port, path: path, query: query, fragment: fragment}
 }
 
-// url_to_string converts a URL to a string
+// url_to_string converts a URL to a string. It leaves out a port of 0.
 func url_to_string(url:URL):string {
-    var result:string = url.scheme + "://" + url.host
-
-    if url.port > 0 && url.port != 80 && url.port != 443 {
-        result = result + ":" + std.int_to_string(url.port)
+    var result:string = url.scheme + "://"
+    if std.string.contains(url.host, ":") {
+        result = result + "[" + url.host + "]"
+    } else {
+        result = result + url.host
     }
-
+    if url.port > 0 {
+        result = result + ":${url.port}"
+    }
     result = result + url.path
-
     if url.query != "" {
         result = result + "?" + url.query
     }
-
     if url.fragment != "" {
         result = result + "#" + url.fragment
     }
-
     return result
 }
 
-// url_is_valid checks if a URL string is valid
-// [IMPLEMENTED] Implemented in runtime
+// url_is_valid checks if a string is a URL with a scheme and a host
 func url_is_valid(url_str:string):bool {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return false
+    return url_parse(url_str).host != ""
 }
 
 // ============================================================================
@@ -135,19 +313,14 @@ func url_is_valid(url_str:string):bool {
 // ============================================================================
 
 // dns_lookup performs a DNS lookup for a hostname
-// [IMPLEMENTED] Implemented in runtime using getaddrinfo (supports IPv4 and IPv6)
-// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
+// @unimplemented: there is no DNS client yet
 func dns_lookup(hostname:string):array<IPAddress> {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return []
 }
 
 // dns_reverse_lookup performs a reverse DNS lookup for an IP address
-// [IMPLEMENTED] Implemented in runtime using getnameinfo
+// @unimplemented: there is no DNS client yet
 func dns_reverse_lookup(ip:IPAddress):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
     return ""
 }
 
@@ -156,77 +329,33 @@ func dns_reverse_lookup(ip:IPAddress):string {
 // ============================================================================
 
 // http_get performs an HTTP GET request
-// [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
-// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
+// @unimplemented: there is no HTTP client yet
 func http_get(url:string):HTTPResponse {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    let empty_headers:map<string, string > = {}
-    return HTTPResponse{
-        status_code: 200,
-        status_text: "OK",
-        headers: empty_headers,
-        body: ""
-    }
+    return HTTPResponse{status_code: 0, status_text: "", headers: {}, body: ""}
 }
 
 // http_post performs an HTTP POST request
-// [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
-// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
+// @unimplemented: there is no HTTP client yet
 func http_post(url:string, body:string):HTTPResponse {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    let empty_headers:map<string, string > = {}
-    return HTTPResponse{
-        status_code: 200,
-        status_text: "OK",
-        headers: empty_headers,
-        body: ""
-    }
+    return HTTPResponse{status_code: 0, status_text: "", headers: {}, body: ""}
 }
 
 // http_put performs an HTTP PUT request
-// [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
-// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
+// @unimplemented: there is no HTTP client yet
 func http_put(url:string, body:string):HTTPResponse {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    let empty_headers:map<string, string > = {}
-    return HTTPResponse{
-        status_code: 200,
-        status_text: "OK",
-        headers: empty_headers,
-        body: ""
-    }
+    return HTTPResponse{status_code: 0, status_text: "", headers: {}, body: ""}
 }
 
 // http_delete performs an HTTP DELETE request
-// [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
-// @unimplemented(c): compiled programs are built without libcurl/DNS support (docs/platforms.md)
+// @unimplemented: there is no HTTP client yet
 func http_delete(url:string):HTTPResponse {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    let empty_headers:map<string, string > = {}
-    return HTTPResponse{
-        status_code: 200,
-        status_text: "OK",
-        headers: empty_headers,
-        body: ""
-    }
+    return HTTPResponse{status_code: 0, status_text: "", headers: {}, body: ""}
 }
 
 // http_request performs a custom HTTP request
-// [IMPLEMENTED] Implemented in runtime (libcurl preferred, raw socket fallback)
+// @unimplemented: there is no HTTP client yet
 func http_request(req:HTTPRequest):HTTPResponse {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    let empty_headers:map<string, string > = {}
-    return HTTPResponse{
-        status_code: 200,
-        status_text: "OK",
-        headers: empty_headers,
-        body: ""
-    }
+    return HTTPResponse{status_code: 0, status_text: "", headers: {}, body: ""}
 }
 
 // ============================================================================
@@ -250,12 +379,13 @@ func http_response_is_server_error(resp:HTTPResponse):bool {
 
 // http_response_get_header gets a header value from an HTTP response
 func http_response_get_header(resp:HTTPResponse, name:string):string {
-    return std.collections.get(resp.headers, name)
+    return resp.headers[name]
 }
 
 // http_response_set_header sets a header value in an HTTP response
 func http_response_set_header(resp:HTTPResponse, name:string, value:string):HTTPResponse {
-    std.collections.set(resp.headers, name, value)
+    let headers:map<string, string> = resp.headers
+    headers[name] = value
     return resp
 }
 
@@ -276,7 +406,8 @@ func http_request_create(method:string, url:string):HTTPRequest {
 
 // http_request_set_header sets a header in an HTTP request
 func http_request_set_header(req:HTTPRequest, name:string, value:string):HTTPRequest {
-    std.collections.set(req.headers, name, value)
+    let headers:map<string, string> = req.headers
+    headers[name] = value
     return req
 }
 
@@ -293,7 +424,7 @@ func http_request_set_body(req:HTTPRequest, body:string):HTTPRequest {
 
 // http_request_get_header gets a header value from an HTTP request
 func http_request_get_header(req:HTTPRequest, name:string):string {
-    return std.collections.get(req.headers, name)
+    return req.headers[name]
 }
 
 // ============================================================================
@@ -389,13 +520,14 @@ func network_is_connected():bool {
 // [IMPLEMENTED] Implemented in runtime (returns first non-loopback IPv4 address)
 // @unimplemented(vm): only available in compiled programs
 func network_get_local_ip():IPAddress {
+    return ip_parse(_local_ip())
+}
+
+// @unimplemented(vm): only available in compiled programs
+func _local_ip():string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return IPAddress{
-        address: "127.0.0.1",
-        is_ipv4: true,
-        is_ipv6: false
-    }
+    return ""
 }
 
 // network_ping pings a host

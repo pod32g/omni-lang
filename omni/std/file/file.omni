@@ -14,6 +14,7 @@ func close(file_handle:int):int {
 
 // read reads bytes from a file into a buffer
 // Returns the number of bytes read, or -1 on error
+// @unimplemented: strings are immutable, so there is no buffer to read into; use std.os.read_file
 func read(file_handle:int, buffer:string, size:int):int {
     return 0
 }

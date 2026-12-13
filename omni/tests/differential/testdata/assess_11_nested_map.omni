@@ -1,0 +1,8 @@
+import std
+
+func main():int {
+    var g:map<string,map<string,int>> = {}
+    g["a"] = {"b": 1}
+    std.io.println(g["a"]["b"])
+    return 0
+}

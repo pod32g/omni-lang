@@ -1,3 +1,5 @@
+// This program does not build yet: std.web has no server (docs/BACKLOG.md).
+// error: no web server runs yet
 // Simple HTTP Server Example using std.web framework
 // A minimal example to get started quickly
 

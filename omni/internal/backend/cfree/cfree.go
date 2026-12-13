@@ -21,6 +21,7 @@ package cfree
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -231,8 +232,35 @@ func (g *generator) validateNames() {
 			g.problems = append(g.problems, fmt.Sprintf("function name %q is a C keyword and cannot be used as a symbol", fn.Name))
 		case strings.HasPrefix(fn.Name, "omni_"):
 			g.problems = append(g.problems, fmt.Sprintf("function name %q uses the reserved prefix omni_", fn.Name))
+		case stdintName.MatchString(fn.Name):
+			g.problems = append(g.problems, fmt.Sprintf("function name %q is defined by <stdint.h> and cannot be used as a symbol", fn.Name))
+		case memHelpers[fn.Name] != "" && !isMemHelper(fn):
+			g.problems = append(g.problems, fmt.Sprintf("function %s must be declared as %s: the C compiler calls it to copy and clear structs", fn.Name, memHelpers[fn.Name]))
 		}
 	}
+}
+
+// stdintName matches what <stdint.h>, which the generated C includes, defines.
+var stdintName = regexp.MustCompile(`^(u?int(\d+|_least\d+|_fast\d+|max|ptr)_t|U?INT(\d+|_LEAST\d+|_FAST\d+|MAX|PTR)_(C|MIN|MAX)|(PTRDIFF|SIG_ATOMIC|SIZE|WCHAR|WINT)_(MIN|MAX))$`)
+
+// memHelpers are the functions that C compilers call on their own (see
+// writeMemHelpers), with the OmniLang signature they need.
+var memHelpers = map[string]string{
+	"memcpy": "memcpy(dst:*byte, src:*byte, n:long):*byte",
+	"memset": "memset(dst:*byte, value:int, n:long):*byte",
+}
+
+// isMemHelper reports whether fn has the signature of the memHelpers entry of
+// its name; the pointers may have any type.
+func isMemHelper(fn *mir.Function) bool {
+	ptr := func(t string) bool { return strings.HasPrefix(t, "*") }
+	if len(fn.Params) != 3 || !ptr(fn.ReturnType) || !ptr(fn.Params[0].Type) || fn.Params[2].Type != "long" {
+		return false
+	}
+	if fn.Name == "memset" {
+		return fn.Params[1].Type == "int"
+	}
+	return ptr(fn.Params[1].Type)
 }
 
 func isCIdentifier(s string) bool {
@@ -276,9 +304,10 @@ func (g *generator) writeHelpers() {
 func structName(name string) string { return "struct omni_s_" + name }
 
 // fieldName is the C member name of a struct field. Field names never affect
-// layout; a field named like a C keyword gets a trailing underscore.
+// layout. C keywords and macros get a trailing underscore, and so do names that
+// end in one: no two fields get the same name.
 func fieldName(name string) string {
-	if cKeywords[name] {
+	if cKeywords[name] || stdintName.MatchString(name) || strings.HasSuffix(name, "_") {
 		return name + "_"
 	}
 	return name
@@ -678,7 +707,7 @@ func unsupportedOp(op string) string {
 		return "exceptions require the OmniLang runtime and are not available on freestanding targets"
 	case "func.ref", "func.call", "closure":
 		return "first-class functions and closures are not supported on freestanding targets yet"
-	case "new", "delete", "malloc", "free":
+	case "new":
 		return "heap allocation (new/delete) is not available on freestanding targets; implement an allocator over core.mem"
 	}
 	return fmt.Sprintf("MIR operation %q is not supported on freestanding targets", op)
@@ -720,12 +749,12 @@ func (g *generator) constant(typ, lit string) (string, bool) {
 		g.errorf("invalid bool literal %q", lit)
 		return "", false
 	case "string":
-		s, err := decodeString(lit)
+		s, err := types.DecodeString(lit)
 		if err != nil {
 			g.errorf("invalid string literal %s: %v", lit, err)
 			return "", false
 		}
-		return cString(s), true
+		return types.CString(s), true
 	}
 	g.mustCType(typ, "constant")
 	return "", false
@@ -745,86 +774,6 @@ func intLiteral(v int64, t intType) string {
 	return fmt.Sprintf("(uint8_t)%d", v)
 }
 
-// decodeString interprets a quoted OmniLang string literal using the escape
-// rules enforced by the lexer: \n \t \r \\ \" \' \0 \xHH \uHHHH.
-func decodeString(lit string) (string, error) {
-	if len(lit) < 2 || lit[0] != '"' || lit[len(lit)-1] != '"' {
-		return "", fmt.Errorf("not a quoted string")
-	}
-	body := lit[1 : len(lit)-1]
-	var b strings.Builder
-	for i := 0; i < len(body); i++ {
-		c := body[i]
-		if c != '\\' {
-			b.WriteByte(c)
-			continue
-		}
-		i++
-		if i >= len(body) {
-			return "", fmt.Errorf("trailing backslash")
-		}
-		switch body[i] {
-		case 'n':
-			b.WriteByte('\n')
-		case 't':
-			b.WriteByte('\t')
-		case 'r':
-			b.WriteByte('\r')
-		case '\\', '"', '\'':
-			b.WriteByte(body[i])
-		case '0':
-			b.WriteByte(0)
-		case 'x':
-			if i+2 >= len(body) {
-				return "", fmt.Errorf("short \\x escape")
-			}
-			v, err := strconv.ParseUint(body[i+1:i+3], 16, 8)
-			if err != nil {
-				return "", err
-			}
-			b.WriteByte(byte(v))
-			i += 2
-		case 'u':
-			if i+4 >= len(body) {
-				return "", fmt.Errorf("short \\u escape")
-			}
-			v, err := strconv.ParseUint(body[i+1:i+5], 16, 32)
-			if err != nil {
-				return "", err
-			}
-			b.WriteRune(rune(v))
-			i += 4
-		default:
-			return "", fmt.Errorf("unknown escape \\%c", body[i])
-		}
-	}
-	return b.String(), nil
-}
-
-// cString renders bytes as a C string literal using only printable ASCII;
-// everything else becomes a three-digit octal escape (which, unlike \x, cannot
-// swallow following hex digits).
-func cString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '"' || c == '\\':
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case c == '?':
-			b.WriteString(`\?`) // avoid trigraphs
-		case c >= 0x20 && c < 0x7f:
-			b.WriteByte(c)
-		default:
-			fmt.Fprintf(&b, "\\%03o", c)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
 func (g *generator) call(inst mir.Instruction, dst string) {
 	if len(inst.Operands) == 0 || inst.Operands[0].Kind != mir.OperandLiteral {
 		g.errorf("indirect calls are not supported on freestanding targets")
@@ -834,7 +783,9 @@ func (g *generator) call(inst mir.Instruction, dst string) {
 	args := inst.Operands[1:]
 	callee, ok := g.funcs[name]
 	if !ok {
-		if strings.HasPrefix(name, "std.") || strings.Contains(name, ".") {
+		if name == "omni.malloc" || name == "omni.free" {
+			g.errorf("%s", unsupportedOp("new"))
+		} else if strings.Contains(name, ".") {
 			g.errorf("call to %s: the standard library is not available on freestanding targets", name)
 		} else {
 			g.errorf("call to undeclared function %s", name)
@@ -1041,15 +992,20 @@ func (g *generator) writeStructs() {
 // -ffreestanding (GCC and Clang require a freestanding environment to provide
 // them), so a module that uses structs carries its own byte-loop versions.
 // They are weak: a program that links a real (strong) memcpy/memset uses that
-// one instead. -fno-builtin stops the compiler from turning the loops back
-// into calls to themselves.
+// one instead, and one that declares its own in OmniLang gets no weak version.
+// -fno-builtin stops the compiler from turning the loops back into calls to
+// themselves.
 func (g *generator) writeMemHelpers() {
-	g.out.WriteString("__attribute__((weak)) void* memcpy(void* restrict dst, const void* restrict src, __SIZE_TYPE__ n) {\n" +
-		"  unsigned char* d = dst;\n  const unsigned char* s = src;\n" +
-		"  while (n--) *d++ = *s++;\n  return dst;\n}\n")
-	g.out.WriteString("__attribute__((weak)) void* memset(void* dst, int c, __SIZE_TYPE__ n) {\n" +
-		"  unsigned char* d = dst;\n" +
-		"  while (n--) *d++ = (unsigned char)c;\n  return dst;\n}\n\n")
+	if g.funcs["memcpy"] == nil {
+		g.out.WriteString("__attribute__((weak)) void* memcpy(void* restrict dst, const void* restrict src, __SIZE_TYPE__ n) {\n" +
+			"  unsigned char* d = dst;\n  const unsigned char* s = src;\n" +
+			"  while (n--) *d++ = *s++;\n  return dst;\n}\n")
+	}
+	if g.funcs["memset"] == nil {
+		g.out.WriteString("__attribute__((weak)) void* memset(void* dst, int c, __SIZE_TYPE__ n) {\n" +
+			"  unsigned char* d = dst;\n" +
+			"  while (n--) *d++ = (unsigned char)c;\n  return dst;\n}\n\n")
+	}
 }
 
 // field returns the declared field of a struct, reporting an error if absent.

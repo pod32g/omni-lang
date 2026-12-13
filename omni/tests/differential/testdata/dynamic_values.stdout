@@ -1,0 +1,9 @@
+param P
+ret R
+var V
+field F
+elem A
+for A
+for 2
+map M
+union U

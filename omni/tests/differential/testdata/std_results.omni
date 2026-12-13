@@ -1,0 +1,15 @@
+// std functions that used to return a guess: format_float ignored the
+// precision, and levenshtein_distance compared the strings byte by byte.
+import std
+func main():int {
+    for v in [3.14159, 2.5, 3.5, 0.125, -1.005, 0.0, -0.4, 1e15, 123456.789] {
+        std.io.println("${std.string.format_float(v, 2)} ${std.string.format_float(v, 0)} ${std.string.format_float(v, 10)} ${std.string.format_float(v, -3)}")
+    }
+    let zero = 0.0
+    std.io.println(std.string.format_float(1.0 / zero, 2) + " " + std.string.format_float(zero / zero, 2))
+    let pairs = [["kitten", "sitting"], ["abc", "bc"], ["", "abc"], ["abc", ""], ["same", "same"], ["flaw", "lawn"], ["", ""], ["sunday", "saturday"]]
+    for p in pairs {
+        std.io.println("${p[0]} ${p[1]} ${std.algorithms.levenshtein_distance(p[0], p[1])}")
+    }
+    return 0
+}

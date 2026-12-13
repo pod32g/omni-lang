@@ -88,8 +88,6 @@ func main():int {
 }
 ```
 
-## Known issues
+## Notes
 
-* `mean` and `median` lose the fractional part on some inputs
-  (`mean([1, 2, 3, 4])` returns `2`; `median([1, 2, 3, 4])` returns `2.5`
-  on the VM but `2` on the C backend).
+* `median` expects a sorted array.

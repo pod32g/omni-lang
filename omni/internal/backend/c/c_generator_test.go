@@ -352,20 +352,6 @@ func TestCGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("IsMapVariable", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test with map type
-		result := generator.isMapVariable("map<string,int>")
-		// Just check it doesn't panic, the actual result might vary
-		_ = result
-
-		// Test with non-map type
-		result2 := generator.isMapVariable("int")
-		// Just check it doesn't panic, the actual result might vary
-		_ = result2
-	})
-
 	t.Run("MapType", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
@@ -389,46 +375,6 @@ func TestCGenerator(t *testing.T) {
 		result := generator.mapFunctionType("func(int): int")
 		if result == "" {
 			t.Error("Expected non-empty function type mapping")
-		}
-	})
-
-	t.Run("MapFunctionTypeWithName", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test mapping function type with name
-		result := generator.mapFunctionTypeWithName("func(int): int", "test")
-		if result == "" {
-			t.Error("Expected non-empty function type mapping with name")
-		}
-	})
-
-	t.Run("MapFunctionReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test mapping function return type
-		result := generator.mapFunctionReturnType("int")
-		if result == "" {
-			t.Error("Expected non-empty function return type mapping")
-		}
-	})
-
-	t.Run("GenerateFunctionPointerReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test generating function pointer return type
-		result := generator.generateFunctionPointerReturnType("int", "test")
-		if result == "" {
-			t.Error("Expected non-empty function pointer return type")
-		}
-	})
-
-	t.Run("GenerateCompleteFunctionSignature", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test generating complete function signature
-		result := generator.generateCompleteFunctionSignature("func(int): int", "test", []mir.Param{})
-		if result == "" {
-			t.Error("Expected non-empty complete function signature")
 		}
 	})
 
@@ -588,25 +534,6 @@ func TestCGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("MapFunctionTypeWithName", func(t *testing.T) {
-		generator := NewCGenerator(module)
-		result := generator.mapFunctionTypeWithName("(int) -> int", "fn")
-		if result == "" {
-			t.Error("Expected non-empty function type mapping with name")
-		}
-		if !strings.Contains(result, "fn") {
-			t.Error("Expected function name in result")
-		}
-	})
-
-	t.Run("MapFunctionReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-		result := generator.mapFunctionReturnType("(int, string) -> bool")
-		if result == "" {
-			t.Error("Expected non-empty function return type mapping")
-		}
-	})
-
 	t.Run("ExtractMapTypes", func(t *testing.T) {
 		generator := NewCGenerator(module)
 		keyType, valueType := generator.extractMapTypes("map<string,int>")
@@ -680,33 +607,18 @@ func TestCGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("SplitGenericArgs", func(t *testing.T) {
-		generator := NewCGenerator(module)
-		args := generator.splitGenericArgs("int, string, bool")
-		if len(args) != 3 {
-			t.Errorf("Expected 3 args, got %d", len(args))
-		}
-
-		// Test nested generics
-		args2 := generator.splitGenericArgs("array<int>, string")
-		if len(args2) != 2 {
-			t.Errorf("Expected 2 args, got %d", len(args2))
-		}
-	})
-
 	t.Run("IsPrimitiveType", func(t *testing.T) {
-		generator := NewCGenerator(module)
 		primitives := []string{"int", "float", "double", "string", "void", "bool", "ptr"}
 		nonPrimitives := []string{"array<int>", "map<string,int>", "Point", "CustomType"}
 
 		for _, typ := range primitives {
-			if !generator.isPrimitiveType(typ) {
+			if !isPrimitiveType(typ) {
 				t.Errorf("Expected isPrimitiveType(%q) to be true", typ)
 			}
 		}
 
 		for _, typ := range nonPrimitives {
-			if generator.isPrimitiveType(typ) {
+			if isPrimitiveType(typ) {
 				t.Errorf("Expected isPrimitiveType(%q) to be false", typ)
 			}
 		}
@@ -1027,7 +939,7 @@ func TestCGenerator(t *testing.T) {
 	})
 
 	t.Run("GenerateInstructionMember", func(t *testing.T) {
-		generator := NewCGenerator(module)
+		generator := NewCGenerator(&mir.Module{Structs: []mir.Struct{{Name: "Point", Fields: []mir.StructField{{Name: "x", Type: "int"}}}}})
 
 		// Create struct
 		generator.generateInstruction(&mir.Instruction{
@@ -1580,62 +1492,6 @@ func TestCGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("GenerateFunctionPointerReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		testCases := []struct {
-			funcType string
-			expected string
-		}{
-			{"(int) -> int", "int (*)()"},
-			{"(int, int) -> string", "const char* (*)()"},
-			{"(string) -> void", "void (*)()"},
-			{"() -> bool", "int32_t (*)()"},
-		}
-
-		for _, tc := range testCases {
-			result := generator.generateFunctionPointerReturnType(tc.funcType, "testFunc")
-			// The function includes the function name and parameters, so check for key parts
-			if !strings.Contains(result, "(*") || !strings.Contains(result, ")(") {
-				t.Errorf("generateFunctionPointerReturnType(%s): expected function pointer syntax, got %s", tc.funcType, result)
-			}
-		}
-	})
-
-	t.Run("GenerateCompleteFunctionSignature", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		testCases := []struct {
-			name             string
-			params           []mir.Param
-			returnType       string
-			expectedContains string
-		}{
-			{
-				name:             "simple",
-				params:           []mir.Param{{Name: "x", Type: "int", ID: 0}},
-				returnType:       "(int) -> int",
-				expectedContains: "int32_t (*simple(",
-			},
-			{
-				name: "multiple_params",
-				params: []mir.Param{
-					{Name: "a", Type: "int", ID: 0},
-					{Name: "b", Type: "string", ID: 1},
-				},
-				returnType:       "(int, string) -> void",
-				expectedContains: "void (*multiple_params(",
-			},
-		}
-
-		for _, tc := range testCases {
-			result := generator.generateCompleteFunctionSignature(tc.returnType, tc.name, tc.params)
-			if !strings.Contains(result, tc.expectedContains) {
-				t.Errorf("generateCompleteFunctionSignature: expected to contain %s, got %s", tc.expectedContains, result)
-			}
-		}
-	})
-
 	t.Run("DeclareVariable", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
@@ -2122,7 +1978,6 @@ func TestCGenerator(t *testing.T) {
 					{Kind: mir.OperandLiteral, Literal: "42", Type: "int"},
 				},
 			})
-			generator.mapTypes[1] = tc.mapType
 			generator.valueTypes[1] = tc.mapType
 
 			// Create key
@@ -2195,11 +2050,7 @@ func TestCGenerator(t *testing.T) {
 	t.Run("GenerateInstructionArrayIndexingParameter", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
-		// Create array without known length (simulating parameter array)
-		generator.generateInstruction(&mir.Instruction{
-			ID: 1, Op: "const", Type: "array<int>",
-			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "NULL", Type: "array<int>"}},
-		})
+		// A parameter: no instruction defines value 1.
 		generator.valueTypes[1] = "array<int>"
 		// Arrays carry their own length (omni_slice_t)
 
@@ -2433,74 +2284,55 @@ func TestCGenerator(t *testing.T) {
 	})
 
 	t.Run("GenerateInstructionMemberAccessTypes", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test member access with different field types
-		memberTests := []struct {
-			fieldType    string
-			expectedFunc string
-		}{
-			{"string", "omni_struct_get_string_field"},
-			{"float", "omni_struct_get_float_field"},
-			{"double", "omni_struct_get_float_field"},
-			{"bool", "omni_struct_get_bool_field"},
-			{"int", "omni_struct_get_int_field"},
-		}
-
-		for _, tc := range memberTests {
-			// Create struct
-			generator.generateInstruction(&mir.Instruction{
-				ID: 1, Op: "struct.init", Type: "TestStruct",
-				Operands: []mir.Operand{
-					{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-					{Kind: mir.OperandLiteral, Literal: "1", Type: tc.fieldType},
-				},
-			})
-
-			// Test member access
-			err := generator.generateInstruction(&mir.Instruction{
-				ID: 2, Op: "member", Type: tc.fieldType,
-				Operands: []mir.Operand{
-					{Kind: mir.OperandValue, Value: 1, Type: "TestStruct"},
-					{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-				},
-			})
-
-			if err != nil {
-				t.Errorf("generateInstruction failed for member access (%s): %v", tc.fieldType, err)
-			}
-
-			result := generator.output.String()
-			if !strings.Contains(result, tc.expectedFunc) {
-				t.Errorf("Expected %s in output for field type %s, got: %s", tc.expectedFunc, tc.fieldType, result)
+		// The type of a field is the declared one, whatever the instruction says.
+		for _, inferred := range []bool{false, true} {
+			for _, fieldType := range []string{"string", "float", "double", "bool", "int"} {
+				generator := NewCGenerator(&mir.Module{Structs: []mir.Struct{{Name: "TestStruct", Fields: []mir.StructField{{Name: "field", Type: fieldType}}}}})
+				if err := generator.generateInstruction(&mir.Instruction{
+					ID: 1, Op: "struct.init", Type: "TestStruct",
+					Operands: []mir.Operand{
+						{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
+						{Kind: mir.OperandLiteral, Literal: "1", Type: fieldType},
+					},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				member := &mir.Instruction{
+					ID: 2, Op: "member", Type: fieldType,
+					Operands: []mir.Operand{
+						{Kind: mir.OperandValue, Value: 1, Type: "TestStruct"},
+						{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
+					},
+				}
+				if inferred {
+					member.Type = "<infer>"
+				}
+				if err := generator.generateInstruction(member); err != nil {
+					t.Fatal(err)
+				}
+				if got := generator.valueTypes[2]; got != fieldType {
+					t.Errorf("a %s field has type %q", fieldType, got)
+				}
+				if result := generator.output.String(); !strings.Contains(result, "v2 = v1.f_field;") {
+					t.Errorf("field type %s: no field access in: %s", fieldType, result)
+				}
 			}
 		}
 	})
 
-	t.Run("GenerateInstructionMemberAccessInferred", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Create struct
-		generator.generateInstruction(&mir.Instruction{
-			ID: 1, Op: "struct.init", Type: "TestStruct",
-			Operands: []mir.Operand{
-				{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-				{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
-			},
-		})
-		generator.valueTypes[1] = "TestStruct"
-
-		// Test member access with inferred type
-		err := generator.generateInstruction(&mir.Instruction{
-			ID: 2, Op: "member", Type: "<infer>",
-			Operands: []mir.Operand{
-				{Kind: mir.OperandValue, Value: 1, Type: "TestStruct"},
-				{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
-			},
-		})
-
-		if err != nil {
-			t.Errorf("generateInstruction failed for member access (inferred): %v", err)
+	t.Run("GenerateInstructionMemberOfNoStruct", func(t *testing.T) {
+		for _, op := range []string{"member", "member.assign"} {
+			err := NewCGenerator(module).generateInstruction(&mir.Instruction{
+				ID: 2, Op: op, Type: "int",
+				Operands: []mir.Operand{
+					{Kind: mir.OperandValue, Value: 1, Type: "Unknown"},
+					{Kind: mir.OperandLiteral, Literal: "field", Type: "string"},
+					{Kind: mir.OperandLiteral, Literal: "1", Type: "int"},
+				},
+			})
+			if err == nil {
+				t.Errorf("%s of a type that is not a struct is no error", op)
+			}
 		}
 	})
 
@@ -2624,10 +2456,8 @@ func TestCGenerator(t *testing.T) {
 	t.Run("GenerateInstructionMapInitUnsupported", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
-		// Previously this test exercised an "unsupported map type" error
-		// path for map<float,float>. That case is now handled via the
-		// any_float fallback in getMapPutFunction, so no error is reported.
-		// Assert the compiler accepts the construction instead.
+		// Float keys (NaN != NaN, -0.0 == 0.0) are rejected by the checker; if
+		// one gets here it must be an error, never a wrong lookup.
 		generator.generateInstruction(&mir.Instruction{
 			ID: 1, Op: "const", Type: "float",
 			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "1.0", Type: "float"}},
@@ -2647,6 +2477,9 @@ func TestCGenerator(t *testing.T) {
 
 		if err != nil {
 			t.Errorf("generateInstruction failed for map init: %v", err)
+		}
+		if len(generator.errors) != 1 || !strings.Contains(generator.errors[0], "map<float,float> is not supported") {
+			t.Errorf("expected an error about map<float,float>, got %v", generator.errors)
 		}
 	})
 
@@ -2882,8 +2715,8 @@ func TestCGenerator(t *testing.T) {
 		}
 
 		result := generator.output.String()
-		if !strings.Contains(result, "(*fn)") {
-			t.Error("Expected function pointer parameter syntax")
+		if want := "(__typeof__(int32_t (*)(int32_t)) p_fn)"; !strings.Contains(result, want) {
+			t.Errorf("expected the parameter list %s in:\n%s", want, result)
 		}
 	})
 
@@ -3153,6 +2986,7 @@ func TestCGenerator(t *testing.T) {
 
 	t.Run("GenerateCompleteModuleWithStructs", func(t *testing.T) {
 		complexModule := &mir.Module{
+			Structs: []mir.Struct{{Name: "Point", Fields: []mir.StructField{{Name: "x", Type: "int"}, {Name: "y", Type: "int"}}}},
 			Functions: []*mir.Function{
 				{
 					Name:       "test",
@@ -3206,7 +3040,7 @@ func TestCGenerator(t *testing.T) {
 		}
 
 		// Check for struct operations
-		if !strings.Contains(result, "omni_struct") {
+		if !strings.Contains(result, "v2 = v1.f_x;") {
 			t.Error("Expected struct operations in generated code")
 		}
 	})
@@ -3455,6 +3289,7 @@ func TestCGenerator(t *testing.T) {
 
 	t.Run("GenerateModuleWithStructs", func(t *testing.T) {
 		structModule := &mir.Module{
+			Structs: []mir.Struct{{Name: "Point", Fields: []mir.StructField{{Name: "x", Type: "int"}, {Name: "y", Type: "int"}}}},
 			Functions: []*mir.Function{
 				{
 					Name:       "test",
@@ -3502,10 +3337,10 @@ func TestCGenerator(t *testing.T) {
 			t.Fatalf("GenerateC failed: %v", err)
 		}
 
-		if !strings.Contains(result, "omni_struct_create") {
+		if !strings.Contains(result, ".f_x = 1;") {
 			t.Error("Expected struct creation in generated code")
 		}
-		if !strings.Contains(result, "omni_struct_get_int_field") {
+		if !strings.Contains(result, "v2 = v1.f_x;") {
 			t.Error("Expected struct field access in generated code")
 		}
 	})

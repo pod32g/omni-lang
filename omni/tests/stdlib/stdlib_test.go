@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -34,7 +35,7 @@ const (
 type stdFunc struct {
 	Module, Name, Signature string
 	Decl                    *ast.FuncDecl
-	Placeholder             bool // body only returns a default value / its input
+	Placeholder             bool // body only returns a default value / its input, or ignores a parameter
 	Tag                     moduleloader.Unimplemented
 	Tagged                  bool
 	VM, C                   string
@@ -155,6 +156,40 @@ func isPlaceholder(fn *ast.FuncDecl) bool {
 	return false
 }
 
+// unusedParameter returns the name of a parameter that the body of fn does not
+// mention: whatever the caller passes, the result is the same.
+func unusedParameter(fn *ast.FuncDecl) string {
+	used := map[string]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if !v.IsNil() {
+				if id, ok := v.Interface().(*ast.IdentifierExpr); ok {
+					used[strings.Split(id.Name, ".")[0]] = true
+				}
+				walk(v.Elem())
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				walk(v.Field(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(&fn.Body))
+	walk(reflect.ValueOf(&fn.ExprBody))
+	for _, p := range fn.Params {
+		if !used[p.Name] {
+			return p.Name
+		}
+	}
+	return ""
+}
+
 func typeString(t *ast.TypeExpr) string {
 	switch {
 	case t == nil:
@@ -189,6 +224,13 @@ func signature(fn *ast.FuncDecl) string {
 	return fmt.Sprintf("(%s):%s", strings.Join(params, ", "), typeString(fn.Return))
 }
 
+// ignoresParameter reports whether the definition of the C function name has a
+// "(void)parameter;": it says it cannot do what its caller asks for.
+func ignoresParameter(source, name string) bool {
+	def := regexp.MustCompile(`(?ms)^[a-z][\w *]*\b` + regexp.QuoteMeta(name) + `\([^)]*\) \{\n.*?^\}`).FindString(source)
+	return regexp.MustCompile(`\(void\)\s*\w+;`).MatchString(def)
+}
+
 func inventory(t *testing.T) []*stdFunc {
 	loader := moduleloader.NewModuleLoader()
 	loader.AddSearchPath(root)
@@ -204,11 +246,15 @@ func inventory(t *testing.T) []*stdFunc {
 			if !ok || strings.HasPrefix(fn.Name, "_") {
 				continue
 			}
-			f := &stdFunc{Module: mod, Name: fn.Name, Decl: fn, Signature: signature(fn), Placeholder: isPlaceholder(fn)}
+			f := &stdFunc{Module: mod, Name: fn.Name, Decl: fn, Signature: signature(fn), Placeholder: isPlaceholder(fn) || unusedParameter(fn) != ""}
 			out = append(out, f)
 		}
 	}
 	tags := loader.Unimplemented()
+	runtimeC, err := os.ReadFile(filepath.Join(root, "runtime", "omni_rt.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, f := range out {
 		f.Tag, f.Tagged = tags[f.Qualified()]
 		body := OmniLang
@@ -229,6 +275,9 @@ func inventory(t *testing.T) []*stdFunc {
 			f.C = Unimplemented
 		case runtime:
 			f.C, f.CRuntime = Runtime, c
+			if ignoresParameter(string(runtimeC), c) {
+				f.C = Stub
+			}
 		default:
 			f.C = body
 		}
@@ -465,8 +514,10 @@ func TestUnimplementedIsACompileError(t *testing.T) {
 		contains string
 	}{
 		{"import std\nfunc main():int {\n  let s = std.collections.set_create()\n  return 0\n}\n", true, true, "std.collections.set_create is not implemented yet"},
+		{"import std\nfunc main():int {\n  let q = std.collections.queue<int>{}\n  return 0\n}\n", true, true, "type std.collections.queue is not implemented yet"},
 		{"import std.string as str\nfunc main():int {\n  let ok:bool = str.matches(\"a\", \"a\")\n  return 0\n}\n", true, true, "std.string.matches is not implemented yet"},
-		{"import std\nfunc main():int {\n  std.web.server_close(std.web.server_create(8080, {}))\n  return 0\n}\n", true, false, "on the VM"},
+		{"import std\nfunc main():int {\n  std.web.server_close(std.web.server_create(8080, {}))\n  return 0\n}\n", true, true, "no web server runs yet"},
+		{"import std\nfunc main():int {\n  let s = std.network.socket_create()\n  return 0\n}\n", true, false, "on the VM"},
 		{"import std\nfunc main():int {\n  std.io.println(std.string.repeat(\"ab\", 2))\n  return 0\n}\n", false, false, ""},
 	}
 	for i, c := range cases {

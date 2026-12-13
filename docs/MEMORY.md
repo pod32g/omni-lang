@@ -3,7 +3,7 @@
 Status of hosted C programs with respect to memory errors and leaks. The
 memory model is described in [ADR-004](adr/ADR-004-memory-model.md). Until
 reference counting lands, the hosted runtime deliberately never frees
-strings, array buffers, maps or legacy (std) struct objects. This audit
+strings, array buffers or maps. This audit
 separates those by-design leaks from real bugs.
 
 ## How to reproduce
@@ -39,7 +39,7 @@ Top leak allocation sites in the latest run, by number of leak reports:
 | `omni_strcat` (string `+`, interpolation) | 777 | by design: strings are never freed (ADR-004 item 3) |
 | `omni_substring` | 623 | by design (strings) |
 | `omni_slice_new` (array literals, std.array results) | 53 | by design: array buffers |
-| `omni_struct_set_*_field`, `omni_struct_create` (std/legacy structs) | ~140 | by design: legacy struct objects. Program-declared structs are C values and do not allocate |
+| `omni_struct_set_*_field`, `omni_struct_create` (std/legacy structs) | ~140 | gone since: every struct is a C value now and does not allocate |
 | `omni_int_to_string` | 14 | by design: conversions stored in variables or passed to functions; per-call temporaries are fixed (below) |
 | `omni_map_*` | ~30 | by design: maps |
 | `omni_throw` | 8 | by design: exception messages |

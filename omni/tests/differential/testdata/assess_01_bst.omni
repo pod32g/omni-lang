@@ -1,0 +1,49 @@
+import std
+
+struct Node {
+    key:int
+    left:int
+    right:int
+}
+
+func insert(nodes:array<Node>, key:int):array<Node> {
+    var ns = nodes
+    if len(ns) == 0 {
+        return std.array.append(ns, Node{key: key, left: -1, right: -1})
+    }
+    var i = 0
+    while true {
+        if key < ns[i].key {
+            if ns[i].left < 0 {
+                ns[i].left = len(ns)
+                return std.array.append(ns, Node{key: key, left: -1, right: -1})
+            }
+            i = ns[i].left
+        } else {
+            if ns[i].right < 0 {
+                ns[i].right = len(ns)
+                return std.array.append(ns, Node{key: key, left: -1, right: -1})
+            }
+            i = ns[i].right
+        }
+    }
+    return ns
+}
+
+func walk(ns:array<Node>, i:int) {
+    if i < 0 { return }
+    walk(ns, ns[i].left)
+    std.io.print(ns[i].key)
+    std.io.print(" ")
+    walk(ns, ns[i].right)
+}
+
+func main():int {
+    var t:array<Node> = []
+    for k in [50, 30, 70, 20, 40, 60, 80] {
+        t = insert(t, k)
+    }
+    walk(t, 0)
+    std.io.println("")
+    return 0
+}

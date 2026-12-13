@@ -1,0 +1,11 @@
+// The lambda gets a copy of k, so the assignment would be lost.
+// error: a lambda cannot assign to the captured variable k
+import std
+
+func main():int {
+    var k = 1
+    let f = |x| k = x
+    f(5)
+    std.io.println(k)
+    return 0
+}

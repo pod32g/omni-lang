@@ -1,0 +1,3 @@
+import std
+func metres(km:int):int { return km * scale() }
+func scale():int { return 1000 }

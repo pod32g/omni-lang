@@ -1,0 +1,15 @@
+// The arguments of the generic std.array functions are typed left to right, so
+// a literal takes the element type the array already has.
+import std
+
+func main():int {
+    let longs:array<long> = [1, 2]
+    let more = std.array.append(longs, 3)
+    var big = more[2]
+    big = big * 3000000000
+    let grid:array<array<float>> = [[1.5]]
+    let grown = std.array.append(grid, [2, 0.5])
+    let r = std.array.reverse([1, 2, 3])
+    std.io.println("${big} ${grown[1][0] / 4.0} ${r[0]} ${len(std.array.concat([1], [2, 3]))}")
+    return 0
+}

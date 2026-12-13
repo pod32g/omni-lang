@@ -20,9 +20,9 @@ type tests), and the C backend has no tagged representation for unions:
 
 * **VM:** union-typed variables and parameters work.
 * **C backend:** a union-typed local works as long as it only ever holds
-  values of one member type. Assigning a value of another member type, or
-  passing values to a union-typed parameter, produces C that does not
-  compile.
+  values of one member type. Anything else (a value of another member type, a
+  parameter, result, field or element of a union type) is a compile error that
+  says so.
 
 Function-type parameters cannot be written as a union directly
 (`(int | string) -> int` is a syntax error); use an alias.
@@ -31,8 +31,9 @@ Function-type parameters cannot be written as a union directly
 
 `T?` is accepted in type positions, and a `T` value can be assigned to a
 `T?` variable. `null` cannot be assigned to or returned as `T?`, a `T?` is
-not comparable with `null`, and a `T?` cannot be assigned back to a `T`.
-In practice `T?` is not usable for null safety yet.
+not comparable with `null`, and a `T?` cannot be assigned back to a `T`: each
+is a compile error. So `T?` cannot express "no value" yet. Return a struct
+with a `found` field, or an array that may be empty.
 
 ## Example
 
@@ -69,7 +70,7 @@ x=3.5
 maybe=5
 ```
 
-VM only (the C backend fails to compile the call to `describe`):
+VM only (the C backend refuses the call to `describe`):
 
 ```omni
 import std.io as io

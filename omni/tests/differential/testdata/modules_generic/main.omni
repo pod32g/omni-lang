@@ -1,0 +1,11 @@
+// error(c): the generic function gen.last is not supported by the C backend
+import std
+import gen
+func main():int {
+    let s = gen.last(["a", "b"])
+    std.io.println(s + "!")
+    let p = gen.pair(1.5, 2.5)
+    std.io.println(p[1] + p[0])
+    for x in gen.pair(true, false) { std.io.println(x) }
+    return 0
+}

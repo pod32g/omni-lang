@@ -214,6 +214,7 @@ char* omni_int_to_string(int32_t value);
 char* omni_long_to_string(int64_t value);
 char* omni_char_to_string(int32_t code_point);
 char* omni_float_to_string(double value);
+char* omni_format_float(double value, int32_t precision);
 char* omni_bool_to_string(int32_t value);
 int32_t omni_string_to_int(const char* str);
 double omni_string_to_float(const char* str);
@@ -254,7 +255,17 @@ typedef struct omni_map omni_map_t;
 omni_map_t* omni_map_create();
 void omni_map_destroy(omni_map_t* map);
 
-// Map put operations for all type combinations
+// Values of any type, stored as size bytes. find returns the address of the
+// value of key, valid until the next store or delete, or NULL.
+void* omni_map_find_string(omni_map_t* map, const char* key);
+void* omni_map_find_int(omni_map_t* map, int32_t key);
+void* omni_map_find_long(omni_map_t* map, int64_t key);
+void omni_map_store_string(omni_map_t* map, const char* key, const void* value, size_t size);
+void omni_map_store_int(omni_map_t* map, int32_t key, const void* value, size_t size);
+void omni_map_store_long(omni_map_t* map, int64_t key, const void* value, size_t size);
+void omni_panic_map_key(void);
+
+// Shorthands for the common types.
 void omni_map_put_string_int(omni_map_t* map, const char* key, int32_t value);
 void omni_map_put_string_string(omni_map_t* map, const char* key, const char* value);
 void omni_map_put_string_float(omni_map_t* map, const char* key, double value);
@@ -264,14 +275,11 @@ void omni_map_put_int_string(omni_map_t* map, int32_t key, const char* value);
 void omni_map_put_int_float(omni_map_t* map, int32_t key, double value);
 void omni_map_put_int_bool(omni_map_t* map, int32_t key, int32_t value);
 
-// Map put operations for any type support
+// map<K, any>: the value is tagged with its OMNI_TYPE_*. Values larger than a
+// pointer are passed through omni_any_box.
 void omni_map_put_string_any(omni_map_t* map, const char* key, void* value, int32_t value_type);
 void omni_map_put_int_any(omni_map_t* map, int32_t key, void* value, int32_t value_type);
-void omni_map_put_any_string(omni_map_t* map, void* key, int32_t key_type, const char* value);
-void omni_map_put_any_int(omni_map_t* map, void* key, int32_t key_type, int32_t value);
-void omni_map_put_any_float(omni_map_t* map, void* key, int32_t key_type, double value);
-void omni_map_put_any_bool(omni_map_t* map, void* key, int32_t key_type, int32_t value);
-void omni_map_put_any_any(omni_map_t* map, void* key, int32_t key_type, void* value, int32_t value_type);
+void* omni_any_box(const void* value, size_t size);
 
 // Map get operations for all type combinations
 int32_t omni_map_get_string_int(omni_map_t* map, const char* key);
@@ -378,15 +386,6 @@ typedef struct omni_ip_address {
     int32_t is_ipv6;
 } omni_ip_address_t;
 
-typedef struct omni_url {
-    char scheme[32];
-    char host[256];
-    int32_t port;
-    char path[512];
-    char query[512];
-    char fragment[256];
-} omni_url_t;
-
 typedef struct omni_http_request {
     char method[16];
     char url[512];
@@ -400,18 +399,6 @@ typedef struct omni_http_response {
     omni_map_t* headers;
     char* body;
 } omni_http_response_t;
-
-// IP address functions
-omni_ip_address_t* omni_ip_parse(const char* ip_str);
-int32_t omni_ip_is_valid(const char* ip_str);
-int32_t omni_ip_is_private(omni_ip_address_t* ip);
-int32_t omni_ip_is_loopback(omni_ip_address_t* ip);
-char* omni_ip_to_string(omni_ip_address_t* ip);
-
-// URL functions
-omni_url_t* omni_url_parse(const char* url_str);
-char* omni_url_to_string(omni_url_t* url);
-int32_t omni_url_is_valid(const char* url_str);
 
 // DNS functions
 omni_ip_address_t** omni_dns_lookup(const char* hostname, int32_t* count);
@@ -435,10 +422,7 @@ char* omni_http_request_get_header(omni_http_request_t* req, const char* name);
 void omni_http_request_destroy(omni_http_request_t* req);
 
 // Forward declarations for web framework (needed before function declarations)
-// Note: omni_struct_t is defined later, so we use a forward declaration here
-struct omni_struct;
 struct omni_server;
-typedef struct omni_struct omni_struct_t;
 typedef struct omni_server omni_server_t;
 
 // HTTP server functions
@@ -447,75 +431,18 @@ char* omni_http_build_response(omni_http_response_t* resp);
 void omni_http_parse_query(const char* query_string, omni_map_t* params);
 int32_t omni_http_match_path(const char* pattern, const char* path, omni_map_t* params);
 
-// Context functions (for std.web framework)
-const char* omni_context_param(omni_struct_t* ctx, const char* name);
-const char* omni_context_query(omni_struct_t* ctx, const char* name);
-omni_map_t* omni_context_query_all(omni_struct_t* ctx);
-const char* omni_context_header(omni_struct_t* ctx, const char* name);
-void omni_context_set_header(omni_struct_t* ctx, const char* name, const char* value);
-void omni_context_status(omni_struct_t* ctx, int32_t code);
-omni_struct_t* omni_context_html(omni_struct_t* ctx, const char* html);
-omni_struct_t* omni_context_redirect(omni_struct_t* ctx, const char* url, int32_t code);
-omni_struct_t* omni_context_cookie(omni_struct_t* ctx, const char* name, const char* value, omni_map_t* options);
-const char* omni_context_get_cookie(omni_struct_t* ctx, const char* name);
-const char* omni_context_body(omni_struct_t* ctx);
-omni_struct_t* omni_context_set_state(omni_struct_t* ctx, const char* key, void* value, int32_t value_type);
-void* omni_context_get_state(omni_struct_t* ctx, const char* key, int32_t* value_type);
-void* omni_context_body_json(omni_struct_t* ctx);
-omni_struct_t* omni_context_text(omni_struct_t* ctx, const char* text);
-omni_struct_t* omni_context_json(omni_struct_t* ctx, void* data);
-omni_struct_t* omni_context_file(omni_struct_t* ctx, const char* path);
-omni_map_t* omni_context_body_form(omni_struct_t* ctx);
-omni_array_t* omni_context_files(omni_struct_t* ctx);
-
 // WebSocket functions (stubs)
-void omni_server_websocket(omni_server_t* server, const char* pattern, void* handler);
-int32_t omni_websocket_send(void* conn, const char* data, int32_t len);
-int32_t omni_websocket_receive(void* conn, char* buf, int32_t max_len);
-void omni_websocket_close(void* conn);
 
 // Server routing functions (for std.web framework)
-void omni_server_get(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_post(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_put(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_delete(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_patch(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_all(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_route(omni_server_t* server, const char* method, const char* pattern, void* handler);
-omni_struct_t* omni_server_group(omni_server_t* server, const char* prefix);
-void omni_server_use(omni_server_t* server, void* middleware);
-void omni_server_use_before(omni_server_t* server, void* middleware);
-void omni_server_use_after(omni_server_t* server, void* middleware);
-void omni_group_get(omni_struct_t* group, const char* pattern, void* handler);
-void omni_group_post(omni_struct_t* group, const char* pattern, void* handler);
-void omni_group_use(omni_struct_t* group, void* middleware);
 
 // Middleware functions
-omni_struct_t* omni_middleware_logger(omni_struct_t* ctx);
-omni_struct_t* omni_middleware_cors(omni_struct_t* ctx, omni_map_t* options);
-omni_struct_t* omni_middleware_json_parser(omni_struct_t* ctx);
-omni_struct_t* omni_middleware_form_parser(omni_struct_t* ctx);
-omni_struct_t* omni_middleware_multipart_parser_impl(omni_struct_t* ctx);
-void* omni_middleware_multipart_parser(omni_struct_t* ctx, int32_t max_size);
-omni_struct_t* omni_middleware_static_impl(omni_struct_t* ctx);
-void* omni_middleware_static(omni_server_t* server, const char* path, const char* dir, omni_map_t* options);
 
 // Template functions
-char* omni_template_render(const char* template, omni_map_t* data);
 char* omni_template_load(const char* path);
-void omni_template_cache_enable(int32_t enable);
 
 // Validation functions
-omni_map_t* omni_validate_request(omni_struct_t* ctx, omni_map_t* rules);
 
 // Test client functions
-void* omni_test_client_create(omni_server_t* server);
-void* omni_test_client_get(void* client, const char* path, omni_map_t* headers);
-void* omni_test_client_post(void* client, const char* path, const char* body, omni_map_t* headers);
-int32_t omni_test_response_status(void* resp);
-const char* omni_test_response_body(void* resp);
-omni_map_t* omni_test_response_headers(void* resp);
-void* omni_test_response_json(void* resp);
 
 // Memory management functions
 void omni_panic(const char* message);
@@ -565,7 +492,6 @@ omni_thread_pool_t* omni_server_thread_pool_create(int32_t num_threads);
 void omni_server_thread_pool_submit(omni_thread_pool_t* pool, void (*task)(void*), void* arg);
 
 // Server timeouts and limits
-void omni_server_set_timeout(int32_t socket, int32_t timeout_seconds);
 void omni_server_set_max_request_size(int32_t max_size);
 void omni_server_set_max_headers_size(int32_t max_size);
 
@@ -613,28 +539,8 @@ int32_t omni_socket_close(int32_t socket);
 
 // Network utility functions
 int32_t omni_network_is_connected();
-omni_ip_address_t* omni_network_get_local_ip();
+char* omni_local_ip();
 int32_t omni_network_ping(const char* host);
-
-// Struct operations
-// Note: omni_struct_t is forward declared above for web framework functions
-omni_struct_t* omni_struct_create();
-void omni_struct_destroy(omni_struct_t* struct_ptr);
-void omni_struct_set_string_field(omni_struct_t* struct_ptr, const char* field_name, const char* value);
-void omni_struct_set_int_field(omni_struct_t* struct_ptr, const char* field_name, int32_t value);
-void omni_struct_set_float_field(omni_struct_t* struct_ptr, const char* field_name, double value);
-void omni_struct_set_bool_field(omni_struct_t* struct_ptr, const char* field_name, int32_t value);
-void omni_struct_set_array_field(omni_struct_t* struct_ptr, const char* field_name, void* array_value, int32_t element_type, int32_t array_length);
-void omni_struct_set_map_field(omni_struct_t* struct_ptr, const char* field_name, omni_map_t* map_value);
-void omni_struct_set_struct_field(omni_struct_t* struct_ptr, const char* field_name, omni_struct_t* struct_value);
-void omni_struct_set_null_field(omni_struct_t* struct_ptr, const char* field_name);
-void omni_struct_set_slice_field(omni_struct_t* struct_ptr, const char* field_name, omni_slice_t value);
-omni_slice_t omni_struct_get_slice_field(omni_struct_t* struct_ptr, const char* field_name);
-const char* omni_struct_get_string_field(omni_struct_t* struct_ptr, const char* field_name);
-int32_t omni_struct_get_int_field(omni_struct_t* struct_ptr, const char* field_name);
-double omni_struct_get_float_field(omni_struct_t* struct_ptr, const char* field_name);
-int32_t omni_struct_get_bool_field(omni_struct_t* struct_ptr, const char* field_name);
-omni_struct_t* omni_struct_get_struct_field(omni_struct_t* struct_ptr, const char* field_name);
 
 double omni_pow(double x, double y);
 double omni_sqrt(double x);
@@ -690,7 +596,7 @@ int32_t omni_append_file(const char* path, const char* content);
 void omni_test_start(const char* test_name);
 void omni_test_end(const char* test_name, int32_t passed);
 void omni_assert(int32_t condition, const char* message);
-void omni_assert_eq_int(int32_t expected, int32_t actual, const char* message);
+void omni_assert_eq_int(int64_t expected, int64_t actual, const char* message);
 void omni_assert_eq_string(const char* expected, const char* actual, const char* message);
 void omni_assert_eq_float(double expected, double actual, const char* message);
 void omni_assert_true(int32_t condition, const char* message);
@@ -754,11 +660,6 @@ const char* omni_time_zone_name(void);
 
 // Command-line argument functions
 void omni_args_init(int argc, char** argv);
-int32_t omni_args_count(void);
-const char* omni_args_get(int32_t index);
-int32_t omni_args_has_flag(const char* name);
-const char* omni_args_get_flag(const char* name, const char* default_value);
-const char* omni_args_positional(int32_t index, const char* default_value);
 
 // Process ID functions
 int32_t omni_getpid(void);
@@ -775,7 +676,7 @@ void omni_coverage_reset(void);
 int32_t omni_coverage_is_enabled(void);
 void omni_coverage_set_enabled(int32_t enabled);
 
-// Exceptions (docs/spec/semantics.md section 7). Every try region registers
+// Exceptions (docs/spec/semantics.md section 6a). Every try region registers
 // a jmp_buf with omni_try_push after setjmp; omni_throw longjmps to the
 // innermost one (popping it), or reports an uncaught exception as a panic
 // (exit status 101) when there is none. The handler stack is per thread.

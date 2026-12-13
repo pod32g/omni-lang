@@ -14,6 +14,7 @@ import (
 	"github.com/omni-lang/omni/internal/ast"
 	cbackend "github.com/omni-lang/omni/internal/backend/c"
 	"github.com/omni-lang/omni/internal/backend/cranelift"
+	"github.com/omni-lang/omni/internal/lexer"
 	"github.com/omni-lang/omni/internal/logging"
 	"github.com/omni-lang/omni/internal/mir"
 	"github.com/omni-lang/omni/internal/mir/builder"
@@ -184,12 +185,13 @@ func buildMIR(inputPath, backend string, debugModules, freestanding bool) (*mir.
 		return nil, fmt.Errorf("read input %s: %w", inputPath, err)
 	}
 	std := newStdImports()
-	mirMod, err := runFrontendSafe(inputPath, string(src), func(mod *ast.Module) error {
+	target := checker.Target{C: backend == "c", StdNames: std.aliases}
+	mirMod, err := runFrontendSafe(inputPath, string(src), target, func(mod *ast.Module) error {
 		if err := processCoreImports(mod, freestanding); err != nil {
 			return fmt.Errorf("%s: %w", inputPath, err)
 		}
 		// Merge locally imported modules' functions into the main module so the VM can resolve them
-		return mergeImportedModules(mod, filepath.Dir(inputPath), debugModules, backend, std)
+		return mergeImportedModules(mod, inputPath, string(src), debugModules, target, std)
 	})
 	if err != nil {
 		return nil, err
@@ -208,7 +210,7 @@ func buildMIR(inputPath, backend string, debugModules, freestanding bool) (*mir.
 
 // runFrontend runs parse -> import merge -> type check -> MIR build -> verify.
 // mergeImports may be nil to skip import merging.
-func runFrontend(path, src string, mergeImports func(*ast.Module) error) (*mir.Module, error) {
+func runFrontend(path, src string, target checker.Target, mergeImports func(*ast.Module) error) (*mir.Module, error) {
 	mod, err := parser.Parse(path, src)
 	if err != nil {
 		return nil, err
@@ -220,12 +222,16 @@ func runFrontend(path, src string, mergeImports func(*ast.Module) error) (*mir.M
 		}
 	}
 
-	if err := checker.Check(path, src, mod); err != nil {
+	if err := checker.CheckFor(target, path, src, mod); err != nil {
 		return nil, err
 	}
 
 	mirMod, err := builder.BuildModule(mod)
 	if err != nil {
+		var e *builder.Error
+		if errors.As(err, &e) && !strings.Contains(e.Func, ".") {
+			return nil, lexer.NewDiagnostic(path, strings.Split(src, "\n"), e.Span, e.Message, e.Hint, lexer.Error, "")
+		}
 		return nil, err
 	}
 
@@ -240,39 +246,33 @@ func runFrontend(path, src string, mergeImports func(*ast.Module) error) (*mir.M
 // panic in the frontend is reported as an internal compiler error instead of
 // crashing the process. Known crash causes are fixed at their source; this
 // only guards against ones not found yet.
-func runFrontendSafe(path, src string, mergeImports func(*ast.Module) error) (mirMod *mir.Module, err error) {
+func runFrontendSafe(path, src string, target checker.Target, mergeImports func(*ast.Module) error) (mirMod *mir.Module, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			mirMod = nil
 			err = fmt.Errorf("%s: internal compiler error: %v\nplease report this bug at https://github.com/pod32g/omni-lang/issues", path, r)
 		}
 	}()
-	return runFrontend(path, src, mergeImports)
+	return runFrontend(path, src, target, mergeImports)
 }
 
-// MergeImportedModules loads imported local modules and appends their function declarations
-// into the root module with namespaced names (aliasOrSegment.funcName) so that calls like
-// `math_utils.add` resolve at runtime. std imports are ignored for C backend (handled as intrinsics)
-// but loaded for VM backend.
-func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, backend string) error {
-	return mergeImportedModules(mod, baseDir, debugModules, backend, newStdImports())
+// MergeImportedModules appends the declarations of every module that mod
+// imports, directly or through other modules, to mod, under namespaced names
+// (add in a module imported as math_utils becomes math_utils.add). Imported
+// local modules are type-checked for the given backend first.
+func MergeImportedModules(mod *ast.Module, path, src string, debugModules bool, backend string) error {
+	std := newStdImports()
+	target := checker.Target{C: backend == "c", StdNames: std.aliases}
+	return mergeImportedModules(mod, path, src, debugModules, target, std)
 }
 
 // mergeImportedModules is MergeImportedModules that also records std import
 // information in std: every namespace under which a std module's
 // declarations were cloned (e.g. "str" or "string" for std.string) and the
 // std functions tagged @unimplemented; see stdlib.go.
-func mergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, backend string, std *stdImports) error {
+func mergeImportedModules(mod *ast.Module, path, src string, debugModules bool, target checker.Target, std *stdImports) error {
 	loader := NewModuleLoader()
-	defer func() {
-		for name, tag := range loader.Unimplemented() {
-			std.unimplemented[name] = tag
-		}
-	}()
-	stdAliases := std.aliases
-	logger := logging.Logger()
-
-	// Add the base directory for local modules
+	baseDir := filepath.Dir(path)
 	if baseDir != "" {
 		if abs, err := filepath.Abs(baseDir); err == nil {
 			loader.AddSearchPath(abs)
@@ -280,215 +280,178 @@ func mergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ba
 			loader.AddSearchPath(baseDir)
 		}
 	}
-
-	// Show debug information if requested
 	if debugModules {
-		logger.DebugString(loader.DebugInfo())
-		logger.DebugString("Loading imports...")
+		logging.Logger().DebugString(loader.DebugInfo())
 	}
-
-	// Collect imports from both Module.Imports and top-level decls
-	imports := make([]*ast.ImportDecl, 0, len(mod.Imports))
-	imports = append(imports, mod.Imports...)
-	for _, d := range mod.Decls {
-		if imp, ok := d.(*ast.ImportDecl); ok {
-			imports = append(imports, imp)
-		}
+	m := &merger{loader: loader, target: target, names: map[string]string{}, aliases: std.aliases, checked: map[*ast.Module]bool{}, debug: debugModules}
+	err := m.merge(mod, source{path, src, false}, mod, map[string]bool{})
+	for name, tag := range loader.Unimplemented() {
+		std.unimplemented[name] = tag
 	}
+	return err
+}
 
-	for _, imp := range imports {
-		if len(imp.Path) == 0 {
-			continue
-		}
+// merger merges imported modules into the modules that import them.
+type merger struct {
+	loader  *ModuleLoader
+	target  checker.Target
+	names   map[string]string    // module name -> module, in all files
+	aliases map[string]string    // the names of std modules (see stdImports)
+	checked map[*ast.Module]bool // local modules that were type-checked
+	debug   bool
+}
+
+// source is the text of a module, for diagnostics.
+type source struct {
+	file, text string
+	std        bool // a std module
+}
+
+func (src source) errorf(span lexer.Span, hint, format string, args ...any) error {
+	return lexer.NewDiagnostic(src.file, strings.Split(src.text, "\n"), span, fmt.Sprintf(format, args...), hint, lexer.Error, "")
+}
+
+// merge appends the declarations of the modules that mod imports to into, each
+// under the names the import gives the module. merged holds the names that
+// into already has.
+func (m *merger) merge(mod *ast.Module, src source, into *ast.Module, merged map[string]bool) error {
+	for _, imp := range importsOf(mod) {
 		// core modules are compiler-provided (see processCoreImports).
-		if imp.Path[0] == "core" {
+		if len(imp.Path) == 0 || imp.Path[0] == "core" {
 			continue
 		}
-		// Handle std imports based on backend
-		if len(imp.Path) > 0 && imp.Path[0] == "std" {
-			// Both backends load the real std declarations, so they type-check
-			// programs identically; the C backend maps runtime-provided std
-			// functions to C runtime calls and compiles the other bodies.
-			{
-				if debugModules {
-					logger.DebugFields("Loading std import for VM", logging.String("path", strings.Join(imp.Path, ".")))
-				}
-				imported, err := loader.LoadModule(imp.Path)
-				if err != nil {
-					return fmt.Errorf("load std import %s: %w", strings.Join(imp.Path, "."), err)
-				}
-
-				aliases := make([]string, 0, 2)
-				if imp.Alias != "" {
-					aliases = append(aliases, imp.Alias)
-				} else if len(imp.Path) > 0 {
-					aliases = append(aliases, imp.Path[len(imp.Path)-1])
-				}
-				qualified := strings.Join(imp.Path, ".")
-				additional := true
-				for _, a := range aliases {
-					if a == qualified {
-						additional = false
-						break
-					}
-				}
-				if qualified != "" && additional {
-					aliases = append(aliases, qualified)
-				}
-
-				for _, ns := range aliases {
-					stdAliases[ns] = qualified
-				}
-				// Recursively merge nested std imports used within this module
-				if err := mergeNestedImports(imported, loader, mod, debugModules, map[string]bool{}, stdAliases); err != nil {
-					return fmt.Errorf("merge nested imports for %s: %w", strings.Join(imp.Path, "."), err)
-				}
-
-				// Append cloned declarations with namespaced names for each alias
-				for _, ns := range aliases {
-					for _, d := range imported.Decls {
-						switch decl := d.(type) {
-						case *ast.FuncDecl:
-							cloned := *decl
-							cloned.Name = ns + "." + decl.Name
-							mod.Decls = append(mod.Decls, &cloned)
-						case *ast.StructDecl:
-							cloned := *decl
-							cloned.Name = ns + "." + decl.Name
-							mod.Decls = append(mod.Decls, &cloned)
-						case *ast.EnumDecl:
-							cloned := *decl
-							cloned.Name = ns + "." + decl.Name
-							mod.Decls = append(mod.Decls, &cloned)
-						case *ast.TypeAliasDecl:
-							cloned := *decl
-							cloned.Name = ns + "." + decl.Name
-							mod.Decls = append(mod.Decls, &cloned)
-						}
-					}
-				}
-			}
-			continue
+		path := strings.Join(imp.Path, ".")
+		if m.debug {
+			logging.Logger().DebugFields("Loading module", logging.String("path", path))
 		}
-		// Load only local imports
-		if debugModules {
-			logger.DebugFields("Loading module", logging.String("path", strings.Join(imp.Path, ".")))
-		}
-		imported, err := loader.LoadModule(imp.Path)
+		imported, err := m.loader.LoadModule(imp.Path)
 		if err != nil {
-			return fmt.Errorf("load import %s: %w", strings.Join(imp.Path, "."), err)
+			return fmt.Errorf("load import %s: %w", path, err)
 		}
 
-		local := imp.Alias
-		if local == "" {
-			local = imp.Path[len(imp.Path)-1]
+		// The alias or the last part of the path, and for std the path too. The
+		// std modules themselves only use full paths: what they import takes no
+		// names from the program.
+		name := imp.Alias
+		if name == "" {
+			name = imp.Path[len(imp.Path)-1]
 		}
-		// Append cloned declarations with namespaced names (mirror std module behavior)
-		for _, d := range imported.Decls {
-			switch decl := d.(type) {
-			case *ast.FuncDecl:
-				cloned := *decl
-				cloned.Name = local + "." + decl.Name
-				mod.Decls = append(mod.Decls, &cloned)
-			case *ast.StructDecl:
-				cloned := *decl
-				cloned.Name = local + "." + decl.Name
-				mod.Decls = append(mod.Decls, &cloned)
-			case *ast.EnumDecl:
-				cloned := *decl
-				cloned.Name = local + "." + decl.Name
-				mod.Decls = append(mod.Decls, &cloned)
-			case *ast.TypeAliasDecl:
-				cloned := *decl
-				cloned.Name = local + "." + decl.Name
-				mod.Decls = append(mod.Decls, &cloned)
+		names := []string{name}
+		if src.std {
+			names = []string{path}
+		} else if imp.Path[0] == "std" && name != path {
+			names = append(names, path)
+		}
+		for _, name := range names {
+			// The merged program has one table of names, not one per file.
+			if other := m.names[name]; other != "" && other != path {
+				return src.errorf(imp.Span(), fmt.Sprintf("give it another name: import %s as <name>", path),
+					"module name %s already stands for %s in this program", name, other)
+			}
+			m.names[name] = path
+			if imp.Path[0] == "std" {
+				m.aliases[name] = path
+			}
+		}
+		if err := m.check(imp.Path, imported); err != nil {
+			return err
+		}
+		if !merged["from "+path] {
+			merged["from "+path] = true
+			file, text, err := m.loader.Source(imp.Path)
+			if err != nil {
+				return err
+			}
+			if err := m.merge(imported, source{file, text, imp.Path[0] == "std"}, into, merged); err != nil {
+				return err
+			}
+		}
+		for _, name := range names {
+			if !merged[name] {
+				merged[name] = true
+				appendNamespaced(into, imported, name)
 			}
 		}
 	}
 	return nil
 }
 
-// mergeNestedImports recursively processes nested imports in std modules
-func mergeNestedImports(module *ast.Module, loader *ModuleLoader, targetMod *ast.Module, debugModules bool, visited map[string]bool, stdAliases map[string]string) error {
-	// Collect imports from both Module.Imports and top-level decls
-	imports := make([]*ast.ImportDecl, 0, len(module.Imports))
-	imports = append(imports, module.Imports...)
-	for _, d := range module.Decls {
+// check type-checks a module as the file it is. The checker also completes the
+// module's AST (conversions, the types of literals and calls), so this has to
+// happen before its declarations are merged into a program.
+func (m *merger) check(path []string, mod *ast.Module) error {
+	if m.checked[mod] {
+		return nil
+	}
+	m.checked[mod] = true
+	file, src, err := m.loader.Source(path)
+	if err != nil {
+		return err
+	}
+	text := source{file, src, path[0] == "std"}
+	for _, d := range mod.Decls {
+		switch d.(type) {
+		case *ast.LetDecl, *ast.VarDecl:
+			if !text.std {
+				return text.errorf(d.Span(), "declare a function that returns the value, or move the variable to the main file",
+					"module-level variables are not supported in imported modules")
+			}
+		}
+	}
+	// Imports are merged into a copy: a program gets them once, from merge.
+	self := &ast.Module{Imports: mod.Imports, Decls: append([]ast.Decl(nil), mod.Decls...)}
+	if err := m.merge(mod, text, self, map[string]bool{}); err != nil {
+		return err
+	}
+	target := m.target
+	if path[0] == "std" {
+		// A std module may call itself by its full name. What C cannot compile
+		// has an @unimplemented tag.
+		appendNamespaced(self, mod, strings.Join(path, "."))
+		target.C = false
+	}
+	n := len(self.Decls)
+	if err := checker.CheckFor(target, file, src, self); err != nil {
+		return err
+	}
+	mod.Decls = append(mod.Decls, self.Decls[n:]...) // functions the checker generated
+	return nil
+}
+
+// importsOf returns the import declarations of mod.
+func importsOf(mod *ast.Module) []*ast.ImportDecl {
+	imports := append([]*ast.ImportDecl(nil), mod.Imports...)
+	for _, d := range mod.Decls {
 		if imp, ok := d.(*ast.ImportDecl); ok {
 			imports = append(imports, imp)
 		}
 	}
+	return imports
+}
 
-	for _, imp := range imports {
-		if len(imp.Path) == 0 {
-			continue
-		}
-		// Only process std imports
-		if len(imp.Path) > 0 && imp.Path[0] == "std" {
-			key := strings.Join(imp.Path, ".")
-			if visited[key] {
-				continue
-			}
-			visited[key] = true
-
-			// Load the nested std module
-			imported, err := loader.LoadModule(imp.Path)
-			if err != nil {
-				return fmt.Errorf("load nested import %s: %w", strings.Join(imp.Path, "."), err)
-			}
-
-			// Recursively process its nested imports
-			if err := mergeNestedImports(imported, loader, targetMod, debugModules, visited, stdAliases); err != nil {
-				return fmt.Errorf("merge nested imports for %s: %w", strings.Join(imp.Path, "."), err)
-			}
-
-			// Merge the functions with the target module
-			aliases := make([]string, 0, 2)
-			if imp.Alias != "" {
-				aliases = append(aliases, imp.Alias)
-			} else if len(imp.Path) > 0 {
-				aliases = append(aliases, imp.Path[len(imp.Path)-1])
-			}
-			qualified := strings.Join(imp.Path, ".")
-			additional := true
-			for _, a := range aliases {
-				if a == qualified {
-					additional = false
-					break
-				}
-			}
-			if qualified != "" && additional {
-				aliases = append(aliases, qualified)
-			}
-			for _, ns := range aliases {
-				stdAliases[ns] = qualified
-			}
-
-			for _, ns := range aliases {
-				for _, d := range imported.Decls {
-					switch decl := d.(type) {
-					case *ast.FuncDecl:
-						cloned := *decl
-						cloned.Name = ns + "." + decl.Name
-						targetMod.Decls = append(targetMod.Decls, &cloned)
-					case *ast.StructDecl:
-						cloned := *decl
-						cloned.Name = ns + "." + decl.Name
-						targetMod.Decls = append(targetMod.Decls, &cloned)
-					case *ast.EnumDecl:
-						cloned := *decl
-						cloned.Name = ns + "." + decl.Name
-						targetMod.Decls = append(targetMod.Decls, &cloned)
-					case *ast.TypeAliasDecl:
-						cloned := *decl
-						cloned.Name = ns + "." + decl.Name
-						targetMod.Decls = append(targetMod.Decls, &cloned)
-					}
-				}
-			}
+// appendNamespaced appends the functions and types of mod to into, with names
+// that start with "namespace.".
+func appendNamespaced(into, mod *ast.Module, namespace string) {
+	for _, d := range mod.Decls {
+		switch decl := d.(type) {
+		case *ast.FuncDecl:
+			cloned := *decl
+			cloned.Name = namespace + "." + decl.Name
+			into.Decls = append(into.Decls, &cloned)
+		case *ast.StructDecl:
+			cloned := *decl
+			cloned.Name = namespace + "." + decl.Name
+			into.Decls = append(into.Decls, &cloned)
+		case *ast.EnumDecl:
+			cloned := *decl
+			cloned.Name = namespace + "." + decl.Name
+			into.Decls = append(into.Decls, &cloned)
+		case *ast.TypeAliasDecl:
+			cloned := *decl
+			cloned.Name = namespace + "." + decl.Name
+			into.Decls = append(into.Decls, &cloned)
 		}
 	}
-	return nil
 }
 
 func compileVM(cfg Config, emit string, mod *mir.Module) error {

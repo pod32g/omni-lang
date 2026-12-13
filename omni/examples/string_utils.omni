@@ -1,15 +1,14 @@
 // String utilities module
+import std
+
 func length(s:string):int {
-    // For now, return a placeholder
-    return 0
+    return std.string.length(s)
 }
 
 func concat(a:string, b:string):string {
-    // For now, return a placeholder
-    return ""
+    return a + b
 }
 
 func uppercase(s:string):string {
-    // For now, return a placeholder
-    return ""
+    return std.string.to_upper(s)
 }

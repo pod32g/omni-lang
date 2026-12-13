@@ -1,0 +1,2 @@
+import std.math as m
+func f():int { return m.max(1, 2) }

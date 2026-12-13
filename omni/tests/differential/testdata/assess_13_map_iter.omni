@@ -1,0 +1,9 @@
+import std
+
+func main():int {
+    let m:map<string,int> = {"a": 1, "b": 2}
+    var total = 0
+    for k in std.collections.keys(m) { total = total + m[k] }
+    std.io.println("total=" + total)
+    return 0
+}

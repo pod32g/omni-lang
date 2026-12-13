@@ -1,0 +1,22 @@
+// Generic structs are values with a layout of their own per instance: trees,
+// nested instances, copies and instances as array elements.
+import std
+struct Tree<T> { v:T kids:array<Tree<T>> }
+struct Entry<K,V> { key:K value:V }
+func sum(t:Tree<int>):int {
+    var s = t.v
+    for k in t.kids { s = s + sum(k) }
+    return s
+}
+func main():int {
+    let leaf = Tree<int>{v: 3, kids: []}
+    var t = Tree<int>{v: 1, kids: [leaf, leaf]}
+    var u = t
+    u.v = 100
+    std.io.println("${sum(t)} ${sum(u)}")
+    var es:array<Entry<string,Tree<int>>> = []
+    es = std.array.append(es, Entry<string,Tree<int>>{key: "k", value: t})
+    es[0].value.v = 7
+    std.io.println("${es[0].key} ${sum(es[0].value)} ${sum(t)}")
+    return 0
+}

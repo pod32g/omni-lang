@@ -6,7 +6,7 @@ import (
 )
 
 func TestEnumMembers(t *testing.T) {
-	prefix := "enum Color { Red Green Blue }\nenum Size { Small Large }\n"
+	prefix := "import std\nenum Color { Red Green Blue }\nenum Size { Small Large }\n"
 	wrap := func(body string) string {
 		return prefix + "func main(): int {\n  " + body + "\n  return 0\n}\n"
 	}

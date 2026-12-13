@@ -449,10 +449,25 @@ func (e *MemberExpr) Span() lexer.Span { return e.SpanInfo }
 func (e *MemberExpr) node()            {}
 func (e *MemberExpr) expr()            {}
 
+// DottedName returns the name that e spells, such as geometry.Shape, and its
+// first identifier; ok is false if e is not a chain of identifiers.
+func DottedName(e Expr) (name, root string, ok bool) {
+	switch x := e.(type) {
+	case *IdentifierExpr:
+		return x.Name, x.Name, true
+	case *MemberExpr:
+		name, root, ok = DottedName(x.Target)
+		return name + "." + x.Member, root, ok
+	}
+	return "", "", false
+}
+
 // ArrayLiteralExpr holds array literal entries.
 type ArrayLiteralExpr struct {
 	SpanInfo lexer.Span
 	Elements []Expr
+	// ResultType is the type the checker gave the literal ("" before).
+	ResultType string
 }
 
 func (e *ArrayLiteralExpr) Span() lexer.Span { return e.SpanInfo }
@@ -470,6 +485,8 @@ type MapEntry struct {
 type MapLiteralExpr struct {
 	SpanInfo lexer.Span
 	Entries  []MapEntry
+	// ResultType is the type the checker gave the literal ("" before).
+	ResultType string
 }
 
 func (e *MapLiteralExpr) Span() lexer.Span { return e.SpanInfo }
@@ -542,6 +559,9 @@ type LambdaExpr struct {
 	SpanInfo lexer.Span
 	Params   []Param
 	Body     Expr
+	// FuncType is the lambda's function type as determined by the type
+	// checker from its context and body ("" before checking).
+	FuncType string
 }
 
 func (e *LambdaExpr) Span() lexer.Span { return e.SpanInfo }

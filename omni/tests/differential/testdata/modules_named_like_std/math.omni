@@ -1,0 +1,3 @@
+func max(a:int, b:int):int { return 1000 }
+func abs(a:int):int { return 2000 }
+func sqrt(a:float):float { return 1.25 }

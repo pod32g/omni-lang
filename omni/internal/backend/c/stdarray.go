@@ -22,7 +22,9 @@ func (g *CGenerator) emitStdArrayCall(funcName string, inst *mir.Instruction) bo
 		elemFallback = g.operandType(args[len(args)-1])
 	}
 	ct := g.arrayElemCType(args[0], elemFallback)
-	ref := func(i int) string { return fmt.Sprintf("&(%s){%s}", ct, g.getOperandValue(args[i])) }
+	// An array of one element: &(T){v} would initialise the first field of a
+	// struct T, not the struct.
+	ref := func(i int) string { return fmt.Sprintf("(%s[]){%s}", ct, g.getOperandValue(args[i])) }
 	size := "sizeof(" + ct + ")"
 	result := func(expr string) bool {
 		if inst.ID == mir.InvalidValue || funcName == "std.array.fill" || funcName == "std.array.copy" {
@@ -111,17 +113,18 @@ func (g *CGenerator) arrayConcatExpr(inst *mir.Instruction, left, right string) 
 // stdRuntimeCalls maps std functions to runtime C functions called with the
 // same arguments (docs/STDLIB.md).
 var stdRuntimeCalls = map[string]string{
-	"std.collections.size":   "omni_map_size",
-	"std.collections.get":    "omni_map_get_string_int",
-	"std.collections.set":    "omni_map_put_string_int",
-	"std.collections.has":    "omni_map_contains_string",
-	"std.collections.remove": "omni_map_remove_string",
-	"std.collections.clear":  "omni_map_clear",
-	"std.collections.keys":   "omni_map_keys_sorted_string_int",
-	"std.collections.values": "omni_map_values_sorted_string_int",
-	"std.collections.copy":   "omni_map_copy_string_int",
-	"std.collections.merge":  "omni_map_merge_string_int",
-	"std.os.args":            "omni_args_slice",
+	"std.collections.size":    "omni_map_size",
+	"std.collections.get":     "omni_map_get_string_int",
+	"std.collections.set":     "omni_map_put_string_int",
+	"std.collections.has":     "omni_map_contains_string",
+	"std.collections.remove":  "omni_map_remove_string",
+	"std.collections.clear":   "omni_map_clear",
+	"std.collections.keys":    "omni_map_keys_sorted_string_int",
+	"std.collections.values":  "omni_map_values_sorted_string_int",
+	"std.collections.copy":    "omni_map_copy_string_int",
+	"std.collections.merge":   "omni_map_merge_string_int",
+	"std.os.args":             "omni_args_slice",
+	"std.string.format_float": "omni_format_float",
 }
 
 // emitStdRuntimeCall lowers a call listed in stdRuntimeCalls.
@@ -141,4 +144,22 @@ func (g *CGenerator) emitStdRuntimeCall(funcName string, inst *mir.Instruction) 
 		g.output.WriteString(fmt.Sprintf("  %s;\n", call))
 	}
 	return true
+}
+
+// emitAssertEq lowers std.assert.eq(expected, actual, message) to the runtime
+// function for the type being compared.
+func (g *CGenerator) emitAssertEq(expected, actual, message mir.Operand) {
+	t := g.operandType(expected)
+	if t == "" || t == inferTypePlaceholder {
+		t = g.operandType(actual)
+	}
+	helper := "omni_assert_eq_int"
+	switch t {
+	case "string":
+		helper = "omni_assert_eq_string"
+	case "float", "double":
+		helper = "omni_assert_eq_float"
+	}
+	g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", helper,
+		g.getOperandValue(expected), g.getOperandValue(actual), g.getOperandValue(message)))
 }

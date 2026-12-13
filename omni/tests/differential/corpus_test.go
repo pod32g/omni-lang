@@ -1,8 +1,11 @@
 package differential
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -77,11 +80,13 @@ var curated = []string{
 	"tests/std/std_testing_failures.omni",
 }
 
-// TestCorpus runs testdata/*.omni and the curated programs on every backend.
+// TestCorpus runs testdata/*.omni, the programs of several modules in
+// testdata/*/main.omni and the curated programs on every backend.
 //
 // A testdata program may come with <name>.stdout (and optionally
 // <name>.stderr plus a `// exit: N` directive) holding the outcome required by
-// docs/spec/semantics.md. A `// known-issue: <text>` directive marks a program
+// docs/spec/semantics.md. `// args: a b` runs it with those arguments.
+// A `// known-issue: <text>` directive marks a program
 // that currently fails for a reason tracked elsewhere: the test is skipped
 // with the details instead of failing, and reports when the issue is gone.
 // `// known-issue(vm): <text>` limits that to the backends whose name starts
@@ -89,18 +94,29 @@ var curated = []string{
 // `// vm-unsupported: <text>` marks a program using a feature the VM rejects
 // by design (pointers): the VM must refuse to run it with an error naming
 // <text>, and the C backends must produce the expected outcome.
+// `// error: <text>` marks a program no backend may compile: every one must
+// report an error containing <text> at a position in the program, or in a
+// module of it. If the
+// program has a .stdout, it is what the program would print if the feature
+// existed: once the error goes away, drop the directive. `// error(c): <text>`
+// says that of the C backends only; the VM must produce the expected outcome.
 func TestCorpus(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.omni")
 	if err != nil {
 		t.Fatal(err)
 	}
+	programs, err := filepath.Glob("testdata/*/main.omni")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, programs...)
 	sort.Strings(files)
 	for _, rel := range curated {
 		files = append(files, filepath.Join(omniRoot, rel))
 	}
 	for _, file := range files {
 		file := file
-		name := strings.TrimSuffix(filepath.Base(file), ".omni")
+		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(file, "testdata/"), ".omni"), "/main")
 		if !strings.HasPrefix(file, "testdata") {
 			name = "curated/" + strings.TrimSuffix(strings.TrimPrefix(file, omniRoot+"/"), ".omni")
 		}
@@ -116,7 +132,20 @@ func TestCorpus(t *testing.T) {
 			}
 			src := string(srcBytes)
 			want := expectedOutcome(t, abs, src)
-			outs, errs := runAll(t, abs)
+			args, _ := directive(src, "args")
+			outs, errs := runAll(t, abs, strings.Fields(args)...)
+			if text, ok := directive(src, "error"); ok {
+				if diff := notRejected(abs, outs, errs, text); diff != "" {
+					t.Error(diff)
+				}
+				return
+			}
+			if text, ok := directive(src, "error(c)"); ok {
+				cOuts, cErrs := splitBackends(outs, errs, "c-")
+				if diff := notRejected(abs, cOuts, cErrs, text); diff != "" {
+					t.Error(diff)
+				}
+			}
 			issue, known := directive(src, "known-issue")
 			if unsupported, ok := directive(src, "vm-unsupported"); ok {
 				vmOuts, vmErrs := splitBackends(outs, errs, "vm")
@@ -155,6 +184,35 @@ func TestCorpus(t *testing.T) {
 	}
 }
 
+// notRejected describes the backends in outs and errs that did not refuse to
+// compile src with a diagnostic that contains text and points into the
+// program. It returns "" when all of them did.
+func notRejected(src string, outs map[string]outcome, errs map[string]error, text string) string {
+	var b strings.Builder
+	file := regexp.QuoteMeta(src)
+	if filepath.Base(src) == "main.omni" {
+		file = regexp.QuoteMeta(filepath.Dir(src)) + `/\w+\.omni`
+	}
+	positioned := regexp.MustCompile(file + `:\d+:\d+: error: .*` + regexp.QuoteMeta(text))
+	for _, be := range backends {
+		got := ""
+		if o, ran := outs[be.name]; ran {
+			if got = o.Stderr; o.Exit == 0 || o.Stdout != "" {
+				fmt.Fprintf(&b, "[%s] ran the program instead of reporting %q:\n%s\n", be.name, text, o)
+				continue
+			}
+		} else if err, failed := errs[be.name]; failed {
+			got = err.Error()
+		} else {
+			continue
+		}
+		if !positioned.MatchString(got) {
+			fmt.Fprintf(&b, "[%s] expected a diagnostic at a source position containing %q, got:\n%s\n", be.name, text, got)
+		}
+	}
+	return b.String()
+}
+
 // splitBackends moves the results of backends whose name starts with prefix
 // out of outs/errs and returns them.
 func splitBackends(outs map[string]outcome, errs map[string]error, prefix string) (map[string]outcome, map[string]error) {
@@ -172,4 +230,48 @@ func splitBackends(outs map[string]outcome, errs map[string]error, prefix string
 		}
 	}
 	return mo, me
+}
+
+// TestExamplesCompile compiles every hosted example with the C backend and for
+// the VM, which must say so if it has no runtime for one (the web servers). The
+// examples in curated run as well.
+func TestExamplesCompile(t *testing.T) {
+	examples := filepath.Join(omniRoot, "examples")
+	err := filepath.WalkDir(examples, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == "baremetal" {
+			return filepath.SkipDir // built by tests/freestanding
+		}
+		if filepath.Ext(path) != ".omni" {
+			return nil
+		}
+		rel, err := filepath.Rel(examples, path)
+		if err != nil {
+			return err
+		}
+		t.Run(strings.TrimSuffix(rel, ".omni"), func(t *testing.T) {
+			t.Parallel()
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantErr, refused := directive(string(src), "error")
+			out := filepath.Join(t.TempDir(), "out")
+			for _, args := range [][]string{
+				{"-backend", "c", "-emit", "exe", "-o", out, path},
+				{"-backend", "vm", "-emit", "mir", "-o", out + ".mir", path},
+			} {
+				res, err := execute(omniRoot, omnicBin, args...)
+				if err != nil || res.Exit != 0 != refused || !strings.Contains(res.Stderr, wantErr) {
+					t.Errorf("omnic %s (%v), want error %q:\n%s", strings.Join(args, " "), err, wantErr, res)
+				}
+			}
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

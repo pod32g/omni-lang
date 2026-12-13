@@ -1,0 +1,14 @@
+// Modules of the program may have the names of std modules.
+import math
+import string
+import io
+import log
+import std
+func free(a:int):int { return a * 3 }
+func main():int {
+    std.io.println("${math.max(1, 2)} ${math.abs(-1)} ${math.sqrt(4.0)}")
+    std.io.println("${string.length("abc")} ${string.reverse("abc")}")
+    io.println("hi")
+    std.io.println("${log.info("x")} ${free(2)} ${std.math.max(1, 2)} ${std.string.length("four")}")
+    return 0
+}

@@ -1,0 +1,16 @@
+// Capturing lambdas cannot be passed to functions yet (see docs/BACKLOG.md).
+// error: this lambda captures k, so it cannot be used as a value
+import std
+
+func map_int(xs:array<int>, f:(int) -> int):array<int> {
+    var out:array<int> = []
+    for x in xs { out = std.array.append(out, f(x)) }
+    return out
+}
+
+func main():int {
+    let k = 10
+    let ys = map_int([1, 2, 3], |x| x * k)
+    for y in ys { std.io.println(y) }
+    return 0
+}

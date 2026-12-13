@@ -1,0 +1,16 @@
+import std
+enum K { A B }
+// Every type that has == is compared whole: longs were cut to 32 bits.
+func main():int {
+    std.test.start("t")
+    std.assert.eq('a', 'b', "char")
+    std.assert.eq(true, false, "bool")
+    std.assert.eq(K.A, K.B, "enum")
+    std.assert.eq((byte)1, (byte)2, "byte")
+    std.assert.eq((long)5000000001, (long)705032705, "long")
+    std.assert.eq(1.5, 2.25, "float")
+    std.assert.eq(0.1 + 0.2, 0.3, "float sum")
+    std.assert.eq("x", "y", "string")
+    std.test.end("t", true)
+    return 0
+}

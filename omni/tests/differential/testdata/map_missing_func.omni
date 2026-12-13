@@ -1,0 +1,13 @@
+// Spec 5c: a function type has no zero value, so reading a missing key is a
+// panic, not a call through a null pointer.
+// exit: 101
+import std
+
+func main():int {
+    let ops:map<string,(int) -> int> = {"inc": |a| a + 1}
+    let inc = ops["inc"]
+    std.io.println(inc(1))
+    let dec = ops["dec"]
+    std.io.println(dec(1))
+    return 0
+}

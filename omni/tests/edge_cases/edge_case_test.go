@@ -3,6 +3,7 @@ package edge_cases
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/omni-lang/omni/internal/compiler"
@@ -22,7 +23,7 @@ func TestEdgeCases(t *testing.T) {
 			name:     "very_long_string",
 			filename: "very_long_string.omni",
 			content: `func main(): int {
-    let long_string: string = "` + string(make([]byte, 10000)) + `"
+    let long_string: string = "` + strings.Repeat("a", 10000) + `"
     return 0
 }`,
 			expectError: false,
@@ -210,7 +211,7 @@ func main(): int {
 			}
 
 			// Merge imported modules
-			if err := compiler.MergeImportedModules(mod, tempDir, false, "vm"); err != nil {
+			if err := compiler.MergeImportedModules(mod, filePath, string(content), false, "vm"); err != nil {
 				if tt.expectError {
 					if tt.errorContains != "" && !contains(err.Error(), tt.errorContains) {
 						t.Errorf("Expected error to contain %q, got %q", tt.errorContains, err.Error())

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 const inferTypePlaceholder = "<infer>"
@@ -29,11 +30,6 @@ type CGenerator struct {
 	phiVars map[mir.ValueID]bool
 	// Track variables that are updated in loop contexts
 	mutableVars map[mir.ValueID]bool
-	// Track variables that are maps (by variable name - legacy)
-	mapVars map[string]bool
-	// Track map types by value ID (more reliable)
-	mapTypes map[mir.ValueID]string
-	// Track array lengths by value ID (for runtime bounds checking and len())
 	// Debug symbol tracking
 	sourceMap map[string]int // Maps source locations to line numbers
 	lineMap   map[int]string // Maps line numbers to source locations
@@ -67,8 +63,6 @@ func NewCGenerator(module *mir.Module) *CGenerator {
 		variables:         make(map[mir.ValueID]string),
 		phiVars:           make(map[mir.ValueID]bool),
 		mutableVars:       make(map[mir.ValueID]bool),
-		mapVars:           make(map[string]bool),
-		mapTypes:          make(map[mir.ValueID]string),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -91,8 +85,6 @@ func NewCGeneratorWithOptLevel(module *mir.Module, optLevel string) *CGenerator 
 		variables:         make(map[mir.ValueID]string),
 		phiVars:           make(map[mir.ValueID]bool),
 		mutableVars:       make(map[mir.ValueID]bool),
-		mapVars:           make(map[string]bool),
-		mapTypes:          make(map[mir.ValueID]string),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -115,8 +107,6 @@ func NewCGeneratorWithDebug(module *mir.Module, optLevel string, debugInfo bool,
 		variables:         make(map[mir.ValueID]string),
 		phiVars:           make(map[mir.ValueID]bool),
 		mutableVars:       make(map[mir.ValueID]bool),
-		mapVars:           make(map[string]bool),
-		mapTypes:          make(map[mir.ValueID]string),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -278,50 +268,31 @@ func (g *CGenerator) writeFunctionDeclarations() {
 			continue
 		}
 
-		// Generate function declaration
-		returnType := g.mapType(fn.ReturnType)
-		funcName := g.mapFunctionName(fn.Name)
-		if fn.Name == "main" {
-			funcName = "omni_main"
-			returnType = "int32_t" // Always use int32_t for omni_main to match runtime (even if async)
-		} else if strings.HasPrefix(fn.ReturnType, "Promise<") {
-			// For async functions (Promise<T>), the function should return omni_promise_t*
-			// The Promise is created at the call site, but the function itself returns the promise
-			returnType = "omni_promise_t*"
-		}
-
-		// Handle function pointer return types
-		if strings.Contains(fn.ReturnType, ") -> ") {
-			// This is a function pointer return type - need special handling
-			g.output.WriteString(g.generateCompleteFunctionSignature(fn.ReturnType, funcName, fn.Params))
-			g.output.WriteString(";\n")
-		} else {
-			g.output.WriteString(fmt.Sprintf("%s %s(", returnType, funcName))
-
-			// Generate parameters
-			for i, param := range fn.Params {
-				if i > 0 {
-					g.output.WriteString(", ")
-				}
-				// Check if this is a function pointer type
-				if strings.Contains(param.Type, ") -> ") {
-					// Generate function pointer parameter with correct C syntax
-					g.output.WriteString(g.mapFunctionTypeWithName(param.Type, param.Name))
-				} else {
-					paramType := g.mapType(param.Type)
-
-					// Special handling for file.read buffer parameter
-					if fn.Name == "file.read" && param.Name == "buffer" && param.Type == "string" {
-						paramType = "char*" // Buffer parameter should be writable
-					}
-
-					g.output.WriteString(fmt.Sprintf("%s %s", paramType, param.Name))
-				}
-			}
-			g.output.WriteString(");\n")
-		}
+		g.output.WriteString(g.functionSignature(fn) + ";\n")
 	}
 	g.output.WriteString("\n")
+}
+
+// cParam and cField return the C names of a parameter and of a struct field.
+// The prefix keeps them apart from C keywords, the macros of the system
+// headers and the generator's own variables (v1, v2, ...).
+func cParam(name string) string { return "p_" + name }
+func cField(name string) string { return "f_" + name }
+
+// functionSignature returns the C signature of fn.
+func (g *CGenerator) functionSignature(fn *mir.Function) string {
+	returnType := g.mapType(fn.ReturnType)
+	funcName := g.mapFunctionName(fn.Name)
+	if fn.Name == "main" {
+		// The runtime calls int32_t omni_main(), also for an async main.
+		funcName = "omni_main"
+		returnType = "int32_t"
+	}
+	params := make([]string, len(fn.Params))
+	for i, param := range fn.Params {
+		params[i] = g.mapType(param.Type) + " " + cParam(param.Name)
+	}
+	return fmt.Sprintf("%s %s(%s)", returnType, funcName, strings.Join(params, ", "))
 }
 
 // generateFunction generates C code for a single function
@@ -358,54 +329,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		}
 	}
 
-	// Generate function signature
-	returnType := g.mapType(fn.ReturnType)
-	funcName := g.mapFunctionName(fn.Name)
-	if fn.Name == "main" {
-		funcName = "omni_main"
-		// For async main, we need to await the promise and return int32_t
-		// The runtime expects omni_main to return int32_t, not a promise
-		if strings.HasPrefix(fn.ReturnType, "Promise<") {
-			returnType = "int32_t"
-		} else {
-			returnType = "int32_t" // Always use int32_t for omni_main to match runtime
-		}
-	} else if strings.HasPrefix(fn.ReturnType, "Promise<") {
-		// For async functions (Promise<T>), the function should return omni_promise_t*
-		// The function body will create a promise and return it
-		returnType = "omni_promise_t*"
-	}
-
-	// Handle function pointer return types
-	if strings.Contains(fn.ReturnType, ") -> ") {
-		// This is a function pointer return type - need special handling
-		g.output.WriteString(g.generateCompleteFunctionSignature(fn.ReturnType, funcName, fn.Params))
-		g.output.WriteString(" {\n")
-	} else {
-		g.output.WriteString(fmt.Sprintf("%s %s(", returnType, funcName))
-
-		// Generate parameters
-		for i, param := range fn.Params {
-			if i > 0 {
-				g.output.WriteString(", ")
-			}
-			// Check if this is a function pointer type
-			if strings.Contains(param.Type, ") -> ") {
-				// Generate function pointer parameter with correct C syntax
-				g.output.WriteString(g.mapFunctionTypeWithName(param.Type, param.Name))
-			} else {
-				paramType := g.mapType(param.Type)
-
-				// Special handling for file.read buffer parameter
-				if fn.Name == "file.read" && param.Name == "buffer" && param.Type == "string" {
-					paramType = "char*" // Buffer parameter should be writable
-				}
-
-				g.output.WriteString(fmt.Sprintf("%s %s", paramType, param.Name))
-			}
-		}
-		g.output.WriteString(") {\n")
-	}
+	g.output.WriteString(g.functionSignature(fn) + " {\n")
 
 	// Reset maps for this function to avoid conflicts
 	g.variables = make(map[mir.ValueID]string)
@@ -416,22 +340,15 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 	g.tempStringsToFree = []string{}
 	g.returnedValueID = mir.InvalidValue
 	g.declaredVariables = make(map[mir.ValueID]bool)
-	// mapVars tracks names that were bound to map literals in the *current*
-	// function; don't let it leak across functions (e.g. if one function
-	// binds `values` to a map, another function's `values` array parameter
-	// would be mis-detected as a map and indexed with omni_map_get_*).
-	g.mapVars = make(map[string]bool)
-	// mapTypes and valueTypes are keyed by SSA ValueID, which restarts per
-	// function — leftover entries from a previous function could otherwise
-	// drive wrong codegen (map dispatch on an array parameter, etc).
-	g.mapTypes = make(map[mir.ValueID]string)
+	// valueTypes is keyed by SSA ValueID, which restarts per function:
+	// leftover entries from a previous function would drive wrong codegen.
 	g.valueTypes = make(map[mir.ValueID]string)
 
 	// Map parameter SSA values to their names and types so downstream codegen
 	// (e.g. string concat) can pick the right conversion helper instead of
 	// defaulting to omni_int_to_string.
 	for _, param := range fn.Params {
-		g.variables[param.ID] = param.Name
+		g.variables[param.ID] = cParam(param.Name)
 		if param.Type != "" {
 			g.valueTypes[param.ID] = param.Type
 		}
@@ -512,291 +429,12 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		varName := allVariables[id]
 		// Skip parameters (they're already declared)
 		if _, isParam := g.variables[id]; !isParam {
-			// Determine the type based on the instruction that produces this value
-			var varType string
-			// Use the instruction map for O(1) lookup instead of scanning all instructions
-			if inst, found := instructionMap[id]; found {
-				// Special case for read_line() - always returns string
-				if inst.Op == "call" || inst.Op == "call.string" {
-					if len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-						funcName := inst.Operands[0].Literal
-						if funcName == "std.io.read_line" || funcName == "io.read_line" {
-							varType = "const char*"
-						} else if funcName == "std.string.char_at" || funcName == "string.char_at" {
-							varType = "int32_t"
-						}
-					}
-				}
-				// Special case for await - determine type from inst.Type or operand's Promise type
-				if inst.Op == "await" {
-					// First check inst.Type (should be the unwrapped type)
-					if inst.Type == "string" {
-						varType = "const char*"
-					} else if inst.Type == "int" {
-						varType = "int32_t"
-					} else if inst.Type == "bool" {
-						varType = "int32_t"
-					} else if inst.Type == "float" || inst.Type == "double" {
-						varType = "double"
-					} else if strings.HasPrefix(inst.Type, "Promise<") {
-						// If type is still Promise, extract inner type
-						innerType := inst.Type[8 : len(inst.Type)-1]
-						if innerType == "string" {
-							varType = "const char*"
-						} else if innerType == "int" {
-							varType = "int32_t"
-						} else if innerType == "bool" {
-							varType = "int32_t"
-						} else if innerType == "float" || innerType == "double" {
-							varType = "double"
-						} else {
-							varType = "int32_t" // Default fallback
-						}
-					} else if len(inst.Operands) > 0 {
-						// Try to infer from the operand's Promise type
-						if inst.Operands[0].Kind == mir.OperandValue {
-							operandID := inst.Operands[0].Value
-							if operandInst, found := instructionMap[operandID]; found {
-								if strings.HasPrefix(operandInst.Type, "Promise<") {
-									innerType := operandInst.Type[8 : len(operandInst.Type)-1]
-									if innerType == "string" {
-										varType = "const char*"
-									} else if innerType == "int" {
-										varType = "int32_t"
-									} else if innerType == "bool" {
-										varType = "int32_t"
-									} else if innerType == "float" || innerType == "double" {
-										varType = "double"
-									} else {
-										varType = "int32_t"
-									}
-								} else if operandInst.Type != "" && operandInst.Type != inferTypePlaceholder {
-									// Operand type might be the unwrapped type already
-									varType = g.mapType(operandInst.Type)
-								}
-							}
-						}
-						// Also check operand's Type field
-						if varType == "" && inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-							if strings.HasPrefix(inst.Operands[0].Type, "Promise<") {
-								innerType := inst.Operands[0].Type[8 : len(inst.Operands[0].Type)-1]
-								if innerType == "string" {
-									varType = "const char*"
-								} else if innerType == "int" {
-									varType = "int32_t"
-								} else if innerType == "bool" {
-									varType = "int32_t"
-								} else if innerType == "float" || innerType == "double" {
-									varType = "double"
-								} else {
-									varType = "int32_t"
-								}
-							}
-						}
-					}
-					// If still not determined, default based on common async I/O patterns
-					if varType == "" {
-						// Default to string for await (most common case for async I/O)
-						varType = "const char*"
-					}
-				}
-				// Special case for async function calls - they return Promise
-				if inst.Op == "call" && strings.HasPrefix(inst.Type, "Promise<") {
-					varType = "omni_promise_t*"
-				}
-				// Some runtime intrinsics return int but lose their type during MIR
-				// lowering (reported as void). When we see one with a consumed
-				// result, pre-declare it as int32_t.
-				if (inst.Op == "call" || inst.Op == "call.int" || inst.Op == "call.void") && (inst.Type == "" || inst.Type == "void") && len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-					fname := inst.Operands[0].Literal
-					cname := g.mapFunctionName(fname)
-					switch cname {
-					case "omni_args_count", "omni_getpid", "omni_getppid",
-						"omni_time_now_unix", "omni_time_now_unix_nano",
-						"omni_ip_is_valid", "omni_ip_is_loopback",
-						"omni_ip_is_private", "omni_ip_is_multicast",
-						"omni_network_ping", "omni_network_is_connected",
-						"omni_args_has_flag", "omni_socket_create",
-						"omni_socket_bind", "omni_socket_listen", "omni_socket_accept",
-						"omni_socket_send", "omni_socket_receive", "omni_socket_close",
-						"omni_setenv", "omni_unsetenv", "omni_file_exists", "omni_delete_file",
-						"omni_write_file", "omni_append_file",
-						"omni_create_dir", "omni_remove_dir",
-						"omni_chdir", "omni_mkdir", "omni_rmdir", "omni_remove",
-						"omni_rename", "omni_copy", "omni_exists",
-						"omni_is_file", "omni_is_dir",
-						"omni_url_is_valid":
-						varType = "int32_t"
-					case "omni_ip_parse", "omni_network_get_local_ip":
-						varType = "omni_ip_address_t*"
-					case "omni_url_parse":
-						varType = "omni_url_t*"
-					case "omni_args_get_flag", "omni_args_get", "omni_ip_to_string",
-						"omni_url_to_string", "omni_dns_reverse_lookup",
-						"omni_getcwd", "omni_getenv", "omni_gethostname",
-						"omni_read_file":
-						varType = "const char*"
-					}
-				}
-				// User-defined function calls that return a struct type often get
-				// reported with inst.Type empty (the type checker doesn't always
-				// qualify across module boundaries). If the call resolves to a
-				// user function whose return type is a non-primitive, pre-declare
-				// the result as omni_struct_t*.
-				if (inst.Op == "call" || inst.Op == "call.int" || inst.Op == "call.void") && varType == "" && (inst.Type == "" || inst.Type == inferTypePlaceholder || inst.Type == "void") && len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-					fname := inst.Operands[0].Literal
-					// Skip runtime-provided intrinsics; the call-emission path
-					// handles their specific return types.
-					if g.isRuntimeProvidedFunction(fname) {
-						goto skipUserFnCheck
-					}
-					for _, userFn := range g.module.Functions {
-						if userFn.Name != fname {
-							continue
-						}
-						rt := userFn.ReturnType
-						switch {
-						case rt == "" || rt == "void":
-							// leave alone
-						case rt == "string":
-							varType = "const char*"
-						case rt == "int" || rt == "int32" || rt == "int32_t":
-							varType = "int32_t"
-						case rt == "int64" || rt == "int64_t":
-							varType = "int64_t"
-						case rt == "bool":
-							varType = "int32_t"
-						case rt == "float" || rt == "double":
-							varType = "double"
-						case !g.isPrimitiveType(rt) && !strings.Contains(rt, "<") && !strings.Contains(rt, "("):
-							varType = "omni_struct_t*"
-						default:
-							varType = g.mapType(rt)
-						}
-						break
-					}
-				skipUserFnCheck:
-				}
-				// Special case for member access - infer type from field name for known structs
-				if inst.Op == "member" && len(inst.Operands) >= 2 {
-					fieldName := inst.Operands[1].Literal
-					// Special handling for known HTTPResponse fields
-					if fieldName == "body" || fieldName == "status_text" {
-						varType = "const char*"
-					} else if fieldName == "status_code" {
-						varType = "int32_t"
-					} else if inst.Type != "" && inst.Type != inferTypePlaceholder {
-						// Use inst.Type if available
-						varType = g.mapType(inst.Type)
-					}
-				}
-				// Special case for index - check if indexing into struct array
-				if inst.Op == "index" && len(inst.Operands) >= 2 {
-					// Check the target array type
-					targetOp := inst.Operands[0]
-					if targetOp.Kind == mir.OperandValue {
-						// Use instruction map for O(1) lookup instead of scanning
-						if targetInst, targetFound := instructionMap[targetOp.Value]; targetFound {
-							if targetInst.Op == "array.init" {
-								// Extract element type
-								var elementTypeStr string
-								if strings.HasPrefix(targetInst.Type, "array<") && strings.HasSuffix(targetInst.Type, ">") {
-									elementTypeStr = targetInst.Type[6 : len(targetInst.Type)-1]
-								} else if strings.HasPrefix(targetInst.Type, "[]<") && strings.HasSuffix(targetInst.Type, ">") {
-									elementTypeStr = targetInst.Type[3 : len(targetInst.Type)-1]
-								}
-								// Check if element type is a struct
-								if elementTypeStr != "" && !g.isPrimitiveType(elementTypeStr) && !strings.Contains(elementTypeStr, "<") && !strings.Contains(elementTypeStr, "(") && !strings.HasPrefix(elementTypeStr, "*") {
-									varType = "omni_struct_t*"
-								}
-							}
-						}
-					}
-					// If we didn't find it, use the instruction type
-					if varType == "" {
-						resultType := inst.Type
-						// Special case: char_at returns char, not a struct
-						if inst.Op == "call" || inst.Op == "call.string" {
-							if len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-								funcName := inst.Operands[0].Literal
-								if funcName == "std.string.char_at" || funcName == "string.char_at" {
-									varType = "int32_t"
-								}
-							}
-						}
-						if varType == "" {
-							isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(") && !strings.HasPrefix(resultType, "*")
-							if isStruct {
-								varType = "omni_struct_t*"
-							} else {
-								varType = g.mapType(inst.Type)
-							}
-						}
-					}
-				}
-				// Special case for phi - check if it's a struct type (for struct array iteration)
-				if inst.Op == "phi" {
-					resultType := inst.Type
-					isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(")
-					if isStruct {
-						varType = "omni_struct_t*"
-					}
-				}
-				// Special case for function pointer types
-				if strings.Contains(inst.Type, ") -> ") {
-					// Use mapFunctionTypeWithName to generate correct function pointer type
-					// This already includes the variable name, so we'll handle it specially in the declaration
-					varType = g.mapFunctionTypeWithName(inst.Type, varName)
-				}
-				// Default: use the instruction type
-				if varType == "" {
-					// Handle <infer> type - try to infer from context or use default
-					if inst.Type == "<infer>" || inst.Type == inferTypePlaceholder || inst.Type == "" {
-						// For member access, try to infer from field name if it's a known struct field
-						if inst.Op == "member" && len(inst.Operands) >= 2 {
-							fieldName := inst.Operands[1].Literal
-							// Special handling for known HTTPResponse fields
-							if fieldName == "body" || fieldName == "status_text" {
-								varType = "const char*"
-							} else if fieldName == "status_code" {
-								varType = "int32_t"
-							} else {
-								// Try to get type from valueTypes map
-								if storedType, ok := g.valueTypes[inst.ID]; ok && storedType != "" && storedType != "<infer>" && storedType != inferTypePlaceholder {
-									varType = g.mapType(storedType)
-								} else {
-									// Default to int if we can't infer
-									varType = "int32_t"
-								}
-							}
-						} else {
-							// Try to get type from valueTypes map
-							if storedType, ok := g.valueTypes[inst.ID]; ok && storedType != "" && storedType != "<infer>" && storedType != inferTypePlaceholder {
-								varType = g.mapType(storedType)
-							} else {
-								// Default to int if we can't infer
-								varType = "int32_t"
-							}
-						}
-					} else {
-						varType = g.mapType(inst.Type)
-					}
-				}
-				// Check if this is a struct.init instruction
-				if inst.Op == "struct.init" {
-					varType = "omni_struct_t*"
-				}
-				// Arrays are omni_slice_t values and program structs are C
-				// structs (ADR-004), whatever the heuristics above guessed.
-				if _, ok := arrayElem(inst.Type); ok || inst.Op == "array.init" {
-					varType = "omni_slice_t"
-				} else if g.isValueStruct(inst.Type) {
-					varType = valueStructCType(inst.Type)
-				}
+			inst := instructionMap[id]
+			if inst.Type == "" || strings.HasPrefix(inst.Type, "<infer") {
+				g.errors = append(g.errors, fmt.Sprintf("function %s: the type of a value (%s %s) is not known", fn.Name, inst.Op, varName))
+				continue
 			}
-			if varType == "" {
-				varType = "int32_t" // default type
-			}
+			varType := g.mapType(inst.Type)
 			// Skip declaring void variables (they don't produce values)
 			// For string constants, we'll initialize them in the const instruction
 			if varType != "void" {
@@ -819,13 +457,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 					}
 				}
 				if !isStringConst {
-					// Check if this is a function pointer type (already includes variable name)
-					if strings.Contains(varType, "(*") && strings.Contains(varType, ")(") && strings.Contains(varType, varName) {
-						// Function pointer type already includes variable name, just output type with semicolon
-						g.output.WriteString(fmt.Sprintf("  %s;\n", varType))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  %s%s %s;\n", varType, volatileQual, varName))
-					}
+					g.output.WriteString(fmt.Sprintf("  %s%s %s;\n", varType, volatileQual, varName))
 				}
 				// Mark this variable as declared
 				g.declaredVariables[id] = true
@@ -1022,8 +654,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
 					varName, literalValue))
 			case "char":
-				g.output.WriteString(fmt.Sprintf("  %s = %d;\n",
-					varName, charCodePoint(inst.Operands[0].Literal)))
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+					varName, g.literal(inst.Operands[0].Literal)))
 			case "string":
 				// String constants are initialized at declaration, so skip assignment here
 				// (This avoids duplicate initialization)
@@ -1042,7 +674,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
 						varName, literalValue))
 				} else {
-					g.output.WriteString(fmt.Sprintf("  // TODO: Handle const type %s\n", inst.Type))
+					g.errors = append(g.errors, fmt.Sprintf("a constant of type %s is not supported", inst.Type))
 				}
 			}
 		}
@@ -1306,11 +938,13 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			}
 
 			// len(x): arrays carry their length; strings use strlen.
-			if (funcName == "len" || funcName == "std.array.length" || funcName == "array.length") && len(inst.Operands) == 2 && inst.ID != mir.InvalidValue {
+			if (funcName == "len" || funcName == "std.array.length") && len(inst.Operands) == 2 && inst.ID != mir.InvalidValue {
 				varName := g.getVariableName(inst.ID)
 				arg := g.getOperandValue(inst.Operands[1])
-				if g.operandType(inst.Operands[1]) == "string" {
+				if argType := g.operandType(inst.Operands[1]); argType == "string" {
 					g.output.WriteString(fmt.Sprintf("  %s = (int32_t)strlen(%s);\n", varName, arg))
+				} else if strings.HasPrefix(argType, "map<") {
+					g.output.WriteString(fmt.Sprintf("  %s = omni_map_size(%s);\n", varName, arg))
 				} else {
 					g.output.WriteString(fmt.Sprintf("  %s = (int32_t)(%s).len;\n", varName, arg))
 				}
@@ -1318,11 +952,11 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			}
 
 			// Special-case std.io print helpers so we can perform type conversion.
-			if (funcName == "std.io.print" || funcName == "io.print") && len(inst.Operands) >= 2 {
+			if funcName == "std.io.print" && len(inst.Operands) >= 2 {
 				g.emitPrint(inst.Operands[1], false)
 				return nil
 			}
-			if funcName == "std.io.println" || funcName == "io.println" {
+			if funcName == "std.io.println" {
 				if len(inst.Operands) >= 2 {
 					g.emitPrint(inst.Operands[1], true)
 				} else {
@@ -1332,7 +966,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			}
 
 			// Special-case std.io.read_line to ensure result is assigned
-			if funcName == "std.io.read_line" || funcName == "io.read_line" {
+			if funcName == "std.io.read_line" {
 				// read_line() always returns a string, so assign it to a variable
 				if inst.ID != mir.InvalidValue {
 					varName := g.getVariableName(inst.ID)
@@ -1348,1029 +982,44 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				return nil
 			}
 
-			// Special-case async I/O functions - they return Promise<T>
-			if funcName == "std.io.read_line_async" || funcName == "io.read_line_async" {
-				if inst.ID != mir.InvalidValue {
-					varName := g.getVariableName(inst.ID)
-					tempVar := fmt.Sprintf("_temp_%d", inst.ID)
-					g.output.WriteString(fmt.Sprintf("  const char* %s = omni_read_line();\n", tempVar))
-					g.output.WriteString(fmt.Sprintf("  omni_promise_t* %s = omni_promise_create_string(%s);\n", varName, tempVar))
-					g.valueTypes[inst.ID] = "Promise<string>"
-				}
+			if funcName == "std.assert.eq" && len(inst.Operands) >= 4 {
+				g.emitAssertEq(inst.Operands[1], inst.Operands[2], inst.Operands[3])
 				return nil
 			}
-
-			if funcName == "std.os.read_file_async" || funcName == "os.read_file_async" {
-				if inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-					varName := g.getVariableName(inst.ID)
-					pathVar := g.getOperandValue(inst.Operands[1])
-					tempVar := fmt.Sprintf("_temp_%d", inst.ID)
-					// Declare temp variable first
-					g.output.WriteString(fmt.Sprintf("  const char* %s = omni_read_file(%s);\n", tempVar, pathVar))
-					g.output.WriteString(fmt.Sprintf("  omni_promise_t* %s = omni_promise_create_string(%s);\n", varName, tempVar))
-					g.valueTypes[inst.ID] = "Promise<string>"
-					// Track the promise for cleanup
-					g.promisesToFree[inst.ID] = true
-				}
-				return nil
-			}
-
-			if funcName == "std.os.write_file_async" || funcName == "os.write_file_async" {
-				if inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
-					varName := g.getVariableName(inst.ID)
-					pathVar := g.getOperandValue(inst.Operands[1])
-					contentVar := g.getOperandValue(inst.Operands[2])
-					tempVar := fmt.Sprintf("_temp_%d", inst.ID)
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_write_file(%s, %s);\n", tempVar, pathVar, contentVar))
-					g.output.WriteString(fmt.Sprintf("  omni_promise_t* %s = omni_promise_create_bool(%s != 0);\n", varName, tempVar))
-					g.valueTypes[inst.ID] = "Promise<bool>"
-					// Track the promise for cleanup
-					g.promisesToFree[inst.ID] = true
-				}
-				return nil
-			}
-
-			if funcName == "std.os.append_file_async" || funcName == "os.append_file_async" {
-				if inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
-					varName := g.getVariableName(inst.ID)
-					pathVar := g.getOperandValue(inst.Operands[1])
-					contentVar := g.getOperandValue(inst.Operands[2])
-					tempVar := fmt.Sprintf("_temp_%d", inst.ID)
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_append_file(%s, %s);\n", tempVar, pathVar, contentVar))
-					g.output.WriteString(fmt.Sprintf("  omni_promise_t* %s = omni_promise_create_bool(%s != 0);\n", varName, tempVar))
-					g.valueTypes[inst.ID] = "Promise<bool>"
-					// Track the promise for cleanup
-					g.promisesToFree[inst.ID] = true
-				}
-				return nil
-			}
-
-			cFuncName := g.mapFunctionName(funcName)
-
-			// Check for web framework functions early (before void check)
-			isWebContextFunc := cFuncName == "omni_context_text" || cFuncName == "omni_context_json" || cFuncName == "omni_context_file" ||
-				cFuncName == "omni_context_html" || cFuncName == "omni_context_redirect" ||
-				funcName == "std.web.context_text" || funcName == "std.web.context_json" || funcName == "std.web.context_file" ||
-				funcName == "std.web.context_html" || funcName == "std.web.context_redirect"
-			isWebContextParamFunc := cFuncName == "omni_context_param" || funcName == "std.web.context_param" ||
-				cFuncName == "omni_context_query" || funcName == "std.web.context_query" ||
-				cFuncName == "omni_context_header" || funcName == "std.web.context_header" ||
-				cFuncName == "omni_context_get_cookie" || funcName == "std.web.context_get_cookie"
-			isWebContextSingleArgStringFunc := cFuncName == "omni_context_body" || funcName == "std.web.context_body"
-			isWebContextFilesFunc := cFuncName == "omni_context_body_form" || funcName == "std.web.context_body_form" ||
-				cFuncName == "omni_context_files" || funcName == "std.web.context_files"
-			isWebContextBodyFunc := cFuncName == "omni_context_body_json" || funcName == "std.web.context_body_json"
-			isServerCreateFunc := cFuncName == "omni_server_create" || funcName == "std.web.server_create"
-			isServerListenFunc := cFuncName == "omni_server_listen" || funcName == "std.web.server_listen"
-			isServerGroupFunc := cFuncName == "omni_server_group" || funcName == "std.web.server_group"
-			isArrayGetFunc := cFuncName == "omni_array_get_int" || funcName == "std.array.get"
-			isArraySetFunc := cFuncName == "omni_array_set_int" || funcName == "std.array.set"
-			isAssertEqCall := funcName == "std.assert.eq" || funcName == "assert.eq" || cFuncName == "omni_assert_eq"
-			// std.array.append/prepend/insert/remove/reverse/slice/concat/fill/copy
-			// don't have real runtime implementations yet; emit placeholder values
-			// so tests that exercise them compile.
-			isArrayPassthroughFunc := funcName == "std.array.append" || funcName == "std.array.prepend" ||
-				funcName == "std.array.insert" || funcName == "std.array.remove" ||
-				funcName == "std.array.reverse" || funcName == "std.array.slice" ||
-				funcName == "std.array.concat" || funcName == "std.array.fill" ||
-				funcName == "std.array.copy"
-			isArrayContainsFunc := funcName == "std.array.contains"
-			isArrayIndexOfFunc := funcName == "std.array.index_of"
-			isWebBoolIntrinsic := cFuncName == "omni_validate_string" || cFuncName == "omni_validate_int" ||
-				cFuncName == "omni_validate_email" || cFuncName == "omni_validate_url" ||
-				funcName == "std.web.validate_string" || funcName == "std.web.validate_int" ||
-				funcName == "std.web.validate_email" || funcName == "std.web.validate_url"
-			isWebStringIntrinsic := cFuncName == "omni_sanitize_html" || cFuncName == "omni_sanitize_sql" ||
-				funcName == "std.web.sanitize_html" || funcName == "std.web.sanitize_sql"
-
-			// Special case for HTTP functions - they always return HTTPResponse struct
-			isHTTPFunc := funcName == "std.network.http_get" || funcName == "std.network.http_post" || funcName == "std.network.http_put" || funcName == "std.network.http_delete" || funcName == "std.network.http_request" ||
-				cFuncName == "omni_http_get" || cFuncName == "omni_http_post" || cFuncName == "omni_http_put" || cFuncName == "omni_http_delete" || cFuncName == "omni_http_request"
-
-			// Handle web context functions BEFORE void check (they return values)
-			// Note: inst.Operands[0] is the function name (literal), actual args start at [1]
-			if isWebContextFunc && inst.ID != mir.InvalidValue {
-				varName := g.getVariableName(inst.ID)
-				if len(inst.Operands) >= 4 {
-					// Function has 3 arguments: ctx, arg1, arg2 (e.g. context_redirect)
-					ctx := g.getOperandValue(inst.Operands[1])
-					a1 := g.getOperandValue(inst.Operands[2])
-					a2 := g.getOperandValue(inst.Operands[3])
-					if !g.declaredVariables[inst.ID] {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = %s(%s, %s, %s);\n", varName, cFuncName, ctx, a1, a2))
-						g.declaredVariables[inst.ID] = true
-					} else {
-						g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s, %s);\n", varName, cFuncName, ctx, a1, a2))
-					}
-					g.valueTypes[inst.ID] = inst.Type
-					return nil
-				} else if len(inst.Operands) >= 3 {
-					// Function has 2 arguments: ctx and arg
-					ctx := g.getOperandValue(inst.Operands[1])
-					arg := g.getOperandValue(inst.Operands[2])
-					if !g.declaredVariables[inst.ID] {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = %s(%s, %s);\n", varName, cFuncName, ctx, arg))
-						g.declaredVariables[inst.ID] = true
-					} else {
-						g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s);\n", varName, cFuncName, ctx, arg))
-					}
-					g.valueTypes[inst.ID] = inst.Type
-					return nil
-				} else if len(inst.Operands) >= 2 {
-					// Function has 1 argument: ctx
-					ctx := g.getOperandValue(inst.Operands[1])
-					if !g.declaredVariables[inst.ID] {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = %s(%s);\n", varName, cFuncName, ctx))
-						g.declaredVariables[inst.ID] = true
-					} else {
-						g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-					}
-					g.valueTypes[inst.ID] = inst.Type
-					return nil
-				}
-			} else if isWebContextParamFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
-				varName := g.getVariableName(inst.ID)
-				ctx := g.getOperandValue(inst.Operands[1])
-				name := g.getOperandValue(inst.Operands[2])
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  const char* %s = %s(%s, %s);\n", varName, cFuncName, ctx, name))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s);\n", varName, cFuncName, ctx, name))
-				}
-				// omni_context_param returns const char*, ensure type is recorded correctly
-				g.valueTypes[inst.ID] = "const char*"
-				return nil
-			} else if isWebContextBodyFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-				varName := g.getVariableName(inst.ID)
-				ctx := g.getOperandValue(inst.Operands[1])
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  void* %s = %s(%s);\n", varName, cFuncName, ctx))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-				}
-				g.valueTypes[inst.ID] = inst.Type
-				return nil
-			} else if isWebContextSingleArgStringFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-				varName := g.getVariableName(inst.ID)
-				ctx := g.getOperandValue(inst.Operands[1])
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  const char* %s = %s(%s);\n", varName, cFuncName, ctx))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-				}
-				g.valueTypes[inst.ID] = "const char*"
-				return nil
-			} else if isWebContextFilesFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-				varName := g.getVariableName(inst.ID)
-				ctx := g.getOperandValue(inst.Operands[1])
-				returnType := "omni_array_t*"
-				if cFuncName == "omni_context_body_form" {
-					returnType = "omni_map_t*"
-				}
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  %s %s = %s(%s);\n", returnType, varName, cFuncName, ctx))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-				}
-				g.valueTypes[inst.ID] = returnType
-				return nil
-			} else if isServerCreateFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
-				varName := g.getVariableName(inst.ID)
-				port := g.getOperandValue(inst.Operands[1])
-				options := g.getOperandValue(inst.Operands[2])
-				if g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_server_create(%s, %s);\n", varName, port, options))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  omni_server_t* %s = omni_server_create(%s, %s);\n", varName, port, options))
-					g.declaredVariables[inst.ID] = true
-				}
-				g.valueTypes[inst.ID] = inst.Type
-				return nil
-			} else if isServerListenFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-				varName := g.getVariableName(inst.ID)
-				server := g.getOperandValue(inst.Operands[1])
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = %s(%s);\n", varName, cFuncName, server))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, server))
-				}
-				g.valueTypes[inst.ID] = "bool"
-				return nil
-			} else if (isWebBoolIntrinsic || isWebStringIntrinsic) && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-				varName := g.getVariableName(inst.ID)
-				var args []string
-				for _, arg := range inst.Operands[1:] {
-					args = append(args, g.getOperandValue(arg))
-				}
-				cType := "int32_t"
-				recordType := "bool"
-				if isWebStringIntrinsic {
-					cType = "const char*"
-					recordType = "const char*"
-				}
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  %s %s = %s(%s);\n", cType, varName, cFuncName, strings.Join(args, ", ")))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, strings.Join(args, ", ")))
-				}
-				g.valueTypes[inst.ID] = recordType
-				return nil
-			} else if isArrayPassthroughFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
-				// Placeholder: returns the input array (header copy). These std
-				// functions have no runtime implementation yet.
-				g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), g.getOperandValue(inst.Operands[1])))
-				if t := g.operandType(inst.Operands[1]); t != "" {
-					g.valueTypes[inst.ID] = t
-				}
-				return nil
-			} else if isArrayContainsFunc && inst.ID != mir.InvalidValue {
-				varName := g.getVariableName(inst.ID)
-				if g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  %s = 0;\n", varName))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = 0;\n", varName))
-					g.declaredVariables[inst.ID] = true
-				}
-				return nil
-			} else if isArrayIndexOfFunc && inst.ID != mir.InvalidValue {
-				varName := g.getVariableName(inst.ID)
-				if g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  %s = -1;\n", varName))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = -1;\n", varName))
-					g.declaredVariables[inst.ID] = true
-				}
-				return nil
-			} else if isAssertEqCall && len(inst.Operands) >= 4 {
-				// Dispatch to type-specific omni_assert_eq_{int,string,float}.
-				expectedOp := inst.Operands[1]
-				actualOp := inst.Operands[2]
-				msgOp := inst.Operands[3]
-				typeOf := func(op mir.Operand) string {
-					if op.Type != "" && op.Type != inferTypePlaceholder {
-						return op.Type
-					}
-					if op.Kind == mir.OperandValue {
-						if t, ok := g.valueTypes[op.Value]; ok {
-							return t
-						}
-					}
-					return ""
-				}
-				eType := typeOf(expectedOp)
-				aType := typeOf(actualOp)
-				argType := eType
-				if argType == "" || argType == inferTypePlaceholder {
-					argType = aType
-				}
-				helper := "omni_assert_eq_int"
-				switch argType {
-				case "string", "const char*", "char*":
-					helper = "omni_assert_eq_string"
-				case "float", "double":
-					helper = "omni_assert_eq_float"
-				}
-				expected := g.getOperandValue(expectedOp)
-				actual := g.getOperandValue(actualOp)
-				msg := g.getOperandValue(msgOp)
-				g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", helper, expected, actual, msg))
-				return nil
-			} else if isArrayGetFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
+			if funcName == "std.array.get" && inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
 				ct := g.arrayElemCType(inst.Operands[1], inst.Type)
 				g.output.WriteString(fmt.Sprintf("  %s = OMNI_SLICE_AT(%s, %s, %s);\n", g.getVariableName(inst.ID),
 					ct, g.getOperandValue(inst.Operands[1]), g.getOperandValue(inst.Operands[2])))
 				return nil
-			} else if isArraySetFunc && len(inst.Operands) >= 4 {
+			}
+			if funcName == "std.array.set" && len(inst.Operands) >= 4 {
 				ct := g.arrayElemCType(inst.Operands[1], g.operandType(inst.Operands[3]))
 				g.output.WriteString(fmt.Sprintf("  OMNI_SLICE_AT(%s, %s, %s) = %s;\n", ct,
 					g.getOperandValue(inst.Operands[1]), g.getOperandValue(inst.Operands[2]), g.getOperandValue(inst.Operands[3])))
 				return nil
-			} else if isServerGroupFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 3 {
-				varName := g.getVariableName(inst.ID)
-				server := g.getOperandValue(inst.Operands[1])
-				prefix := g.getOperandValue(inst.Operands[2])
-				if !g.declaredVariables[inst.ID] {
-					g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = omni_server_group(%s, %s);\n", varName, server, prefix))
-					g.declaredVariables[inst.ID] = true
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_server_group(%s, %s);\n", varName, server, prefix))
-				}
-				g.valueTypes[inst.ID] = inst.Type
+			}
+
+			args := make([]string, 0, len(inst.Operands)-1)
+			for _, arg := range inst.Operands[1:] {
+				args = append(args, g.getOperandValue(arg))
+			}
+			call := fmt.Sprintf("%s(%s)", g.mapFunctionName(funcName), strings.Join(args, ", "))
+			if inst.Type == "void" || inst.ID == mir.InvalidValue {
+				g.output.WriteString(fmt.Sprintf("  %s;\n", call))
 				return nil
 			}
-
-			if isHTTPFunc && inst.ID != mir.InvalidValue {
-				varName := g.getVariableName(inst.ID)
-				if (funcName == "std.network.http_get" || cFuncName == "omni_http_get") && len(inst.Operands) >= 2 {
-					url := g.getOperandValue(inst.Operands[1])
-					g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_get(%s);\n", varName, url))
-					if inst.Type != "" {
-						g.valueTypes[inst.ID] = inst.Type
-					} else {
-						g.valueTypes[inst.ID] = "HTTPResponse"
-					}
-				} else if (funcName == "std.network.http_post" || cFuncName == "omni_http_post") && len(inst.Operands) >= 3 {
-					url := g.getOperandValue(inst.Operands[1])
-					body := g.getOperandValue(inst.Operands[2])
-					g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_post(%s, %s);\n", varName, url, body))
-					if inst.Type != "" {
-						g.valueTypes[inst.ID] = inst.Type
-					} else {
-						g.valueTypes[inst.ID] = "HTTPResponse"
-					}
-				} else if (funcName == "std.network.http_put" || cFuncName == "omni_http_put") && len(inst.Operands) >= 3 {
-					url := g.getOperandValue(inst.Operands[1])
-					body := g.getOperandValue(inst.Operands[2])
-					g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_put(%s, %s);\n", varName, url, body))
-					if inst.Type != "" {
-						g.valueTypes[inst.ID] = inst.Type
-					} else {
-						g.valueTypes[inst.ID] = "HTTPResponse"
-					}
-				} else if (funcName == "std.network.http_delete" || cFuncName == "omni_http_delete") && len(inst.Operands) >= 2 {
-					url := g.getOperandValue(inst.Operands[1])
-					g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_delete(%s);\n", varName, url))
-					if inst.Type != "" {
-						g.valueTypes[inst.ID] = inst.Type
-					} else {
-						g.valueTypes[inst.ID] = "HTTPResponse"
-					}
-				} else if (funcName == "std.network.http_request" || cFuncName == "omni_http_request") && len(inst.Operands) >= 2 {
-					req := g.getOperandValue(inst.Operands[1])
-					g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_request(%s);\n", varName, req))
-					if inst.Type != "" {
-						g.valueTypes[inst.ID] = inst.Type
-					} else {
-						g.valueTypes[inst.ID] = "HTTPResponse"
-					}
-				}
-				return nil
+			varName := g.getVariableName(inst.ID)
+			if !g.declaredVariables[inst.ID] {
+				g.output.WriteString(fmt.Sprintf("  %s %s;\n", g.mapType(inst.Type), varName))
+				g.declaredVariables[inst.ID] = true
 			}
-
-			// Check for server_create even if inst.ID is InvalidValue (might be used later)
-			// This can happen if the MIR builder doesn't assign an ID but the result is used
-			if isServerCreateFunc && len(inst.Operands) >= 3 {
-				// Try to find the variable that should hold the server
-				// For now, if inst.ID is InvalidValue, we can't assign it, but we should still call it
-				// This is a MIR builder issue, but we can work around it by checking if there's a later use
-				if inst.ID != mir.InvalidValue {
-					varName := g.getVariableName(inst.ID)
-					port := g.getOperandValue(inst.Operands[1])
-					options := g.getOperandValue(inst.Operands[2])
-					g.output.WriteString(fmt.Sprintf("  omni_server_t* %s = omni_server_create(%s, %s);\n", varName, port, options))
-					g.valueTypes[inst.ID] = inst.Type
-					return nil
-				} else {
-					// inst.ID is InvalidValue - this shouldn't happen for let statements
-					// But if it does, we need to generate a temporary variable
-					// For now, just call without assignment (this will cause errors if used later)
-					port := g.getOperandValue(inst.Operands[1])
-					options := g.getOperandValue(inst.Operands[2])
-					g.output.WriteString(fmt.Sprintf("  omni_server_create(%s, %s);\n", port, options))
-					// This is a bug - the result should be assigned
-					g.errors = append(g.errors, fmt.Sprintf("WARNING: omni_server_create called without assignment (inst.ID is InvalidValue)"))
-					return nil
-				}
-			}
-
-			// Handle void function calls differently.
-			// If the MIR says void but a result is used (inst.ID valid AND variable
-			// is pre-declared from the function-scope sweep), assign anyway and
-			// assume int32_t — this covers runtime intrinsics whose return type
-			// was lost during type checking (e.g. omni_args_count, omni_getpid).
-			// Handle void function calls differently.
-			// Special case: a small set of runtime intrinsics actually return int
-			// but lose their return type in the MIR. When these appear with a
-			// valid inst.ID that's already been pre-declared (i.e. a later
-			// instruction will reference the result), emit the assignment.
-			valueReturningVoidIntrinsics := map[string]bool{
-				"omni_args_count":           true,
-				"omni_getpid":               true,
-				"omni_getppid":              true,
-				"omni_time_now_unix":        true,
-				"omni_time_now_unix_nano":   true,
-				"omni_ip_is_valid":          true,
-				"omni_ip_is_loopback":       true,
-				"omni_ip_is_private":        true,
-				"omni_ip_is_multicast":      true,
-				"omni_network_ping":         true,
-				"omni_network_is_connected": true,
-				"omni_ip_parse":             true,
-				"omni_network_get_local_ip": true,
-				"omni_url_parse":            true,
-				"omni_args_has_flag":        true,
-				"omni_args_get_flag":        true,
-				"omni_args_get":             true,
-				"omni_ip_to_string":         true,
-				"omni_url_to_string":        true,
-				"omni_dns_reverse_lookup":   true,
-				"omni_getcwd":               true,
-				"omni_getenv":               true,
-				"omni_gethostname":          true,
-				"omni_setenv":               true,
-				"omni_unsetenv":             true,
-				"omni_file_exists":          true,
-				"omni_delete_file":          true,
-				"omni_write_file":           true,
-				"omni_append_file":          true,
-				"omni_read_file":            true,
-				"omni_create_dir":           true,
-				"omni_remove_dir":           true,
-				"omni_chdir":                true,
-				"omni_mkdir":                true,
-				"omni_rmdir":                true,
-				"omni_remove":               true,
-				"omni_rename":               true,
-				"omni_copy":                 true,
-				"omni_exists":               true,
-				"omni_is_file":              true,
-				"omni_is_dir":               true,
-				"omni_url_is_valid":         true,
-				"omni_socket_create":        true,
-				"omni_socket_bind":          true,
-				"omni_socket_listen":        true,
-				"omni_socket_accept":        true,
-				"omni_socket_send":          true,
-				"omni_socket_receive":       true,
-				"omni_socket_close":         true,
-			}
-			if inst.Type == "void" {
-				if inst.ID != mir.InvalidValue && g.declaredVariables[inst.ID] && valueReturningVoidIntrinsics[cFuncName] {
-					varName := g.getVariableName(inst.ID)
-					g.output.WriteString(fmt.Sprintf("  %s = %s(", varName, cFuncName))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  %s(", cFuncName))
-				}
-				// Add arguments
-				for i, arg := range inst.Operands[1:] {
-					if i > 0 {
-						g.output.WriteString(", ")
-					}
-					g.output.WriteString(g.getOperandValue(arg))
-				}
-				g.output.WriteString(");\n")
-			} else {
-				varName := g.getVariableName(inst.ID)
-				// Check if the result type is a Promise (async function)
-				if strings.HasPrefix(inst.Type, "Promise<") {
-					// Async functions already return omni_promise_t*, so just assign (variable already declared)
-					g.output.WriteString(fmt.Sprintf("  %s = %s(", varName, cFuncName))
-					// Add arguments
-					for i, arg := range inst.Operands[1:] {
-						if i > 0 {
-							g.output.WriteString(", ")
-						}
-						g.output.WriteString(g.getOperandValue(arg))
-					}
-					g.output.WriteString(");\n")
-					// Store the Promise type in valueTypes so await can find it
-					g.valueTypes[inst.ID] = inst.Type
-					// Track promises for cleanup (especially string promises)
-					innerType := inst.Type[8 : len(inst.Type)-1] // Extract inner type
-					if innerType == "string" {
-						g.promisesToFree[inst.ID] = true
-					}
-				} else if strings.Contains(inst.Type, ") -> ") {
-					// Generate function pointer variable declaration
-					g.output.WriteString(fmt.Sprintf("  %s = %s(",
-						g.mapFunctionTypeWithName(inst.Type, varName), cFuncName))
-					// Add arguments
-					for i, arg := range inst.Operands[1:] {
-						if i > 0 {
-							g.output.WriteString(", ")
-						}
-						g.output.WriteString(g.getOperandValue(arg))
-					}
-					g.output.WriteString(");\n")
-				} else {
-					// Check for server_listen which returns bool
-					if (funcName == "std.web.server_listen" || cFuncName == "omni_server_listen") && len(inst.Operands) >= 2 {
-						varName := g.getVariableName(inst.ID)
-						server := g.getOperandValue(inst.Operands[1])
-						if !g.declaredVariables[inst.ID] {
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = %s(%s);\n", varName, cFuncName, server))
-							g.declaredVariables[inst.ID] = true
-						} else {
-							g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, server))
-						}
-						g.valueTypes[inst.ID] = "bool"
-						return nil
-					}
-					// Special handling for functions that return structs (IPAddress, URL, HTTPResponse, etc.)
-					// Network functions returning structs
-					if (funcName == "omni_ip_parse" || funcName == "omni_network_get_local_ip") && inst.Type != "" && strings.Contains(inst.Type, "IPAddress") {
-						// IP functions return omni_ip_address_t*
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							ipStr := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  omni_ip_address_t* %s = omni_ip_parse(%s);\n", varName, ipStr))
-						} else if funcName == "omni_network_get_local_ip" {
-							g.output.WriteString(fmt.Sprintf("  omni_ip_address_t* %s = omni_network_get_local_ip();\n", varName))
-						}
-					} else if funcName == "omni_url_parse" && inst.Type != "" && strings.Contains(inst.Type, "URL") {
-						// URL functions return omni_url_t*
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							urlStr := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  omni_url_t* %s = omni_url_parse(%s);\n", varName, urlStr))
-						}
-					} else if funcName == "std.network.http_get" || funcName == "std.network.http_post" || funcName == "std.network.http_put" || funcName == "std.network.http_delete" || funcName == "std.network.http_request" ||
-						cFuncName == "omni_http_get" || cFuncName == "omni_http_post" || cFuncName == "omni_http_put" || cFuncName == "omni_http_delete" || cFuncName == "omni_http_request" {
-						// HTTP functions return omni_http_response_t*
-						varName := g.getVariableName(inst.ID)
-						if (funcName == "std.network.http_get" || cFuncName == "omni_http_get") && len(inst.Operands) >= 2 {
-							url := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_get(%s);\n", varName, url))
-							g.valueTypes[inst.ID] = inst.Type
-						} else if (funcName == "std.network.http_post" || cFuncName == "omni_http_post") && len(inst.Operands) >= 3 {
-							url := g.getOperandValue(inst.Operands[1])
-							body := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_post(%s, %s);\n", varName, url, body))
-							g.valueTypes[inst.ID] = inst.Type
-						} else if (funcName == "std.network.http_put" || cFuncName == "omni_http_put") && len(inst.Operands) >= 3 {
-							url := g.getOperandValue(inst.Operands[1])
-							body := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_put(%s, %s);\n", varName, url, body))
-							g.valueTypes[inst.ID] = inst.Type
-						} else if (funcName == "std.network.http_delete" || cFuncName == "omni_http_delete") && len(inst.Operands) >= 2 {
-							url := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_delete(%s);\n", varName, url))
-							g.valueTypes[inst.ID] = inst.Type
-						} else if (funcName == "std.network.http_request" || cFuncName == "omni_http_request") && len(inst.Operands) >= 2 {
-							req := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_request(%s);\n", varName, req))
-							g.valueTypes[inst.ID] = inst.Type
-						}
-					} else if funcName == "omni_ip_to_string" && inst.Type == "string" {
-						// IP to string conversion
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							ipVar := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  const char* %s = omni_ip_to_string(%s);\n", varName, ipVar))
-							g.stringsToFree[inst.ID] = true
-						}
-					} else if funcName == "omni_url_to_string" && inst.Type == "string" {
-						// URL to string conversion
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							urlVar := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  const char* %s = omni_url_to_string(%s);\n", varName, urlVar))
-							g.stringsToFree[inst.ID] = true
-						}
-					} else if funcName == "omni_dns_reverse_lookup" && inst.Type == "string" {
-						// DNS reverse lookup returns string
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							ipVar := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  const char* %s = omni_dns_reverse_lookup(%s);\n", varName, ipVar))
-							g.stringsToFree[inst.ID] = true
-						}
-					} else if funcName == "omni_http_response_get_header" && inst.Type == "string" {
-						// HTTP response get header returns string
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							respVar := g.getOperandValue(inst.Operands[1])
-							headerName := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  const char* %s = omni_http_response_get_header(%s, %s);\n", varName, respVar, headerName))
-							g.stringsToFree[inst.ID] = true
-						}
-					} else if funcName == "omni_http_request_get_header" && inst.Type == "string" {
-						// HTTP request get header returns string
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							reqVar := g.getOperandValue(inst.Operands[1])
-							headerName := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  const char* %s = omni_http_request_get_header(%s, %s);\n", varName, reqVar, headerName))
-							g.stringsToFree[inst.ID] = true
-						}
-					} else if funcName == "omni_socket_receive" && inst.Type == "string" {
-						// Socket receive returns string
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							socketVar := g.getOperandValue(inst.Operands[1])
-							bufferSizeVar := g.getOperandValue(inst.Operands[2])
-							// Allocate buffer
-							bufferVar := fmt.Sprintf("_buffer_%d", inst.ID)
-							g.output.WriteString(fmt.Sprintf("  char %s[%s + 1];\n", bufferVar, bufferSizeVar))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s_len = omni_socket_receive(%s, %s, %s);\n", varName, socketVar, bufferVar, bufferSizeVar))
-							g.output.WriteString(fmt.Sprintf("  %s[%s_len] = '\\0';\n", bufferVar, varName))
-							g.output.WriteString(fmt.Sprintf("  const char* %s = strdup(%s);\n", varName, bufferVar))
-							g.stringsToFree[inst.ID] = true
-						}
-					} else if funcName == "omni_dns_lookup" && inst.Type != "" && strings.HasPrefix(inst.Type, "array<") {
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							hostname := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  int32_t %s_count = 0;\n", varName))
-							g.output.WriteString(fmt.Sprintf("  omni_ip_address_t** %s_items = omni_dns_lookup(%s, &%s_count);\n", varName, hostname, varName))
-							g.output.WriteString(fmt.Sprintf("  %s = (omni_slice_t){%s_items, %s_items ? %s_count : 0, %s_items ? %s_count : 0};\n", varName, varName, varName, varName, varName, varName))
-						}
-					} else if (funcName == "omni_map_keys_string_int" || funcName == "omni_map_values_string_int") && inst.Type != "" && strings.HasPrefix(inst.Type, "array<") {
-						// Copy up to 256 keys/values into a fresh array.
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							mapVar := g.getOperandValue(inst.Operands[1])
-							elem := "char*"
-							if funcName == "omni_map_values_string_int" {
-								elem = "int32_t"
-							}
-							g.output.WriteString(fmt.Sprintf("  %s %s_buf[256];\n", elem, varName))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s_count = %s(%s, %s_buf, 256);\n", varName, funcName, mapVar, varName))
-							g.output.WriteString(fmt.Sprintf("  %s = omni_slice_new(%s_count, sizeof(%s));\n", varName, varName, elem))
-							g.output.WriteString(fmt.Sprintf("  if (%s_count > 0) memcpy(%s.data, %s_buf, sizeof(%s) * (size_t)%s_count);\n", varName, varName, varName, elem, varName))
-						}
-					} else if funcName == "omni_map_copy_string_int" && inst.Type != "" && strings.HasPrefix(inst.Type, "map<") {
-						// Map copy returns a new map
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 2 {
-							mapVar := g.getOperandValue(inst.Operands[1])
-							g.output.WriteString(fmt.Sprintf("  omni_map_t* %s = omni_map_copy_string_int(%s);\n", varName, mapVar))
-						}
-					} else if funcName == "omni_map_merge_string_int" && inst.Type != "" && strings.HasPrefix(inst.Type, "map<") {
-						// Map merge returns a new map
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							mapA := g.getOperandValue(inst.Operands[1])
-							mapB := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  omni_map_t* %s = omni_map_merge_string_int(%s, %s);\n", varName, mapA, mapB))
-						}
-					} else if funcName == "omni_set_union" && inst.Type != "" && strings.HasPrefix(inst.Type, "set<") {
-						// Set union returns a new set
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							setA := g.getOperandValue(inst.Operands[1])
-							setB := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  omni_set_t* %s = omni_set_union(%s, %s);\n", varName, setA, setB))
-						}
-					} else if funcName == "omni_set_intersection" && inst.Type != "" && strings.HasPrefix(inst.Type, "set<") {
-						// Set intersection returns a new set
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							setA := g.getOperandValue(inst.Operands[1])
-							setB := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  omni_set_t* %s = omni_set_intersection(%s, %s);\n", varName, setA, setB))
-						}
-					} else if funcName == "omni_set_difference" && inst.Type != "" && strings.HasPrefix(inst.Type, "set<") {
-						// Set difference returns a new set
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							setA := g.getOperandValue(inst.Operands[1])
-							setB := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  omni_set_t* %s = omni_set_difference(%s, %s);\n", varName, setA, setB))
-						}
-					} else if funcName == "omni_set_create" && inst.Type != "" && strings.HasPrefix(inst.Type, "set<") {
-						// Set create returns a new set
-						varName := g.getVariableName(inst.ID)
-						g.output.WriteString(fmt.Sprintf("  omni_set_t* %s = omni_set_create();\n", varName))
-					} else if funcName == "omni_queue_create" && inst.Type != "" && strings.HasPrefix(inst.Type, "queue<") {
-						// Queue create returns a new queue
-						varName := g.getVariableName(inst.ID)
-						g.output.WriteString(fmt.Sprintf("  omni_queue_t* %s = omni_queue_create();\n", varName))
-					} else if funcName == "omni_stack_create" && inst.Type != "" && strings.HasPrefix(inst.Type, "stack<") {
-						// Stack create returns a new stack
-						varName := g.getVariableName(inst.ID)
-						g.output.WriteString(fmt.Sprintf("  omni_stack_t* %s = omni_stack_create();\n", varName))
-					} else if funcName == "omni_priority_queue_create" && inst.Type != "" && strings.HasPrefix(inst.Type, "priority_queue<") {
-						// Priority queue create returns a new priority queue
-						varName := g.getVariableName(inst.ID)
-						g.output.WriteString(fmt.Sprintf("  omni_priority_queue_t* %s = omni_priority_queue_create();\n", varName))
-					} else if funcName == "omni_linked_list_create" && inst.Type != "" && strings.HasPrefix(inst.Type, "linked_list<") {
-						// Linked list create returns a new linked list
-						varName := g.getVariableName(inst.ID)
-						g.output.WriteString(fmt.Sprintf("  omni_linked_list_t* %s = omni_linked_list_create();\n", varName))
-					} else if funcName == "omni_binary_tree_create" && inst.Type != "" && strings.HasPrefix(inst.Type, "binary_tree<") {
-						// Binary tree create returns a new binary tree
-						varName := g.getVariableName(inst.ID)
-						g.output.WriteString(fmt.Sprintf("  omni_binary_tree_t* %s = omni_binary_tree_create();\n", varName))
-					} else if funcName == "omni_http_request_create" && inst.Type != "" && strings.Contains(inst.Type, "HTTPRequest") {
-						// HTTP request create returns omni_http_request_t*
-						varName := g.getVariableName(inst.ID)
-						if len(inst.Operands) >= 3 {
-							method := g.getOperandValue(inst.Operands[1])
-							url := g.getOperandValue(inst.Operands[2])
-							g.output.WriteString(fmt.Sprintf("  omni_http_request_t* %s = omni_http_request_create(%s, %s);\n", varName, method, url))
-						}
-					} else {
-						// Special handling for Time struct conversion functions
-						if funcName == "omni_time_from_unix" && inst.Type != "" && strings.Contains(inst.Type, "Time") {
-							// time_from_unix(timestamp) -> Time
-							// Need to extract fields from Time struct and pass as output parameters
-							if len(inst.Operands) >= 2 {
-								timestamp := g.getOperandValue(inst.Operands[1])
-								// Create temporary variables for output parameters
-								yearVar := fmt.Sprintf("_year_%d", inst.ID)
-								monthVar := fmt.Sprintf("_month_%d", inst.ID)
-								dayVar := fmt.Sprintf("_day_%d", inst.ID)
-								hourVar := fmt.Sprintf("_hour_%d", inst.ID)
-								minuteVar := fmt.Sprintf("_minute_%d", inst.ID)
-								secondVar := fmt.Sprintf("_second_%d", inst.ID)
-								nanosecondVar := fmt.Sprintf("_nanosecond_%d", inst.ID)
-
-								g.output.WriteString(fmt.Sprintf("  int32_t %s, %s, %s, %s, %s, %s, %s;\n",
-									yearVar, monthVar, dayVar, hourVar, minuteVar, secondVar, nanosecondVar))
-								g.output.WriteString(fmt.Sprintf("  omni_time_from_unix(%s, &%s, &%s, &%s, &%s, &%s, &%s, &%s);\n",
-									timestamp, yearVar, monthVar, dayVar, hourVar, minuteVar, secondVar, nanosecondVar))
-
-								// Create Time struct from the extracted fields
-								g.output.WriteString(fmt.Sprintf("  %s = omni_struct_create();\n", varName))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"year\", %s);\n", varName, yearVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"month\", %s);\n", varName, monthVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"day\", %s);\n", varName, dayVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"hour\", %s);\n", varName, hourVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"minute\", %s);\n", varName, minuteVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"second\", %s);\n", varName, secondVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"nanosecond\", %s);\n", varName, nanosecondVar))
-							}
-						} else if funcName == "omni_time_from_string" && inst.Type != "" && strings.Contains(inst.Type, "Time") {
-							// time_from_string(time_str) -> Time
-							if len(inst.Operands) >= 2 {
-								timeStr := g.getOperandValue(inst.Operands[1])
-								yearVar := fmt.Sprintf("_year_%d", inst.ID)
-								monthVar := fmt.Sprintf("_month_%d", inst.ID)
-								dayVar := fmt.Sprintf("_day_%d", inst.ID)
-								hourVar := fmt.Sprintf("_hour_%d", inst.ID)
-								minuteVar := fmt.Sprintf("_minute_%d", inst.ID)
-								secondVar := fmt.Sprintf("_second_%d", inst.ID)
-								nanosecondVar := fmt.Sprintf("_nanosecond_%d", inst.ID)
-
-								g.output.WriteString(fmt.Sprintf("  int32_t %s, %s, %s, %s, %s, %s, %s;\n",
-									yearVar, monthVar, dayVar, hourVar, minuteVar, secondVar, nanosecondVar))
-								g.output.WriteString(fmt.Sprintf("  omni_time_from_string(%s, &%s, &%s, &%s, &%s, &%s, &%s, &%s);\n",
-									timeStr, yearVar, monthVar, dayVar, hourVar, minuteVar, secondVar, nanosecondVar))
-
-								g.output.WriteString(fmt.Sprintf("  %s = omni_struct_create();\n", varName))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"year\", %s);\n", varName, yearVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"month\", %s);\n", varName, monthVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"day\", %s);\n", varName, dayVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"hour\", %s);\n", varName, hourVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"minute\", %s);\n", varName, minuteVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"second\", %s);\n", varName, secondVar))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"nanosecond\", %s);\n", varName, nanosecondVar))
-							}
-						} else if funcName == "omni_time_to_unix" && len(inst.Operands) >= 2 {
-							// time_to_unix(t:Time) -> int
-							// Need to extract fields from Time struct parameter
-							timeStruct := g.getOperandValue(inst.Operands[1])
-							yearVar := fmt.Sprintf("_year_%d", inst.ID)
-							monthVar := fmt.Sprintf("_month_%d", inst.ID)
-							dayVar := fmt.Sprintf("_day_%d", inst.ID)
-							hourVar := fmt.Sprintf("_hour_%d", inst.ID)
-							minuteVar := fmt.Sprintf("_minute_%d", inst.ID)
-							secondVar := fmt.Sprintf("_second_%d", inst.ID)
-							nanosecondVar := fmt.Sprintf("_nanosecond_%d", inst.ID)
-
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"year\");\n", yearVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"month\");\n", monthVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"day\");\n", dayVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"hour\");\n", hourVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"minute\");\n", minuteVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"second\");\n", secondVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"nanosecond\");\n", nanosecondVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  %s = omni_time_to_unix(%s, %s, %s, %s, %s, %s, %s);\n",
-								varName, yearVar, monthVar, dayVar, hourVar, minuteVar, secondVar, nanosecondVar))
-						} else if funcName == "omni_time_to_string" && len(inst.Operands) >= 2 {
-							// time_to_string(t:Time) -> string
-							timeStruct := g.getOperandValue(inst.Operands[1])
-							yearVar := fmt.Sprintf("_year_%d", inst.ID)
-							monthVar := fmt.Sprintf("_month_%d", inst.ID)
-							dayVar := fmt.Sprintf("_day_%d", inst.ID)
-							hourVar := fmt.Sprintf("_hour_%d", inst.ID)
-							minuteVar := fmt.Sprintf("_minute_%d", inst.ID)
-							secondVar := fmt.Sprintf("_second_%d", inst.ID)
-							nanosecondVar := fmt.Sprintf("_nanosecond_%d", inst.ID)
-
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"year\");\n", yearVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"month\");\n", monthVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"day\");\n", dayVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"hour\");\n", hourVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"minute\");\n", minuteVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"second\");\n", secondVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"nanosecond\");\n", nanosecondVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  %s = omni_time_to_string(%s, %s, %s, %s, %s, %s, %s);\n",
-								varName, yearVar, monthVar, dayVar, hourVar, minuteVar, secondVar, nanosecondVar))
-							// Track string for cleanup
-							if inst.Type == "string" {
-								g.stringsToFree[inst.ID] = true
-							}
-						} else if funcName == "omni_time_to_unix_nano" && len(inst.Operands) >= 2 {
-							// time_to_unix_nano(t:Time) -> int
-							timeStruct := g.getOperandValue(inst.Operands[1])
-							yearVar := fmt.Sprintf("_year_%d", inst.ID)
-							monthVar := fmt.Sprintf("_month_%d", inst.ID)
-							dayVar := fmt.Sprintf("_day_%d", inst.ID)
-							hourVar := fmt.Sprintf("_hour_%d", inst.ID)
-							minuteVar := fmt.Sprintf("_minute_%d", inst.ID)
-							secondVar := fmt.Sprintf("_second_%d", inst.ID)
-							nanosecondVar := fmt.Sprintf("_nanosecond_%d", inst.ID)
-
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"year\");\n", yearVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"month\");\n", monthVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"day\");\n", dayVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"hour\");\n", hourVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"minute\");\n", minuteVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"second\");\n", secondVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"nanosecond\");\n", nanosecondVar, timeStruct))
-							g.output.WriteString(fmt.Sprintf("  %s = omni_time_to_unix_nano(%s, %s, %s, %s, %s, %s, %s);\n",
-								varName, yearVar, monthVar, dayVar, hourVar, minuteVar, secondVar, nanosecondVar))
-						} else if funcName == "omni_duration_to_string" && len(inst.Operands) >= 2 {
-							// duration_to_string(d:Duration) -> string
-							durationStruct := g.getOperandValue(inst.Operands[1])
-							secondsVar := fmt.Sprintf("_seconds_%d", inst.ID)
-							nanosecondsVar := fmt.Sprintf("_nanoseconds_%d", inst.ID)
-
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"seconds\");\n", secondsVar, durationStruct))
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"nanoseconds\");\n", nanosecondsVar, durationStruct))
-							g.output.WriteString(fmt.Sprintf("  %s = omni_duration_to_string(%s, %s);\n",
-								varName, secondsVar, nanosecondsVar))
-							// Track string for cleanup
-							if inst.Type == "string" {
-								g.stringsToFree[inst.ID] = true
-							}
-						} else {
-							// Regular function call - check if we need to declare the variable
-							// For HTTP functions that return structs, we need special handling
-							// Check both OmniLang function names and C function names
-							isHTTPFunc := funcName == "std.network.http_get" || funcName == "std.network.http_post" || funcName == "std.network.http_put" || funcName == "std.network.http_delete" || funcName == "std.network.http_request" ||
-								cFuncName == "omni_http_get" || cFuncName == "omni_http_post" || cFuncName == "omni_http_put" || cFuncName == "omni_http_delete" || cFuncName == "omni_http_request"
-
-							// Check for web framework functions that return structs
-							isWebContextFunc := cFuncName == "omni_context_text" || cFuncName == "omni_context_json" || cFuncName == "omni_context_file" ||
-								funcName == "std.web.context_text" || funcName == "std.web.context_json" || funcName == "std.web.context_file"
-							isWebContextParamFunc := cFuncName == "omni_context_param" || funcName == "std.web.context_param" ||
-								cFuncName == "omni_context_query" || funcName == "std.web.context_query" ||
-								cFuncName == "omni_context_header" || funcName == "std.web.context_header" ||
-								cFuncName == "omni_context_get_cookie" || funcName == "std.web.context_get_cookie"
-							isWebContextSingleArgStringFunc := cFuncName == "omni_context_body" || funcName == "std.web.context_body"
-							isWebContextFilesFunc := cFuncName == "omni_context_body_form" || funcName == "std.web.context_body_form" ||
-								cFuncName == "omni_context_files" || funcName == "std.web.context_files"
-							isWebContextBodyFunc := cFuncName == "omni_context_body_json" || funcName == "std.web.context_body_json"
-							isServerCreateFunc := cFuncName == "omni_server_create" || funcName == "std.web.server_create"
-
-							if isHTTPFunc {
-								// HTTP functions return omni_http_response_t* - declare inline
-								if (funcName == "std.network.http_get" || cFuncName == "omni_http_get") && len(inst.Operands) >= 2 {
-									url := g.getOperandValue(inst.Operands[1])
-									g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_get(%s);\n", varName, url))
-									g.valueTypes[inst.ID] = inst.Type
-								} else if (funcName == "std.network.http_post" || cFuncName == "omni_http_post") && len(inst.Operands) >= 3 {
-									url := g.getOperandValue(inst.Operands[1])
-									body := g.getOperandValue(inst.Operands[2])
-									g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_post(%s, %s);\n", varName, url, body))
-									g.valueTypes[inst.ID] = inst.Type
-								} else if (funcName == "std.network.http_put" || cFuncName == "omni_http_put") && len(inst.Operands) >= 3 {
-									url := g.getOperandValue(inst.Operands[1])
-									body := g.getOperandValue(inst.Operands[2])
-									g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_put(%s, %s);\n", varName, url, body))
-									g.valueTypes[inst.ID] = inst.Type
-								} else if (funcName == "std.network.http_delete" || cFuncName == "omni_http_delete") && len(inst.Operands) >= 2 {
-									url := g.getOperandValue(inst.Operands[1])
-									g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_delete(%s);\n", varName, url))
-									g.valueTypes[inst.ID] = inst.Type
-								} else if (funcName == "std.network.http_request" || cFuncName == "omni_http_request") && len(inst.Operands) >= 2 {
-									req := g.getOperandValue(inst.Operands[1])
-									g.output.WriteString(fmt.Sprintf("  omni_http_response_t* %s = omni_http_request(%s);\n", varName, req))
-									g.valueTypes[inst.ID] = inst.Type
-								} else {
-									// Fallback: assign to already declared variable
-									g.output.WriteString(fmt.Sprintf("  %s = %s(",
-										varName, cFuncName))
-									// Add arguments
-									for i, arg := range inst.Operands[1:] {
-										if i > 0 {
-											g.output.WriteString(", ")
-										}
-										g.output.WriteString(g.getOperandValue(arg))
-									}
-									g.output.WriteString(");\n")
-								}
-							} else if isServerCreateFunc && len(inst.Operands) >= 3 {
-								// omni_server_create returns omni_server_t* - declare inline
-								port := g.getOperandValue(inst.Operands[1])
-								options := g.getOperandValue(inst.Operands[2])
-								g.output.WriteString(fmt.Sprintf("  omni_server_t* %s = omni_server_create(%s, %s);\n", varName, port, options))
-								g.valueTypes[inst.ID] = inst.Type
-							} else if isWebContextFunc {
-								// Context functions that return omni_struct_t* - declare inline if not already declared
-								// Always assign the return value, even if inst.ID is InvalidValue
-								// (the return value might be used in a return statement)
-								if inst.ID != mir.InvalidValue {
-									varName := g.getVariableName(inst.ID)
-									if len(inst.Operands) >= 2 {
-										ctx := g.getOperandValue(inst.Operands[0])
-										arg := g.getOperandValue(inst.Operands[1])
-										if !g.declaredVariables[inst.ID] {
-											g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = %s(%s, %s);\n", varName, cFuncName, ctx, arg))
-											g.declaredVariables[inst.ID] = true
-										} else {
-											g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s);\n", varName, cFuncName, ctx, arg))
-										}
-										g.valueTypes[inst.ID] = inst.Type
-									} else if len(inst.Operands) >= 1 {
-										// Some context functions might only take ctx
-										ctx := g.getOperandValue(inst.Operands[0])
-										if !g.declaredVariables[inst.ID] {
-											g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = %s(%s);\n", varName, cFuncName, ctx))
-											g.declaredVariables[inst.ID] = true
-										} else {
-											g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-										}
-										g.valueTypes[inst.ID] = inst.Type
-									}
-								} else {
-									// inst.ID is InvalidValue, but we still need to assign the return value
-									// This can happen if the MIR doesn't assign the result but it's used in a return
-									// Generate a temporary variable name based on the instruction index or use a default
-									// For now, just call without assignment - this is a MIR builder issue
-									if len(inst.Operands) >= 2 {
-										ctx := g.getOperandValue(inst.Operands[0])
-										arg := g.getOperandValue(inst.Operands[1])
-										g.output.WriteString(fmt.Sprintf("  %s(%s, %s);\n", cFuncName, ctx, arg))
-									} else if len(inst.Operands) >= 1 {
-										ctx := g.getOperandValue(inst.Operands[0])
-										g.output.WriteString(fmt.Sprintf("  %s(%s);\n", cFuncName, ctx))
-									}
-								}
-							} else if isWebContextParamFunc && len(inst.Operands) >= 2 {
-								// omni_context_param returns const char* - declare inline if not already declared
-								ctx := g.getOperandValue(inst.Operands[0])
-								name := g.getOperandValue(inst.Operands[1])
-								if !g.declaredVariables[inst.ID] {
-									g.output.WriteString(fmt.Sprintf("  const char* %s = %s(%s, %s);\n", varName, cFuncName, ctx, name))
-									g.declaredVariables[inst.ID] = true
-								} else {
-									g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s);\n", varName, cFuncName, ctx, name))
-								}
-								g.valueTypes[inst.ID] = inst.Type
-							} else if isWebContextSingleArgStringFunc && len(inst.Operands) >= 1 {
-								ctx := g.getOperandValue(inst.Operands[0])
-								if !g.declaredVariables[inst.ID] {
-									g.output.WriteString(fmt.Sprintf("  const char* %s = %s(%s);\n", varName, cFuncName, ctx))
-									g.declaredVariables[inst.ID] = true
-								} else {
-									g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-								}
-								g.valueTypes[inst.ID] = "const char*"
-							} else if isWebContextFilesFunc && len(inst.Operands) >= 1 {
-								ctx := g.getOperandValue(inst.Operands[0])
-								returnType := "omni_array_t*"
-								if cFuncName == "omni_context_body_form" {
-									returnType = "omni_map_t*"
-								}
-								if !g.declaredVariables[inst.ID] {
-									g.output.WriteString(fmt.Sprintf("  %s %s = %s(%s);\n", returnType, varName, cFuncName, ctx))
-									g.declaredVariables[inst.ID] = true
-								} else {
-									g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-								}
-								g.valueTypes[inst.ID] = returnType
-							} else if isWebContextBodyFunc && len(inst.Operands) >= 1 {
-								// omni_context_body_json returns void* - declare inline if not already declared
-								ctx := g.getOperandValue(inst.Operands[0])
-								if !g.declaredVariables[inst.ID] {
-									g.output.WriteString(fmt.Sprintf("  void* %s = %s(%s);\n", varName, cFuncName, ctx))
-									g.declaredVariables[inst.ID] = true
-								} else {
-									g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
-								}
-								g.valueTypes[inst.ID] = inst.Type
-							} else {
-								// Regular function call - assign to already declared variable
-								// But first check if variable is declared - if not, declare it
-								if !g.declaredVariables[inst.ID] {
-									// Determine the C type for the return value
-									cType := g.mapType(inst.Type)
-									g.output.WriteString(fmt.Sprintf("  %s %s = %s(", cType, varName, cFuncName))
-									g.declaredVariables[inst.ID] = true
-								} else {
-									g.output.WriteString(fmt.Sprintf("  %s = %s(", varName, cFuncName))
-								}
-								// Add arguments
-								for i, arg := range inst.Operands[1:] {
-									if i > 0 {
-										g.output.WriteString(", ")
-									}
-									g.output.WriteString(g.getOperandValue(arg))
-								}
-								g.output.WriteString(");\n")
-								g.valueTypes[inst.ID] = inst.Type
-							}
-							// Track strings that need freeing if this function returns a heap-allocated string
-							if g.isStringReturningFunction(funcName) && inst.Type == "string" {
-								g.stringsToFree[inst.ID] = true
-							}
-							// Warn if function is called but doesn't have a runtime implementation
-							if !g.hasRuntimeImplementation(funcName) && g.isStdFunction(funcName) {
-								g.errors = append(g.errors, fmt.Sprintf("WARNING: stdlib function '%s' is called but has no runtime implementation. It will return a default value or do nothing.", funcName))
-							}
-						}
-					}
-				}
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n", varName, call))
+			g.valueTypes[inst.ID] = inst.Type
+			switch {
+			case inst.Type == "Promise<string>":
+				g.promisesToFree[inst.ID] = true
+			case inst.Type == "string" && g.isStringReturningFunction(funcName):
+				g.stringsToFree[inst.ID] = true
 			}
 		}
 	case "index":
@@ -2380,37 +1029,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			index := g.getOperandValue(inst.Operands[1])
 			varName := g.getVariableName(inst.ID)
 
-			// Check if target is a map - use type-based detection (more reliable)
-			isMap := false
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if mapType, ok := g.mapTypes[inst.Operands[0].Value]; ok {
-					isMap = strings.HasPrefix(mapType, "map<")
-				} else if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok {
-					isMap = strings.HasPrefix(storedType, "map<")
-				}
-			}
-			// Fallback to legacy name-based detection
-			if !isMap {
-				isMap = g.isMapVariable(target)
-			}
-
-			if isMap {
-				// Map indexing - need to determine key and value types from map type
-				mapType := "map<string,int>" // Default
-				if inst.Operands[0].Kind == mir.OperandValue {
-					if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(storedType, "map<") {
-						mapType = storedType
-					}
-				}
-				// Extract key and value types
-				keyType, valueType := g.extractMapTypes(mapType)
-				getFunc := g.getMapGetFunction(keyType, valueType)
-				if getFunc != "" {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s);\n", varName, getFunc, target, index))
-				} else {
-					g.errors = append(g.errors, fmt.Sprintf("unsupported map get operation for type: %s", mapType))
-					g.output.WriteString(fmt.Sprintf("  // ERROR: Unsupported map get for %s\n", mapType))
-				}
+			if mapType := g.operandType(inst.Operands[0]); strings.HasPrefix(mapType, "map<") {
+				g.emitMapLoad(mapType, varName, target, index)
 			} else {
 				// Array element (bounds-checked, see OMNI_SLICE_AT).
 				ct := g.arrayElemCType(inst.Operands[0], inst.Type)
@@ -2433,892 +1053,42 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			g.valueTypes[inst.ID] = inst.Type
 		}
 	case "map.init":
-		// Handle map initialization
 		varName := g.getVariableName(inst.ID)
-		// Assign to already declared variable
 		g.output.WriteString(fmt.Sprintf("  %s = omni_map_create();\n", varName))
-
-		// First, check if the map has mixed value types by examining all entries
-		// This needs to be done before processing entries so we know to use "any" functions
-		hasMixedValueTypes := false
-		seenValueTypes := make(map[string]bool)
-		// Build instruction map for this function to look up value types
-		// We need to get fn from the context - it's passed to generateBlock
-		// For now, we'll search through all functions in the module
-		instructionMap := make(map[mir.ValueID]*mir.Instruction)
-		if g.module != nil {
-			for _, moduleFn := range g.module.Functions {
-				for _, block := range moduleFn.Blocks {
-					for idx := range block.Instructions {
-						instPtr := &block.Instructions[idx]
-						if instPtr.ID != mir.InvalidValue {
-							instructionMap[instPtr.ID] = instPtr
-						}
-					}
-				}
-			}
-		}
-		for j := 1; j < len(inst.Operands); j += 2 {
-			if j+1 < len(inst.Operands) {
-				var entryValueType string
-				// Try to get type from operand's Type field first
-				if inst.Operands[j+1].Type != "" && inst.Operands[j+1].Type != inferTypePlaceholder {
-					entryValueType = inst.Operands[j+1].Type
-				} else if inst.Operands[j+1].Kind == mir.OperandValue {
-					// Look up the type from valueTypes map
-					if storedType, ok := g.valueTypes[inst.Operands[j+1].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-						entryValueType = storedType
-					} else if valueInst, found := instructionMap[inst.Operands[j+1].Value]; found {
-						// Look up the instruction that produces this value
-						if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-							entryValueType = valueInst.Type
-						} else if valueInst.Op == "const" && len(valueInst.Operands) > 0 {
-							// For const instructions, infer from literal
-							if valueInst.Operands[0].Kind == mir.OperandLiteral {
-								literal := valueInst.Operands[0].Literal
-								if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-									entryValueType = "string"
-								} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-									entryValueType = "int"
-								} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-									entryValueType = "float"
-								}
-							}
-						}
-					}
-				} else if inst.Operands[j+1].Kind == mir.OperandLiteral {
-					// For literals, infer type from the literal value
-					literal := inst.Operands[j+1].Literal
-					if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-						entryValueType = "string"
-					} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-						entryValueType = "int"
-					} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-						entryValueType = "float"
-					}
-				}
-				if entryValueType != "" {
-					if len(seenValueTypes) > 0 && !seenValueTypes[entryValueType] {
-						hasMixedValueTypes = true
-						break
-					}
-					seenValueTypes[entryValueType] = true
-				}
-			}
-		}
-
-		// Process key-value pairs from operands
-		for i := 0; i < len(inst.Operands); i += 2 {
-			if i+1 < len(inst.Operands) {
-				key := g.getOperandValue(inst.Operands[i])
-				value := g.getOperandValue(inst.Operands[i+1])
-
-				// Determine key and value types from the map type
-				// Prefer the type from mapTypes (set by type checker) over inst.Type (from MIR builder)
-				mapType := inst.Type
-				if storedType, ok := g.mapTypes[inst.ID]; ok && storedType != "" {
-					mapType = storedType
-				}
-				// If mapType is still not set or is inferred, try to get it from inst.Type
-				if mapType == "" || mapType == inferTypePlaceholder {
-					mapType = inst.Type
-				}
-				if strings.HasPrefix(mapType, "map<") && strings.HasSuffix(mapType, ">") {
-					inner := mapType[4 : len(mapType)-1] // Remove "map<" and ">"
-					parts := strings.Split(inner, ",")
-					if len(parts) == 2 {
-						keyType := strings.TrimSpace(parts[0])
-						valueType := strings.TrimSpace(parts[1])
-
-						// Get the actual runtime types of the operands
-						// Always determine actual types from operands, not from map type
-						actualKeyType := keyType
-						actualValueType := valueType
-
-						// Determine actual key type from operand
-						if inst.Operands[i].Type != "" && inst.Operands[i].Type != inferTypePlaceholder {
-							actualKeyType = inst.Operands[i].Type
-						} else if inst.Operands[i].Kind == mir.OperandValue {
-							// Look up the type from valueTypes map
-							if storedType, ok := g.valueTypes[inst.Operands[i].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-								actualKeyType = storedType
-							} else if valueInst, found := instructionMap[inst.Operands[i].Value]; found {
-								if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-									actualKeyType = valueInst.Type
-								}
-							}
-						}
-
-						// Determine actual value type from operand (always, not just when valueType is "any")
-						if inst.Operands[i+1].Type != "" && inst.Operands[i+1].Type != inferTypePlaceholder {
-							actualValueType = inst.Operands[i+1].Type
-						} else if inst.Operands[i+1].Kind == mir.OperandValue {
-							// Look up the type from valueTypes map
-							if storedType, ok := g.valueTypes[inst.Operands[i+1].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-								actualValueType = storedType
-							} else if valueInst, found := instructionMap[inst.Operands[i+1].Value]; found {
-								if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-									actualValueType = valueInst.Type
-								} else if valueInst.Op == "const" && len(valueInst.Operands) > 0 {
-									// For const instructions, infer from literal
-									if valueInst.Operands[0].Kind == mir.OperandLiteral {
-										literal := valueInst.Operands[0].Literal
-										if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-											actualValueType = "string"
-										} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-											actualValueType = "int"
-										} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-											actualValueType = "float"
-										}
-									}
-								}
-							}
-						} else if inst.Operands[i+1].Kind == mir.OperandLiteral {
-							// For literals, infer type from the literal value
-							literal := inst.Operands[i+1].Literal
-							if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-								actualValueType = "string"
-							} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-								actualValueType = "int"
-							} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-								actualValueType = "float"
-							}
-						}
-
-						// hasMixedValueTypes is already computed above for all entries
-
-						// Also check if the current value type doesn't match the map's inferred value type
-						// This handles the case where the map type is inferred incorrectly from the first entry
-						// Get the actual type of the current value
-						currentValueType := actualValueType
-						if currentValueType == "" || currentValueType == inferTypePlaceholder {
-							// Try to get from operand
-							if inst.Operands[i+1].Type != "" && inst.Operands[i+1].Type != inferTypePlaceholder {
-								currentValueType = inst.Operands[i+1].Type
-							} else if inst.Operands[i+1].Kind == mir.OperandValue {
-								if storedType, ok := g.valueTypes[inst.Operands[i+1].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-									currentValueType = storedType
-								} else if valueInst, found := instructionMap[inst.Operands[i+1].Value]; found {
-									if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-										currentValueType = valueInst.Type
-									}
-								}
-							}
-						}
-
-						// If the current value type doesn't match the map's value type, we have mixed types
-						// OR if we already detected mixed types, use "any"
-						if !hasMixedValueTypes && valueType != "any" && currentValueType != "" && currentValueType != valueType && currentValueType != inferTypePlaceholder {
-							hasMixedValueTypes = true
-						}
-
-						// Generate appropriate put function call based on types
-						// Use "any" as the value type if the map has mixed value types or if valueType is "any"
-						mapValueType := valueType
-						if hasMixedValueTypes || valueType == "any" {
-							// Use "any" as the value type for the function selection
-							mapValueType = "any"
-						}
-						putFunc := g.getMapPutFunction(keyType, mapValueType)
-						if putFunc != "" {
-							// Check if we need to pass type constants for any types
-							if strings.Contains(putFunc, "_any") || strings.Contains(putFunc, "any_") {
-								// Need to pass type constants
-								if keyType == "any" {
-									keyTypeConst := g.getOmniTypeConstant(actualKeyType)
-									if valueType == "any" {
-										valueTypeConst := g.getOmniTypeConstant(actualValueType)
-										// Both are any: omni_map_put_any_any(map, key, key_type, value, value_type)
-										g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s, %s, %s);\n", putFunc, varName, key, keyTypeConst, value, valueTypeConst))
-									} else {
-										// Key is any, value is not: omni_map_put_any_*(map, key, key_type, value)
-										g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s, %s);\n", putFunc, varName, key, keyTypeConst, value))
-									}
-								} else if valueType == "any" {
-									valueTypeConst := g.getOmniTypeConstant(actualValueType)
-									// Value is any, key is not: omni_map_put_*_any(map, key, value, value_type)
-									g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s, %s);\n", putFunc, varName, key, value, valueTypeConst))
-								}
-							} else {
-								// Standard function call without type constants
-								g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", putFunc, varName, key, value))
-							}
-						} else {
-							// Unsupported type combination - report error
-							g.errors = append(g.errors, fmt.Sprintf("unsupported map type combination: map<%s,%s>", keyType, valueType))
-							g.output.WriteString(fmt.Sprintf("  // ERROR: Unsupported map type %s\n", mapType))
-						}
-					}
-				}
-			}
-		}
-
-		// Mark this variable as a map (legacy tracking by name)
-		g.mapVars[varName] = true
-		// Also track by value ID and type (more reliable)
-		if inst.ID != mir.InvalidValue {
-			g.mapTypes[inst.ID] = inst.Type
+		for i := 0; i+1 < len(inst.Operands); i += 2 {
+			g.emitMapStore(inst.Type, varName, g.getOperandValue(inst.Operands[i]), inst.Operands[i+1])
 		}
 	case "struct.init":
-		if g.isValueStruct(inst.Type) {
-			g.emitValueStructInit(inst)
-			return nil
-		}
-		// Handle struct initialization
-		varName := g.getVariableName(inst.ID)
-		// Assign to already declared variable
-		g.output.WriteString(fmt.Sprintf("  %s = omni_struct_create();\n", varName))
-
-		// Process field-value pairs from operands
-		// Handle different operand formats: [field1Value, field2Value, ...] or [field1Name, field1Value, field2Name, field2Value, ...]
-		if len(inst.Operands) > 0 {
-			// Check if first operand is a field name (literal) or field value
-			if len(inst.Operands) >= 2 && inst.Operands[0].Kind == mir.OperandLiteral {
-				// Named field format: [field1Name, field1Value, field2Name, field2Value, ...]
-				// Skip first operand if it's a struct type (odd number of operands)
-				startIndex := 0
-				if len(inst.Operands)%2 == 1 {
-					startIndex = 1 // First operand is struct type
-				}
-
-				// Process field-value pairs
-				for i := startIndex; i < len(inst.Operands); i += 2 {
-					if i+1 < len(inst.Operands) {
-						fieldName := inst.Operands[i].Literal
-						fieldValueOp := inst.Operands[i+1]
-						fieldValue := g.getOperandValue(fieldValueOp)
-
-						// Determine field type from the value operand type
-						// Priority: 1) operand Type field (set by MIR builder - most reliable), 2) stored valueTypes, 3) lookup from module
-						fieldType := ""
-
-						// First, check the operand's Type field (set by MIR builder via valueOperand)
-						// This is the most reliable source since it's set directly by the MIR builder
-						// The MIR builder sets this in valueOperand(value.ID, value.Type) where value.Type should be "string"
-						if fieldValueOp.Type != "" && fieldValueOp.Type != inferTypePlaceholder && fieldValueOp.Type != "<infer>" {
-							fieldType = fieldValueOp.Type
-							// Store it for future use
-							if fieldValueOp.Kind == mir.OperandValue {
-								g.valueTypes[fieldValueOp.Value] = fieldType
-							}
-						}
-
-						// Also check stored types (should have been set when we pre-populated)
-						if fieldType == "" && fieldValueOp.Kind == mir.OperandValue {
-							if storedType, ok := g.valueTypes[fieldValueOp.Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-								fieldType = storedType
-							}
-						}
-
-						// If still not found, try to look it up from the module's functions
-						// Search in reverse order (most recent functions first) to find the instruction
-						if fieldType == "" && fieldValueOp.Kind == mir.OperandValue && g.module != nil {
-							// Search all functions and blocks to find the instruction that produces this value
-							for i := len(g.module.Functions) - 1; i >= 0; i-- {
-								fn := g.module.Functions[i]
-								for _, block := range fn.Blocks {
-									for _, inst := range block.Instructions {
-										if inst.ID == fieldValueOp.Value {
-											// Found the instruction - use its type
-											// First check the instruction's Type field (most reliable)
-											if inst.Type != "" && inst.Type != inferTypePlaceholder {
-												fieldType = inst.Type
-												g.valueTypes[fieldValueOp.Value] = inst.Type
-												goto foundTypeInLookup
-											} else if inst.Op == "const" && len(inst.Operands) > 0 {
-												// For const instructions, check the operand type or infer from literal
-												if inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-													fieldType = inst.Operands[0].Type
-													g.valueTypes[fieldValueOp.Value] = fieldType
-													goto foundTypeInLookup
-												} else if inst.Operands[0].Kind == mir.OperandLiteral {
-													// Infer type from literal value
-													lit := inst.Operands[0].Literal
-													if strings.HasPrefix(lit, "\"") && strings.HasSuffix(lit, "\"") {
-														fieldType = "string"
-														g.valueTypes[fieldValueOp.Value] = "string"
-													} else if lit == "true" || lit == "false" {
-														fieldType = "bool"
-														g.valueTypes[fieldValueOp.Value] = "bool"
-													} else if strings.Contains(lit, ".") {
-														fieldType = "float"
-														g.valueTypes[fieldValueOp.Value] = "float"
-													} else {
-														fieldType = "int"
-														g.valueTypes[fieldValueOp.Value] = "int"
-													}
-													if fieldType != "" {
-														goto foundTypeInLookup
-													}
-												}
-											}
-										}
-									}
-								}
-							}
-						foundTypeInLookup:
-						}
-
-						// Check if it's a literal operand (string literals)
-						if fieldValueOp.Kind == mir.OperandLiteral {
-							// Check if it's a string literal
-							if strings.HasPrefix(fieldValueOp.Literal, "\"") && strings.HasSuffix(fieldValueOp.Literal, "\"") {
-								fieldType = "string"
-							}
-						}
-
-						// Last resort: if we still don't have a type and it's a value operand,
-						// try to find the const instruction and check its literal or type
-						if (fieldType == "" || fieldType == "<inferred>") && fieldValueOp.Kind == mir.OperandValue && g.module != nil {
-							for _, fn := range g.module.Functions {
-								for _, block := range fn.Blocks {
-									for _, inst := range block.Instructions {
-										if inst.ID == fieldValueOp.Value {
-											// Found the instruction that produces this value
-											// First, always check the instruction's Type field (most reliable)
-											// For const instructions, this should be "string", "int", "bool", etc.
-											// The MIR builder sets inst.Type to "string" for string literals
-											if inst.Type != "" && inst.Type != inferTypePlaceholder {
-												fieldType = inst.Type
-												g.valueTypes[fieldValueOp.Value] = fieldType
-												goto foundType
-											}
-											// If it's a const instruction and Type is not set, check the operand
-											if inst.Op == "const" && len(inst.Operands) > 0 {
-												// Check the operand's type
-												if inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-													fieldType = inst.Operands[0].Type
-													g.valueTypes[fieldValueOp.Value] = fieldType
-													goto foundType
-												} else if inst.Operands[0].Kind == mir.OperandLiteral {
-													// Infer from literal value - this is the fallback
-													lit := inst.Operands[0].Literal
-													if strings.HasPrefix(lit, "\"") && strings.HasSuffix(lit, "\"") {
-														fieldType = "string"
-														g.valueTypes[fieldValueOp.Value] = "string"
-													} else if lit == "true" || lit == "false" {
-														fieldType = "bool"
-														g.valueTypes[fieldValueOp.Value] = "bool"
-													} else if strings.Contains(lit, ".") {
-														fieldType = "float"
-														g.valueTypes[fieldValueOp.Value] = "float"
-													} else {
-														fieldType = "int"
-														g.valueTypes[fieldValueOp.Value] = "int"
-													}
-													goto foundType
-												}
-											} else if inst.Type != "" && inst.Type != inferTypePlaceholder {
-												// For non-const instructions, use the instruction's type
-												fieldType = inst.Type
-												g.valueTypes[fieldValueOp.Value] = fieldType
-												goto foundType
-											}
-										}
-									}
-								}
-							}
-						foundType:
-						}
-
-						// Before defaulting to int, do one final check - maybe the type wasn't found
-						// but we can still infer it from the const instruction's literal
-						if (fieldType == "" || fieldType == "<inferred>") && fieldValueOp.Kind == mir.OperandValue && g.module != nil {
-							// Try one more time to find the const instruction and check its literal
-							for _, fn := range g.module.Functions {
-								for _, block := range fn.Blocks {
-									for _, inst := range block.Instructions {
-										if inst.ID == fieldValueOp.Value && inst.Op == "const" && len(inst.Operands) > 0 {
-											if inst.Operands[0].Kind == mir.OperandLiteral {
-												lit := inst.Operands[0].Literal
-												if strings.HasPrefix(lit, "\"") && strings.HasSuffix(lit, "\"") {
-													fieldType = "string"
-													g.valueTypes[fieldValueOp.Value] = "string"
-													goto finalTypeFound
-												} else if lit == "true" || lit == "false" {
-													fieldType = "bool"
-													g.valueTypes[fieldValueOp.Value] = "bool"
-													goto finalTypeFound
-												} else if strings.Contains(lit, ".") {
-													fieldType = "float"
-													g.valueTypes[fieldValueOp.Value] = "float"
-													goto finalTypeFound
-												} else {
-													// For numeric literals, default to int
-													fieldType = "int"
-													g.valueTypes[fieldValueOp.Value] = "int"
-													goto finalTypeFound
-												}
-											}
-										}
-									}
-								}
-							}
-						finalTypeFound:
-						}
-
-						// Default to int if still no type, but warn about it
-						if fieldType == "" || fieldType == "<inferred>" {
-							g.errors = append(g.errors, fmt.Sprintf("could not infer type for struct field '%s' in struct.init, defaulting to int (this may cause incorrect behavior)", fieldName))
-							fieldType = "int"
-						}
-
-						// Use appropriate setter based on field type
-						switch fieldType {
-						case "string":
-							// If the field value is a literal string, use it directly
-							// Otherwise, use the variable name
-							actualValue := fieldValue
-							if fieldValueOp.Kind == mir.OperandLiteral && strings.HasPrefix(fieldValueOp.Literal, "\"") && strings.HasSuffix(fieldValueOp.Literal, "\"") {
-								actualValue = fieldValueOp.Literal
-							}
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, actualValue))
-						case "float", "double":
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						case "bool":
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						default:
-							// Check for complex types
-							if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-								// Arrays are stored as a boxed omni_slice_t header.
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else if strings.HasPrefix(fieldType, "map<") {
-								// Map type
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_map_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else if fieldType == "null" || fieldValue == "NULL" || fieldValue == "nil" || (fieldValueOp.Kind == mir.OperandLiteral && fieldValueOp.Literal == "nil") {
-								// Null/nil value
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_null_field(%s, \"%s\");\n", varName, fieldName))
-							} else if !g.isPrimitiveType(fieldType) && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-								// Struct type (not a primitive, not an array, not a map, not a function)
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_struct_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else if !g.isPrimitiveType(fieldType) {
-								// Unknown complex type - try to handle as struct
-								g.output.WriteString(fmt.Sprintf("  // WARNING: Unknown complex type %s for field %s, treating as struct\n", fieldType, fieldName))
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_struct_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							} else {
-								// Default to int for unknown primitive types
-								g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-							}
-						}
-					}
-				}
-			} else {
-				// Positional field format: [field1Value, field2Value, ...]
-				// We need to know the struct field names and order
-				// For now, we'll use generic field names based on position
-				// This is a limitation - ideally we'd look up the struct definition
-				// but that information isn't easily accessible in the C generator
-				for i, fieldValueOp := range inst.Operands {
-					// Skip first operand if it's the struct type name
-					if i == 0 && fieldValueOp.Kind == mir.OperandLiteral {
-						// This might be the struct type name, skip it
-						continue
-					}
-
-					fieldValue := g.getOperandValue(fieldValueOp)
-					// Determine field type from the value operand
-					fieldType := ""
-					if fieldValueOp.Type != "" && fieldValueOp.Type != inferTypePlaceholder {
-						fieldType = fieldValueOp.Type
-					} else if fieldValueOp.Kind == mir.OperandValue {
-						if storedType, ok := g.valueTypes[fieldValueOp.Value]; ok && storedType != "" {
-							fieldType = storedType
-						}
-					}
-
-					// Default to int if type not found
-					if fieldType == "" {
-						fieldType = "int"
-					}
-
-					// Use generic field name based on position
-					fieldIndex := i
-					if inst.Operands[0].Kind == mir.OperandLiteral {
-						fieldIndex = i - 1 // Adjust if first operand was type name
-					}
-					fieldName := fmt.Sprintf("field%d", fieldIndex)
-
-					// Use appropriate setter based on field type
-					switch fieldType {
-					case "string":
-						actualValue := fieldValue
-						if fieldValueOp.Kind == mir.OperandLiteral && strings.HasPrefix(fieldValueOp.Literal, "\"") && strings.HasSuffix(fieldValueOp.Literal, "\"") {
-							actualValue = fieldValueOp.Literal
-						}
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, actualValue))
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-					default:
-						// Check for complex types
-						if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-							// Arrays are stored as a boxed omni_slice_t header.
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						} else if strings.HasPrefix(fieldType, "map<") {
-							// Map type
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_map_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						} else if fieldType == "null" || fieldValue == "NULL" || fieldValue == "nil" || (fieldValueOp.Kind == mir.OperandLiteral && fieldValueOp.Literal == "nil") {
-							// Null/nil value
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_null_field(%s, \"%s\");\n", varName, fieldName))
-						} else if !g.isPrimitiveType(fieldType) && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-							// Struct type (not a primitive, not an array, not a map, not a function)
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_struct_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						} else {
-							// Default to int for unknown primitive types
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
-						}
-					}
-				}
-			}
-		}
+		g.emitValueStructInit(inst)
 	case "member":
-		if len(inst.Operands) >= 2 && inst.ID != mir.InvalidValue {
-			base := inst.Operands[0]
-			if g.isValueStruct(g.operandType(base)) {
-				g.output.WriteString(fmt.Sprintf("  %s = %s.%s;\n", g.getVariableName(inst.ID), g.getOperandValue(base), inst.Operands[1].Literal))
-				if ft, ok := g.structFieldType(g.operandType(base), inst.Operands[1].Literal); ok {
-					g.valueTypes[inst.ID] = ft
-				}
-				return nil
-			}
-			if _, isArray := arrayElem(inst.Type); isArray {
-				g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_slice_field(%s, \"%s\");\n", g.getVariableName(inst.ID), g.getOperandValue(base), inst.Operands[1].Literal))
-				return nil
-			}
+		base, field := inst.Operands[0], inst.Operands[1].Literal
+		ft, ok := g.structFieldType(g.operandType(base), field)
+		if !ok {
+			return fmt.Errorf("c backend: field %s of a %s, which is not a struct", field, g.operandType(base))
 		}
-		// Handle struct member access
-		if len(inst.Operands) >= 2 {
-			structVar := g.getOperandValue(inst.Operands[0])
-			fieldName := inst.Operands[1].Literal
-			varName := g.getVariableName(inst.ID)
-
-			// Determine field type from instruction type
-			// The type checker should have already substituted type parameters for generic structs
-			// (e.g., Box<int>.value should have inst.Type = "int", not "T")
-			// Special handling for known HTTPResponse fields - use field name to infer type
-			fieldType := inst.Type
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				// Infer from common field names in std structs (HTTPRequest/HTTPResponse/URL/Context)
-				switch fieldName {
-				case "body", "status_text", "method", "url", "path", "host", "scheme", "query", "fragment", "address", "content_type", "name", "filename":
-					fieldType = "string"
-				case "status_code", "port", "socket", "size":
-					fieldType = "int"
-				case "is_ipv4", "is_ipv6":
-					fieldType = "bool"
-				case "request", "response":
-					fieldType = "omni_struct_t*"
-				}
-			}
-
-			// If type is not set or is a placeholder, try to infer it
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				// Try to get the struct type and look up the field
-				if inst.Operands[0].Kind == mir.OperandValue {
-					if structType, ok := g.valueTypes[inst.Operands[0].Value]; ok && structType != "" && structType != inferTypePlaceholder {
-						// Check if this is a generic struct (e.g., "Box<int>")
-						if strings.Contains(structType, "<") && strings.Contains(structType, ">") {
-							// Extract base name and type arguments
-							baseName, typeArgs := g.extractGenericType(structType)
-							if baseName != "" && len(typeArgs) > 0 {
-								// For generic structs, we'd need struct field definitions to do substitution
-								// But the type checker should have already done this, so inst.Type should be set
-								// If it's not, we'll fall back to checking the operand type
-							}
-						}
-					}
-				}
-
-				// Check operand type as fallback
-				if (fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder) && len(inst.Operands) > 0 {
-					if inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-						// This is the struct type, not the field type, but we can use it as a hint
-						// The real field type should come from inst.Type set by the type checker
-					}
-				}
-
-				// Last resort: default to int (but this should rarely happen if type checker is working correctly)
-				if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-					fieldType = "int"
-				}
-			}
-
-			// Ensure we strip any generic syntax that might have leaked through
-			// The type should already be the concrete type (e.g., "int" not "T" or "Box<int>")
-			if strings.Contains(fieldType, "<") {
-				// This shouldn't happen if type checker did its job, but handle it gracefully
-				// Extract the inner type if it's a generic
-				if strings.HasPrefix(fieldType, "array<") || strings.HasPrefix(fieldType, "[]<") {
-					// Field type is an array, keep it as is
-				} else {
-					// Try to extract base type
-					fieldType = strings.TrimSpace(fieldType)
-				}
-			}
-
-			// Special handling for HTTPResponse struct - use direct field access
-			// Check if the struct variable is an HTTPResponse type
-			structType := ""
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok && storedType != "" {
-					structType = storedType
-				}
-			}
-			// Check if this is an HTTPResponse by checking the variable's stored type
-			// HTTP functions return HTTPResponse type, which gets stored in valueTypes
-			isHTTPResponse := strings.Contains(structType, "HTTPResponse")
-
-			// Also check the operand's type field if structType wasn't found
-			if !isHTTPResponse && inst.Operands[0].Type != "" {
-				isHTTPResponse = strings.Contains(inst.Operands[0].Type, "HTTPResponse")
-			}
-
-			// Last resort: only assume HTTPResponse for status_code/status_text fields since
-			// `body` is shared with Context; using ->body on an opaque Context pointer is invalid C.
-			if !isHTTPResponse && (fieldName == "status_code" || fieldName == "status_text") {
-				if inst.Operands[0].Kind == mir.OperandValue && structType == "" {
-					isHTTPResponse = true
-				}
-			}
-
-			if isHTTPResponse {
-				// HTTPResponse is a concrete struct - use direct field access
-				if fieldName == "status_code" {
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = %s->status_code;\n", varName, structVar))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  int32_t %s = %s->status_code;\n", varName, structVar))
-					}
-					g.valueTypes[inst.ID] = "int"
-				} else if fieldName == "body" {
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = %s->body;\n", varName, structVar))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  const char* %s = %s->body;\n", varName, structVar))
-					}
-					g.valueTypes[inst.ID] = "string"
-				} else if fieldName == "status_text" {
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = %s->status_text;\n", varName, structVar))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  const char* %s = %s->status_text;\n", varName, structVar))
-					}
-					g.valueTypes[inst.ID] = "string"
-				} else {
-					// Unknown field - fall back to generic accessor (shouldn't happen)
-					if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field((omni_struct_t*)%s, \"%s\");\n", varName, structVar, fieldName))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field((omni_struct_t*)%s, \"%s\");\n", varName, structVar, fieldName))
-					}
-					g.valueTypes[inst.ID] = "int"
-				}
-			} else if fieldName == "body" || fieldName == "status_text" {
-				// Generic struct with body/status_text fields - use generic getter
-				if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  const char* %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				}
-				g.valueTypes[inst.ID] = "string"
-			} else if fieldName == "status_code" {
-				// Generic struct with status_code field - use generic getter
-				if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				} else {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-				}
-				g.valueTypes[inst.ID] = "int"
-			} else if _, alreadyDeclared := g.declaredVariables[inst.ID]; alreadyDeclared {
-				// Variable already declared at top - just assign
-				if fieldName == "body" || fieldName == "status_text" {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "string"
-				} else if fieldName == "status_code" {
-					g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "int"
-				} else {
-					// Use appropriate getter based on field type
-					switch fieldType {
-					case "string":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "string"
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_float_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = fieldType
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_bool_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "bool"
-					case "omni_struct_t*":
-						g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "omni_struct_t*"
-					default:
-						if !g.isPrimitiveType(fieldType) && fieldType != "" && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-							g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "omni_struct_t*"
-						} else {
-							g.output.WriteString(fmt.Sprintf("  %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "int"
-						}
-					}
-				}
-			} else {
-				// Variable not declared - declare inline
-				if fieldName == "body" || fieldName == "status_text" {
-					g.output.WriteString(fmt.Sprintf("  const char* %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "string"
-				} else if fieldName == "status_code" {
-					g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-					g.valueTypes[inst.ID] = "int"
-				} else {
-					// Use appropriate getter based on field type
-					switch fieldType {
-					case "string":
-						g.output.WriteString(fmt.Sprintf("  const char* %s = omni_struct_get_string_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "string"
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  double %s = omni_struct_get_float_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = fieldType
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_bool_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "bool"
-					case "omni_struct_t*":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-						g.valueTypes[inst.ID] = "omni_struct_t*"
-					default:
-						if !g.isPrimitiveType(fieldType) && fieldType != "" && !strings.Contains(fieldType, "<") && !strings.Contains(fieldType, "(") {
-							g.output.WriteString(fmt.Sprintf("  omni_struct_t* %s = omni_struct_get_struct_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "omni_struct_t*"
-						} else {
-							g.output.WriteString(fmt.Sprintf("  int32_t %s = omni_struct_get_int_field(%s, \"%s\");\n", varName, structVar, fieldName))
-							g.valueTypes[inst.ID] = "int"
-						}
-					}
-				}
-			}
-		}
+		g.output.WriteString(fmt.Sprintf("  %s = %s.%s;\n", g.getVariableName(inst.ID), g.getOperandValue(base), cField(field)))
+		g.valueTypes[inst.ID] = ft
 	case "index.assign":
-		// Handle array element assignment: arr[i] = value.
-		// For map element assignment use the map_set_* runtime helpers; for
-		// arrays use a plain C subscript assignment (bounds checking is the
-		// caller's responsibility).
 		if len(inst.Operands) >= 3 {
 			target := g.getOperandValue(inst.Operands[0])
 			index := g.getOperandValue(inst.Operands[1])
-			value := g.getOperandValue(inst.Operands[2])
-			isMap := false
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if mt, ok := g.mapTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(mt, "map<") {
-					isMap = true
-				} else if st, ok := g.valueTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(st, "map<") {
-					isMap = true
-				}
-			}
-			if isMap {
-				mapType := "map<string,int>"
-				if st, ok := g.valueTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(st, "map<") {
-					mapType = st
-				}
-				keyType, valueType := g.extractMapTypes(mapType)
-				setFn := g.getMapSetFunction(keyType, valueType)
-				if setFn != "" {
-					g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", setFn, target, index, value))
-				}
+			if mapType := g.operandType(inst.Operands[0]); strings.HasPrefix(mapType, "map<") {
+				g.emitMapStore(mapType, target, index, inst.Operands[2])
 			} else {
 				ct := g.arrayElemCType(inst.Operands[0], g.operandType(inst.Operands[2]))
-				g.output.WriteString(fmt.Sprintf("  OMNI_SLICE_AT(%s, %s, %s) = %s;\n", ct, target, index, value))
+				g.output.WriteString(fmt.Sprintf("  OMNI_SLICE_AT(%s, %s, %s) = %s;\n", ct, target, index, g.getOperandValue(inst.Operands[2])))
 			}
 		}
 	case "member.assign":
-		if len(inst.Operands) >= 3 && g.isValueStruct(g.operandType(inst.Operands[0])) {
-			// The operand holds a struct value: update that copy only.
-			value := g.getOperandValue(inst.Operands[2])
-			g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", g.getOperandValue(inst.Operands[0]), inst.Operands[1].Literal, value))
-			if inst.ID != mir.InvalidValue {
-				g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), value))
-			}
-			return nil
+		base, field := inst.Operands[0], inst.Operands[1].Literal
+		if _, ok := g.structFieldType(g.operandType(base), field); !ok {
+			return fmt.Errorf("c backend: field %s of a %s, which is not a struct", field, g.operandType(base))
 		}
-		if len(inst.Operands) >= 3 && g.isArrayOperand(inst.Operands[2]) {
-			g.output.WriteString(fmt.Sprintf("  omni_struct_set_slice_field(%s, \"%s\", %s);\n",
-				g.getOperandValue(inst.Operands[0]), inst.Operands[1].Literal, g.getOperandValue(inst.Operands[2])))
-			return nil
-		}
-		// Handle struct field assignment: obj.field = value
-		if len(inst.Operands) >= 3 {
-			structVar := g.getOperandValue(inst.Operands[0])
-			fieldName := inst.Operands[1].Literal
-			fieldValue := g.getOperandValue(inst.Operands[2])
-
-			// Determine field type from instruction type or operand type
-			fieldType := inst.Type
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				if inst.Operands[2].Type != "" && inst.Operands[2].Type != inferTypePlaceholder {
-					fieldType = inst.Operands[2].Type
-				} else if inst.Operands[2].Kind == mir.OperandValue {
-					if storedType, ok := g.valueTypes[inst.Operands[2].Value]; ok && storedType != "" {
-						fieldType = storedType
-					}
-				}
-			}
-
-			// Default to int if type not found
-			if fieldType == "" || fieldType == "<inferred>" || fieldType == inferTypePlaceholder {
-				fieldType = "int"
-			}
-
-			// Special handling for HTTPResponse struct - use direct field access
-			structType := ""
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok && storedType != "" {
-					structType = storedType
-				}
-			}
-			isHTTPResponse := strings.Contains(structType, "HTTPResponse")
-			if !isHTTPResponse && inst.Operands[0].Type != "" {
-				isHTTPResponse = strings.Contains(inst.Operands[0].Type, "HTTPResponse")
-			}
-
-			// Use direct field assignment for HTTPResponse
-			if isHTTPResponse {
-				if fieldName == "status_code" {
-					g.output.WriteString(fmt.Sprintf("  %s->status_code = %s;\n", structVar, fieldValue))
-				} else if fieldName == "body" {
-					g.output.WriteString(fmt.Sprintf("  %s->body = %s;\n", structVar, fieldValue))
-				} else if fieldName == "status_text" {
-					g.output.WriteString(fmt.Sprintf("  %s->status_text = %s;\n", structVar, fieldValue))
-				} else {
-					// Unknown field - fall back to generic setter
-					switch fieldType {
-					case "string":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					case "float", "double":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					case "bool":
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					default:
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field((omni_struct_t*)%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					}
-				}
-			} else {
-				// Generic struct - use generic setters
-				switch fieldType {
-				case "string":
-					// Handle string literals specially
-					if inst.Operands[2].Kind == mir.OperandLiteral && strings.HasPrefix(inst.Operands[2].Literal, "\"") && strings.HasSuffix(inst.Operands[2].Literal, "\"") {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", structVar, fieldName, inst.Operands[2].Literal))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-					}
-				case "float", "double":
-					g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-				case "bool":
-					g.output.WriteString(fmt.Sprintf("  omni_struct_set_bool_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-				default:
-					g.output.WriteString(fmt.Sprintf("  omni_struct_set_int_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
-				}
-			}
+		// The operand holds a struct value: update that copy only.
+		value := g.getOperandValue(inst.Operands[2])
+		g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", g.getOperandValue(base), cField(field), value))
+		if inst.ID != mir.InvalidValue {
+			g.output.WriteString(fmt.Sprintf("  %s = %s;\n", g.getVariableName(inst.ID), value))
 		}
 	case "cmp.eq", "cmp.neq", "cmp.lt", "cmp.lte", "cmp.gt", "cmp.gte":
 		// Handle comparison operations
@@ -3344,8 +1114,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 
 			// Struct-vs-struct: compare as pointers (identity). Only fall into the
 			// string-comparison path when at least one operand is actually a string.
-			isLeftStruct := !g.isPrimitiveType(leftType) && !strings.Contains(leftType, "<") && !strings.Contains(leftType, "(") && leftType != "" && leftType != "string" && leftType != "const char*" && leftType != "char*"
-			isRightStruct := !g.isPrimitiveType(rightType) && !strings.Contains(rightType, "<") && !strings.Contains(rightType, "(") && rightType != "" && rightType != "string" && rightType != "const char*" && rightType != "char*"
+			isLeftStruct := !isPrimitiveType(leftType) && !strings.Contains(leftType, "<") && !strings.Contains(leftType, "(") && leftType != "" && leftType != "string" && leftType != "const char*" && leftType != "char*"
+			isRightStruct := !isPrimitiveType(rightType) && !strings.Contains(rightType, "<") && !strings.Contains(rightType, "(") && rightType != "" && rightType != "string" && rightType != "const char*" && rightType != "char*"
 			bothStructs := isLeftStruct && isRightStruct
 
 			// If either operand is a string, use string comparison function
@@ -3438,7 +1208,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			if storedType, ok := g.valueTypes[inst.ID]; ok && storedType != "" {
 				resultType = storedType
 			}
-			isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(")
+			isStruct := !isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(")
 
 			// Store the type for later use
 			if isStruct {
@@ -3990,129 +1760,40 @@ func (g *CGenerator) getOperandValue(op mir.Operand) string {
 	case mir.OperandValue:
 		return g.getVariableName(op.Value)
 	case mir.OperandLiteral:
-		// Convert boolean literals to C format
-		if op.Literal == "true" {
-			return "1"
-		} else if op.Literal == "false" {
-			return "0"
-		} else if strings.HasPrefix(op.Literal, "'") {
-			// char: its code point (a C char constant can't hold non-ASCII)
-			return strconv.Itoa(charCodePoint(op.Literal))
-		}
-		return op.Literal
+		return g.literal(op.Literal)
 	default:
-		return "/* unknown operand */"
+		g.errors = append(g.errors, "an operand is neither a value nor a literal")
+		return "0"
 	}
 }
 
-// convertOperandToString converts an operand to a string representation for string concatenation
-// It generates the necessary conversion code and returns the variable name to use
+// toString names the runtime function that converts a type to a string.
+var toString = map[string]string{
+	"int": "omni_int_to_string", "byte": "omni_int_to_string", "long": "omni_long_to_string",
+	"char": "omni_char_to_string", "bool": "omni_bool_to_string",
+	"float": "omni_float_to_string", "double": "omni_float_to_string",
+}
+
+// convertOperandToString returns a C expression for op converted to a string
+// (docs/spec/semantics.md 5), emitting the conversion first if it needs one.
 func (g *CGenerator) convertOperandToString(op mir.Operand) string {
-	switch op.Kind {
-	case mir.OperandValue:
-		// For SSA values, use the type information from the operand
-		varName := g.getVariableName(op.Value)
-
-		operandType := op.Type
-		// Always check g.valueTypes as it may have more accurate type information
-		if recorded, exists := g.valueTypes[op.Value]; exists && recorded != "" {
-			operandType = recorded
-		}
-		// Fallback to op.Type if g.valueTypes doesn't have it
-		if operandType == "" || operandType == inferTypePlaceholder {
-			operandType = op.Type
-		}
-
-		// Check the operand type and convert if necessary
-		// First check for string types
-		if operandType == "string" || operandType == "const char*" || operandType == "char*" {
-			// Already a string, return as is
-			return varName
-		}
-
-		// Check for struct/pointer types (must check before primitive types)
-		isStructType := strings.Contains(operandType, "struct") ||
-			strings.Contains(operandType, "omni_struct") ||
-			strings.Contains(operandType, "omni_server") ||
-			strings.Contains(operandType, "omni_map") ||
-			strings.Contains(operandType, "omni_array") ||
-			(strings.HasSuffix(operandType, "*") && !g.isPrimitiveType(operandType) && !strings.Contains(operandType, "<") && !strings.Contains(operandType, "(")) ||
-			(!g.isPrimitiveType(operandType) && !strings.Contains(operandType, "<") && !strings.Contains(operandType, "(") && operandType != "" && !strings.Contains(operandType, "int") && !strings.Contains(operandType, "float") && !strings.Contains(operandType, "double") && !strings.Contains(operandType, "bool"))
-
-		if isStructType {
-			// Struct or pointer type - convert pointer to string representation
-			// For now, use a placeholder string since we can't easily convert structs to strings
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = \"<struct>\";\n", tempVar))
-			// Track this temporary string for cleanup (though it's a literal, so no cleanup needed)
-			return tempVar
-		}
-
-		// Check for primitive numeric types
-		if operandType == "long" || operandType == "int64_t" {
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_long_to_string(%s);\n", tempVar, varName))
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "char" {
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_char_to_string(%s);\n", tempVar, varName))
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "int" || operandType == "int32_t" || operandType == "byte" {
-			// Convert int to string - use unique counter to avoid conflicts
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_int_to_string(%s);\n", tempVar, varName))
-			// Track this temporary string for cleanup
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "float" || operandType == "double" {
-			// Convert float to string - use unique counter to avoid conflicts
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_float_to_string(%s);\n", tempVar, varName))
-			// Track this temporary string for cleanup
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "bool" {
-			// Convert bool to string - use unique counter to avoid conflicts
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_bool_to_string(%s);\n", tempVar, varName))
-			// Track this temporary string for cleanup
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "" || operandType == inferTypePlaceholder {
-			// Unknown type - use placeholder for safety
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = \"<unknown>\";\n", tempVar))
-			return tempVar
-		} else {
-			// Unknown type - use placeholder instead of assuming int
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = \"<unknown>\";\n", tempVar))
-			return tempVar
-		}
-
-	case mir.OperandLiteral:
-		// For literals, we need to convert based on the literal type
-		if op.Literal == "true" {
-			return "omni_bool_to_string(1)"
-		} else if op.Literal == "false" {
-			return "omni_bool_to_string(0)"
-		} else if strings.HasPrefix(op.Literal, "\"") && strings.HasSuffix(op.Literal, "\"") {
-			// String literal - return as is
-			return op.Literal
-		} else if op.Type == "char" || strings.HasPrefix(op.Literal, "'") {
-			return fmt.Sprintf("omni_char_to_string(%d)", charCodePoint(op.Literal))
-		} else if g.isFloatType(op.Type) || strings.Contains(op.Literal, ".") {
-			// Float literal - convert to string
-			return fmt.Sprintf("omni_float_to_string(%s)", op.Literal)
-		} else {
-			// Integer literal - convert to string
-			return fmt.Sprintf("omni_int_to_string(%s)", op.Literal)
-		}
-	default:
-		return "/* unknown operand */"
+	typ := g.operandType(op)
+	value := g.getOperandValue(op)
+	if typ == "string" {
+		return value
 	}
+	convert, ok := toString[typ]
+	if !ok {
+		g.errors = append(g.errors, fmt.Sprintf("a value of type %s has no conversion to string", typ))
+		return `""`
+	}
+	if op.Kind == mir.OperandLiteral {
+		return fmt.Sprintf("%s(%s)", convert, value)
+	}
+	tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
+	g.output.WriteString(fmt.Sprintf("  const char* %s = %s(%s);\n", tempVar, convert, value))
+	g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
+	return tempVar
 }
 
 // emitPrint handles std.io.print/println for primitive and convertible types.
@@ -4144,26 +1825,13 @@ func (g *CGenerator) freeTempStringsSince(mark int) {
 	g.tempStringsToFree = g.tempStringsToFree[:mark]
 }
 
-// isMapVariable checks if a variable is a map
-func (g *CGenerator) isMapVariable(varName string) bool {
-	return g.mapVars[varName]
-}
-
 // mapType converts OmniLang types to C types
 func (g *CGenerator) mapType(omniType string) string {
 	// Normalize the type string (trim whitespace)
 	omniType = strings.TrimSpace(omniType)
 
-	// Handle <infer> type - default to int
-	// Also handle "infer" (without brackets) which can come from array element extraction
-	// Check for various forms of infer type
-	if omniType == "<infer>" || omniType == inferTypePlaceholder || omniType == "infer" || omniType == "" ||
-		omniType == "<inferred>" || strings.HasPrefix(omniType, "<infer") {
-		return "int32_t"
-	}
-
 	// Handle function types: (param1, param2) -> returnType
-	if strings.Contains(omniType, ") -> ") {
+	if types.IsFunc(omniType) {
 		return g.mapFunctionType(omniType)
 	}
 
@@ -4192,29 +1860,8 @@ func (g *CGenerator) mapType(omniType string) string {
 		return "omni_map_t*"
 	}
 
-	// Handle struct types: struct<Field1Type,Field2Type,...>
-	if strings.HasPrefix(omniType, "struct<") && strings.HasSuffix(omniType, ">") {
-		return "omni_struct_t*"
-	}
-
-	// Handle special web framework types
-	if omniType == "std.web.Server" || omniType == "Server" {
-		return "omni_server_t*"
-	}
-	if omniType == "std.web.Handler" || omniType == "Handler" {
-		return "void*" // Function pointer
-	}
-	if omniType == "std.web.Middleware" || omniType == "Middleware" {
-		return "void*" // Function pointer
-	}
-	if omniType == "any" {
+	if omniType == "any" || omniType == "null" {
 		return "void*"
-	}
-
-	// Handle named struct types (like Point, User, etc.)
-	// For now, assume any unknown type that's not a primitive is a struct
-	if !g.isPrimitiveType(omniType) && !strings.Contains(omniType, "(") && !strings.Contains(omniType, "<") {
-		return "omni_struct_t*"
 	}
 
 	switch omniType {
@@ -4239,226 +1886,24 @@ func (g *CGenerator) mapType(omniType string) string {
 	case "ptr":
 		return "void*"
 	default:
-		// Check again for infer types that might have been missed
-		if omniType == "<infer>" || omniType == inferTypePlaceholder || omniType == "infer" || omniType == "" ||
-			omniType == "<inferred>" || strings.HasPrefix(omniType, "<infer") {
-			return "int32_t"
-		}
-		// Unknown type - this should not happen in valid programs
-		// Report error instead of silently defaulting to int32_t
 		g.errors = append(g.errors, fmt.Sprintf("unknown type: %s (cannot map to C type)", omniType))
-		return "int32_t" // Temporary fallback to allow compilation to continue
+		return "int32_t"
 	}
 }
 
-// mapFunctionType converts OmniLang function types to C function pointer types
+// mapFunctionType converts an OmniLang function type to a C function pointer
+// type. __typeof__ makes it an ordinary type specifier: T x, T volatile x,
+// (T)x, (T[]){x} and struct fields need no special syntax.
 func (g *CGenerator) mapFunctionType(omniType string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
+	params, result, ok := types.Func(omniType)
+	if !ok {
 		return "void*" // Fallback for malformed function types
 	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
+	cParams := make([]string, len(params))
+	for i, p := range params {
+		cParams[i] = g.mapType(p)
 	}
-
-	// Build C function pointer type: returnType (*)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*)(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// mapFunctionTypeWithName converts OmniLang function types to C function pointer types with parameter name
-func (g *CGenerator) mapFunctionTypeWithName(omniType string, paramName string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
-		return "void* " + paramName // Fallback for malformed function types
-	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function pointer type with name: returnType (*paramName)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*")
-	cType.WriteString(paramName)
-	cType.WriteString(")(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// mapFunctionReturnType converts OmniLang function types to C function pointer return types
-func (g *CGenerator) mapFunctionReturnType(omniType string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
-		return "void*" // Fallback for malformed function types
-	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function pointer return type: returnType (*)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*)(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// generateFunctionPointerReturnType generates C function pointer return type with function name
-func (g *CGenerator) generateFunctionPointerReturnType(omniType string, funcName string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
-		return "void* " + funcName + "(" // Fallback for malformed function types
-	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function pointer return type: returnType (*funcName)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*")
-	cType.WriteString(funcName)
-	cType.WriteString(")(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// generateCompleteFunctionSignature generates complete C function signature with function pointer return type
-func (g *CGenerator) generateCompleteFunctionSignature(returnType string, funcName string, params []mir.Param) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(returnType, ") -> ")
-	if arrowIndex == -1 {
-		return "void* " + funcName + "(" // Fallback for malformed function types
-	}
-
-	paramPart := returnType[1:arrowIndex]                          // Remove opening (
-	funcReturnType := strings.TrimSpace(returnType[arrowIndex+5:]) // After " -> "
-
-	// Parse function pointer parameter types
-	var funcParamTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			funcParamTypes = append(funcParamTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function signature: returnType (*funcName(function_params))(function_pointer_params)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(funcReturnType))
-	cType.WriteString(" (*")
-	cType.WriteString(funcName)
-	cType.WriteString("(")
-
-	// Add function parameters
-	for i, param := range params {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		// Check if this is a function pointer type
-		if strings.Contains(param.Type, ") -> ") {
-			// Generate function pointer parameter with correct C syntax
-			cType.WriteString(g.mapFunctionTypeWithName(param.Type, param.Name))
-		} else {
-			paramType := g.mapType(param.Type)
-			cType.WriteString(fmt.Sprintf("%s %s", paramType, param.Name))
-		}
-	}
-
-	cType.WriteString("))(")
-
-	// Add function pointer parameter types
-	for i, paramType := range funcParamTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
+	return fmt.Sprintf("__typeof__(%s (*)(%s))", g.mapType(result), strings.Join(cParams, ", "))
 }
 
 // mapFunctionName maps OmniLang function names to C function names
@@ -4636,36 +2081,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 	case "std.collections.binary_tree_clear":
 		return "omni_binary_tree_clear"
 	// Network functions
-	case "std.network.ip_parse":
-		return "omni_ip_parse"
-	case "std.network.ip_is_valid":
-		return "omni_ip_is_valid"
-	case "std.network.ip_is_private":
-		return "omni_ip_is_private"
-	case "std.network.ip_is_loopback":
-		return "omni_ip_is_loopback"
-	case "std.network.ip_to_string":
-		return "omni_ip_to_string"
-	case "std.network.url_parse":
-		return "omni_url_parse"
-	case "std.network.url_to_string":
-		return "omni_url_to_string"
-	case "std.network.url_is_valid":
-		return "omni_url_is_valid"
-	case "std.network.dns_lookup":
-		return "omni_dns_lookup"
-	case "std.network.dns_reverse_lookup":
-		return "omni_dns_reverse_lookup"
-	case "std.network.http_get":
-		return "omni_http_get"
-	case "std.network.http_post":
-		return "omni_http_post"
-	case "std.network.http_put":
-		return "omni_http_put"
-	case "std.network.http_delete":
-		return "omni_http_delete"
-	case "std.network.http_request":
-		return "omni_http_request"
 	case "std.network.socket_create":
 		return "omni_socket_create"
 	case "std.network.socket_connect":
@@ -4684,76 +2099,12 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_socket_close"
 	case "std.network.network_is_connected":
 		return "omni_network_is_connected"
-	case "std.network.network_get_local_ip":
-		return "omni_network_get_local_ip"
+	case "std.network._local_ip":
+		return "omni_local_ip"
 	case "std.network.network_ping":
 		return "omni_network_ping"
 
 	// Web framework functions
-	case "std.web.server_create":
-		return "omni_server_create"
-	case "std.web.server_listen":
-		return "omni_server_listen"
-	case "std.web.server_listen_tls":
-		return "omni_server_listen_tls"
-	case "std.web.server_close":
-		return "omni_server_close"
-	case "std.web.server_graceful_shutdown":
-		return "omni_server_graceful_shutdown"
-	case "std.web.context_param":
-		return "omni_context_param"
-	case "std.web.context_query":
-		return "omni_context_query"
-	case "std.web.context_query_all":
-		return "omni_context_query_all"
-	case "std.web.context_header":
-		return "omni_context_header"
-	case "std.web.context_set_header":
-		return "omni_context_set_header"
-	case "std.web.context_status":
-		return "omni_context_status"
-	case "std.web.context_html":
-		return "omni_context_html"
-	case "std.web.context_redirect":
-		return "omni_context_redirect"
-	case "std.web.context_cookie":
-		return "omni_context_cookie"
-	case "std.web.context_get_cookie":
-		return "omni_context_get_cookie"
-	case "std.web.context_body":
-		return "omni_context_body"
-	case "std.web.context_set_state":
-		return "omni_context_set_state"
-	case "std.web.context_get_state":
-		return "omni_context_get_state"
-	case "std.web.context_file":
-		return "omni_context_file"
-	case "std.web.context_body_json":
-		return "omni_context_body_json"
-	case "std.web.context_text":
-		return "omni_context_text"
-	case "std.web.context_json":
-		return "omni_context_json"
-	case "std.web.server_get":
-		return "omni_server_get"
-	case "std.web.server_post":
-		return "omni_server_post"
-	case "std.web.server_put":
-		return "omni_server_put"
-	case "std.web.server_delete":
-		return "omni_server_delete"
-	case "std.web.context_body_form":
-		return "omni_context_body_form"
-	case "std.web.context_files":
-		return "omni_context_files"
-	case "std.web.server_websocket":
-		return "omni_server_websocket"
-	case "std.web.websocket_send":
-		return "omni_websocket_send"
-	case "std.web.websocket_receive":
-		return "omni_websocket_receive"
-	case "std.web.websocket_close":
-		return "omni_websocket_close"
 	case "std.web.validate_string":
 		return "omni_validate_string"
 	case "std.web.validate_int":
@@ -4766,116 +2117,8 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_sanitize_html"
 	case "std.web.sanitize_sql":
 		return "omni_sanitize_sql"
-	case "std.web.server_patch":
-		return "omni_server_patch"
-	case "std.web.server_all":
-		return "omni_server_all"
-	case "std.web.server_route":
-		return "omni_server_route"
-	case "std.web.server_group":
-		return "omni_server_group"
-	case "std.web.server_use":
-		return "omni_server_use"
-	case "std.web.server_use_before":
-		return "omni_server_use_before"
-	case "std.web.server_use_after":
-		return "omni_server_use_after"
-	case "std.web.group_get":
-		return "omni_group_get"
-	case "std.web.group_post":
-		return "omni_group_post"
-	case "std.web.group_use":
-		return "omni_group_use"
-	case "std.web.middleware_logger":
-		return "omni_middleware_logger"
-	case "std.web.middleware_cors":
-		return "omni_middleware_cors"
-	case "std.web.middleware_json_parser":
-		return "omni_middleware_json_parser"
-	case "std.web.middleware_form_parser":
-		return "omni_middleware_form_parser"
-	case "std.web.middleware_multipart_parser_impl":
-		return "omni_middleware_multipart_parser_impl"
-	case "std.web.middleware_multipart_parser":
-		return "omni_middleware_multipart_parser"
-	case "std.web.middleware_static_impl":
-		return "omni_middleware_static_impl"
-	case "std.web.middleware_static":
-		return "omni_middleware_static"
-	case "std.web.template_render":
-		return "omni_template_render"
 	case "std.web.template_load":
 		return "omni_template_load"
-	case "std.web.template_cache_enable":
-		return "omni_template_cache_enable"
-	case "std.web.test_client_create":
-		return "omni_test_client_create"
-	case "std.web.test_client_get":
-		return "omni_test_client_get"
-	case "std.web.test_client_post":
-		return "omni_test_client_post"
-	case "std.web.test_response_status":
-		return "omni_test_response_status"
-	case "std.web.test_response_body":
-		return "omni_test_response_body"
-	case "std.web.test_response_headers":
-		return "omni_test_response_headers"
-	case "std.web.test_response_json":
-		return "omni_test_response_json"
-	case "std.web.omni_http_parse_request":
-		return "omni_http_parse_request"
-	case "std.web.omni_http_build_response":
-		return "omni_http_build_response"
-	case "std.web.omni_http_parse_query":
-		return "omni_http_parse_query"
-	case "std.web.omni_http_match_path":
-		return "omni_http_match_path"
-	case "std.web.omni_json_parse":
-		return "omni_json_parse"
-	case "std.web.omni_json_stringify":
-		return "omni_json_stringify"
-	case "std.web.omni_http_parse_form_urlencoded":
-		return "omni_http_parse_form_urlencoded"
-	case "std.web.omni_http_parse_multipart":
-		return "omni_http_parse_multipart"
-	case "std.web.omni_file_upload_save":
-		return "omni_file_upload_save"
-	case "std.web.omni_file_upload_validate":
-		return "omni_file_upload_validate"
-	case "std.web.omni_file_read_binary":
-		return "omni_file_read_binary"
-	case "std.web.omni_file_get_mime_type":
-		return "omni_file_get_mime_type"
-	case "std.web.omni_file_get_size":
-		return "omni_file_get_size"
-	case "std.web.omni_http_compress_gzip":
-		return "omni_http_compress_gzip"
-	case "std.web.omni_http_decompress_gzip":
-		return "omni_http_decompress_gzip"
-	case "std.web.omni_websocket_handshake":
-		return "omni_websocket_handshake"
-	case "std.web.omni_websocket_frame_create":
-		return "omni_websocket_frame_create"
-	case "std.web.omni_websocket_frame_parse":
-		return "omni_websocket_frame_parse"
-	case "std.web.omni_server_connection_pool_create":
-		return "omni_server_connection_pool_create"
-	case "std.web.omni_server_connection_pool_acquire":
-		return "omni_server_connection_pool_acquire"
-	case "std.web.omni_server_connection_pool_release":
-		return "omni_server_connection_pool_release"
-	case "std.web.omni_server_thread_pool_create":
-		return "omni_server_thread_pool_create"
-	case "std.web.omni_server_thread_pool_submit":
-		return "omni_server_thread_pool_submit"
-	case "std.web.omni_server_set_timeout":
-		return "omni_server_set_timeout"
-	case "std.web.omni_server_set_max_request_size":
-		return "omni_server_set_max_request_size"
-	case "std.web.omni_server_set_max_headers_size":
-		return "omni_server_set_max_headers_size"
-	case "std.web.omni_server_create":
-		return "omni_server_create"
 
 	// IO functions
 	case "std.io.print":
@@ -4970,33 +2213,9 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_is_file"
 	case "std.os.is_dir":
 		return "omni_is_dir"
-	case "std.os.args":
-		return "omni_args_get"
-	case "std.os.args_count":
-		return "omni_args_count"
-	case "std.os.has_flag":
-		return "omni_args_has_flag"
-	case "std.os.get_flag":
-		return "omni_args_get_flag"
-	case "std.os.positional_arg":
-		return "omni_args_positional"
-	case "os.args":
-		return "omni_args_get"
-	case "os.args_count":
-		return "omni_args_count"
-	case "os.has_flag":
-		return "omni_args_has_flag"
-	case "os.get_flag":
-		return "omni_args_get_flag"
-	case "os.positional_arg":
-		return "omni_args_positional"
 	case "std.os.getpid":
 		return "omni_getpid"
 	case "std.os.getppid":
-		return "omni_getppid"
-	case "os.getpid":
-		return "omni_getpid"
-	case "os.getppid":
 		return "omni_getppid"
 	case "std.string.is_alpha":
 		return "omni_string_is_alpha"
@@ -5009,18 +2228,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 	case "std.string.is_upper":
 		return "omni_string_is_upper"
 	case "std.string.is_lower":
-		return "omni_string_is_lower"
-	case "string.is_alpha":
-		return "omni_string_is_alpha"
-	case "string.is_digit":
-		return "omni_string_is_digit"
-	case "string.is_alnum":
-		return "omni_string_is_alnum"
-	case "string.is_ascii":
-		return "omni_string_is_ascii"
-	case "string.is_upper":
-		return "omni_string_is_upper"
-	case "string.is_lower":
 		return "omni_string_is_lower"
 	case "std.string.encode_base64":
 		return "omni_encode_base64"
@@ -5038,22 +2245,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_escape_json"
 	case "std.string.escape_shell":
 		return "omni_escape_shell"
-	case "string.encode_base64":
-		return "omni_encode_base64"
-	case "string.decode_base64":
-		return "omni_decode_base64"
-	case "string.encode_url":
-		return "omni_encode_url"
-	case "string.decode_url":
-		return "omni_decode_url"
-	case "string.escape_html":
-		return "omni_escape_html"
-	case "string.unescape_html":
-		return "omni_unescape_html"
-	case "string.escape_json":
-		return "omni_escape_json"
-	case "string.escape_shell":
-		return "omni_escape_shell"
 	case "std.time.unix_timestamp":
 		return "omni_time_now_unix"
 	case "std.time.unix_nano":
@@ -5065,20 +2256,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 	case "std.time.time_zone_offset":
 		return "omni_time_zone_offset"
 	case "std.time.time_zone_name":
-		return "omni_time_zone_name"
-	case "time.now":
-		return "omni_time_now_unix"
-	case "time.unix_timestamp":
-		return "omni_time_now_unix"
-	case "time.unix_nano":
-		return "omni_time_now_unix_nano"
-	case "time.sleep_seconds":
-		return "omni_time_sleep_seconds"
-	case "time.sleep_milliseconds":
-		return "omni_time_sleep_milliseconds"
-	case "time.time_zone_offset":
-		return "omni_time_zone_offset"
-	case "time.time_zone_name":
 		return "omni_time_zone_name"
 
 	// Utility functions
@@ -5123,19 +2300,15 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_free"
 	case "std.realloc":
 		return "omni_realloc"
-	case "malloc":
+	case "omni.malloc":
 		return "malloc"
-	case "free":
+	case "omni.free":
 		return "free"
-	case "realloc":
-		return "realloc"
 	// File operations
 	case "std.file.open":
 		return "omni_file_open"
 	case "std.file.close":
 		return "omni_file_close"
-	case "std.file.read":
-		return "omni_file_read"
 	case "std.file.write":
 		return "omni_file_write"
 	case "std.file.seek":
@@ -5146,34 +2319,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_file_exists"
 	case "std.file.size":
 		return "omni_file_size"
-	case "file.open":
-		return "omni_file_open"
-	case "file.close":
-		return "omni_file_close"
-	case "file.read":
-		return "omni_file_read"
-	case "file.write":
-		return "omni_file_write"
-	case "file.seek":
-		return "omni_file_seek"
-	case "file.tell":
-		return "omni_file_tell"
-	case "file.exists":
-		return "omni_file_exists"
-	case "file.size":
-		return "omni_file_size"
-	case "test.start":
-		return "omni_test_start"
-	case "test.end":
-		return "omni_test_end"
-	case "assert":
-		return "omni_assert"
-	case "assert.eq":
-		return "omni_assert_eq"
-	case "assert.true":
-		return "omni_assert_true"
-	case "assert.false":
-		return "omni_assert_false"
 
 	default:
 		if g.isUserFunction(funcName) {
@@ -5215,10 +2360,7 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		// I/O functions
 		"std.io.print":     "omni_print_string",
 		"std.io.println":   "omni_println_string",
-		"io.print":         "omni_print_string",
-		"io.println":       "omni_println_string",
 		"std.io.read_line": "omni_read_line",
-		"io.read_line":     "omni_read_line",
 
 		// String functions
 		"std.string.length":        "omni_strlen",
@@ -5235,20 +2377,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.string.to_lower":      "omni_to_lower",
 		"std.string.equals":        "omni_string_equals",
 		"std.string.compare":       "omni_string_compare",
-		"string.length":            "omni_strlen",
-		"string.concat":            "omni_strcat",
-		"string.substring":         "omni_substring",
-		"string.char_at":           "omni_char_at",
-		"string.starts_with":       "omni_starts_with",
-		"string.ends_with":         "omni_ends_with",
-		"string.contains":          "omni_contains",
-		"string.index_of":          "omni_index_of",
-		"string.last_index_of":     "omni_last_index_of",
-		"string.trim":              "omni_trim",
-		"string.to_upper":          "omni_to_upper",
-		"string.to_lower":          "omni_to_lower",
-		"string.equals":            "omni_string_equals",
-		"string.compare":           "omni_string_compare",
 
 		// Array functions
 		"std.array.length": "omni_array_length",
@@ -5283,33 +2411,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.math.tanh":      "omni_tanh",
 		"std.math.cbrt":      "omni_cbrt",
 		"std.math.trunc":     "omni_trunc",
-		"math.abs":           "omni_abs",
-		"math.max":           "omni_max",
-		"math.min":           "omni_min",
-		"math.pow":           "omni_pow",
-		"math.sqrt":          "omni_sqrt",
-		"math.floor":         "omni_floor",
-		"math.ceil":          "omni_ceil",
-		"math.round":         "omni_round",
-		"math.gcd":           "omni_gcd",
-		"math.lcm":           "omni_lcm",
-		"math.factorial":     "omni_factorial",
-		"math.sin":           "omni_sin",
-		"math.cos":           "omni_cos",
-		"math.tan":           "omni_tan",
-		"math.asin":          "omni_asin",
-		"math.acos":          "omni_acos",
-		"math.atan":          "omni_atan",
-		"math.atan2":         "omni_atan2",
-		"math.exp":           "omni_exp",
-		"math.log":           "omni_log",
-		"math.log10":         "omni_log10",
-		"math.log2":          "omni_log2",
-		"math.sinh":          "omni_sinh",
-		"math.cosh":          "omni_cosh",
-		"math.tanh":          "omni_tanh",
-		"math.cbrt":          "omni_cbrt",
-		"math.trunc":         "omni_trunc",
 
 		// Type conversion functions
 		"std.int_to_string":        "omni_int_to_string",
@@ -5330,26 +2431,14 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		// File operations
 		"std.file.open":      "omni_file_open",
 		"std.file.close":     "omni_file_close",
-		"std.file.read":      "omni_file_read",
 		"std.file.write":     "omni_file_write",
 		"std.file.seek":      "omni_file_seek",
 		"std.file.tell":      "omni_file_tell",
 		"std.file.exists":    "omni_file_exists",
 		"std.file.size":      "omni_file_size",
-		"file.open":          "omni_file_open",
-		"file.close":         "omni_file_close",
-		"file.read":          "omni_file_read",
-		"file.write":         "omni_file_write",
-		"file.seek":          "omni_file_seek",
-		"file.tell":          "omni_file_tell",
-		"file.exists":        "omni_file_exists",
-		"file.size":          "omni_file_size",
 		"std.os.read_file":   "omni_read_file",
 		"std.os.write_file":  "omni_write_file",
 		"std.os.append_file": "omni_append_file",
-		"os.read_file":       "omni_read_file",
-		"os.write_file":      "omni_write_file",
-		"os.append_file":     "omni_append_file",
 
 		// System operations
 		"std.os.exit":     "omni_exit",
@@ -5366,20 +2455,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.os.exists":   "omni_exists",
 		"std.os.is_file":  "omni_is_file",
 		"std.os.is_dir":   "omni_is_dir",
-		"os.exit":         "omni_exit",
-		"os.getenv":       "omni_getenv",
-		"os.setenv":       "omni_setenv",
-		"os.unsetenv":     "omni_unsetenv",
-		"os.getcwd":       "omni_getcwd",
-		"os.chdir":        "omni_chdir",
-		"os.mkdir":        "omni_mkdir",
-		"os.rmdir":        "omni_rmdir",
-		"os.remove":       "omni_remove",
-		"os.rename":       "omni_rename",
-		"os.copy":         "omni_copy",
-		"os.exists":       "omni_exists",
-		"os.is_file":      "omni_is_file",
-		"os.is_dir":       "omni_is_dir",
 
 		// Testing functions
 		"std.test.start":   "omni_test_start",
@@ -5387,8 +2462,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.test.summary": "omni_test_summary",
 		"std.assert":       "omni_assert",
 		"std.assert_eq":    "omni_assert_eq_int", // Note: type-specific versions exist
-		"test.start":       "omni_test_start",
-		"test.end":         "omni_test_end",
 
 		// String validation functions
 		"std.string.is_alpha": "omni_string_is_alpha",
@@ -5397,12 +2470,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.string.is_ascii": "omni_string_is_ascii",
 		"std.string.is_upper": "omni_string_is_upper",
 		"std.string.is_lower": "omni_string_is_lower",
-		"string.is_alpha":     "omni_string_is_alpha",
-		"string.is_digit":     "omni_string_is_digit",
-		"string.is_alnum":     "omni_string_is_alnum",
-		"string.is_ascii":     "omni_string_is_ascii",
-		"string.is_upper":     "omni_string_is_upper",
-		"string.is_lower":     "omni_string_is_lower",
 
 		// String encoding/escaping functions
 		"std.string.encode_base64": "omni_encode_base64",
@@ -5413,24 +2480,12 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.string.unescape_html": "omni_unescape_html",
 		"std.string.escape_json":   "omni_escape_json",
 		"std.string.escape_shell":  "omni_escape_shell",
-		"string.encode_base64":     "omni_encode_base64",
-		"string.decode_base64":     "omni_decode_base64",
-		"string.encode_url":        "omni_encode_url",
-		"string.decode_url":        "omni_decode_url",
-		"string.escape_html":       "omni_escape_html",
-		"string.unescape_html":     "omni_unescape_html",
-		"string.escape_json":       "omni_escape_json",
-		"string.escape_shell":      "omni_escape_shell",
 
 		// Regex functions
 		"std.string.matches":          "omni_string_matches",
 		"std.string.find_match":       "omni_string_find_match",
 		"std.string.find_all_matches": "omni_string_find_all_matches",
 		"std.string.replace_regex":    "omni_string_replace_regex",
-		"string.matches":              "omni_string_matches",
-		"string.find_match":           "omni_string_find_match",
-		"string.find_all_matches":     "omni_string_find_all_matches",
-		"string.replace_regex":        "omni_string_replace_regex",
 
 		// Time functions
 		"std.time.unix_timestamp":     "omni_time_now_unix",
@@ -5439,42 +2494,12 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.time.sleep_milliseconds": "omni_time_sleep_milliseconds",
 		"std.time.time_zone_offset":   "omni_time_zone_offset",
 		"std.time.time_zone_name":     "omni_time_zone_name",
-		"std.time.time_to_unix":       "omni_time_to_unix",
-		"std.time.time_to_string":     "omni_time_to_string",
-		"std.time.time_from_string":   "omni_time_from_string",
-		"std.time.time_to_unix_nano":  "omni_time_to_unix_nano",
-		"std.time.duration_to_string": "omni_duration_to_string",
-		"time.now":                    "omni_time_now_unix",
-		"time.unix_timestamp":         "omni_time_now_unix",
-		"time.unix_nano":              "omni_time_now_unix_nano",
-		"time.sleep_seconds":          "omni_time_sleep_seconds",
-		"time.sleep_milliseconds":     "omni_time_sleep_milliseconds",
-		"time.time_zone_offset":       "omni_time_zone_offset",
-		"time.time_zone_name":         "omni_time_zone_name",
-		"time.time_from_unix":         "omni_time_from_unix",
-		"time.time_to_unix":           "omni_time_to_unix",
-		"time.time_to_string":         "omni_time_to_string",
-		"time.time_from_string":       "omni_time_from_string",
-		"time.time_to_unix_nano":      "omni_time_to_unix_nano",
-		"time.duration_to_string":     "omni_duration_to_string",
 
 		// Command-line argument functions
-		"std.os.args":           "omni_args_get",
-		"std.os.args_count":     "omni_args_count",
-		"std.os.has_flag":       "omni_args_has_flag",
-		"std.os.get_flag":       "omni_args_get_flag",
-		"std.os.positional_arg": "omni_args_positional",
-		"os.args":               "omni_args_get",
-		"os.args_count":         "omni_args_count",
-		"os.has_flag":           "omni_args_has_flag",
-		"os.get_flag":           "omni_args_get_flag",
-		"os.positional_arg":     "omni_args_positional",
 
 		// Process ID functions
 		"std.os.getpid":  "omni_getpid",
 		"std.os.getppid": "omni_getppid",
-		"os.getpid":      "omni_getpid",
-		"os.getppid":     "omni_getppid",
 
 		// Collections functions
 		"std.collections.copy":  "omni_map_copy_string_int",
@@ -5532,21 +2557,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.collections.binary_tree_is_empty": "omni_binary_tree_is_empty",
 		"std.collections.binary_tree_clear":    "omni_binary_tree_clear",
 		// Network functions
-		"std.network.ip_parse":             "omni_ip_parse",
-		"std.network.ip_is_valid":          "omni_ip_is_valid",
-		"std.network.ip_is_private":        "omni_ip_is_private",
-		"std.network.ip_is_loopback":       "omni_ip_is_loopback",
-		"std.network.ip_to_string":         "omni_ip_to_string",
-		"std.network.url_parse":            "omni_url_parse",
-		"std.network.url_to_string":        "omni_url_to_string",
-		"std.network.url_is_valid":         "omni_url_is_valid",
-		"std.network.dns_lookup":           "omni_dns_lookup",
-		"std.network.dns_reverse_lookup":   "omni_dns_reverse_lookup",
-		"std.network.http_get":             "omni_http_get",
-		"std.network.http_post":            "omni_http_post",
-		"std.network.http_put":             "omni_http_put",
-		"std.network.http_delete":          "omni_http_delete",
-		"std.network.http_request":         "omni_http_request",
 		"std.network.socket_create":        "omni_socket_create",
 		"std.network.socket_connect":       "omni_socket_connect",
 		"std.network.socket_bind":          "omni_socket_bind",
@@ -5556,104 +2566,17 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.network.socket_receive":       "omni_socket_receive",
 		"std.network.socket_close":         "omni_socket_close",
 		"std.network.network_is_connected": "omni_network_is_connected",
-		"std.network.network_get_local_ip": "omni_network_get_local_ip",
+		"std.network._local_ip":            "omni_local_ip",
 		"std.network.network_ping":         "omni_network_ping",
 
 		// Web framework functions
-		"std.web.server_create":                       "omni_server_create",
-		"std.web.server_listen":                       "omni_server_listen",
-		"std.web.server_listen_tls":                   "omni_server_listen_tls",
-		"std.web.server_close":                        "omni_server_close",
-		"std.web.server_graceful_shutdown":            "omni_server_graceful_shutdown",
-		"std.web.server_get":                          "omni_server_get",
-		"std.web.server_post":                         "omni_server_post",
-		"std.web.server_put":                          "omni_server_put",
-		"std.web.server_delete":                       "omni_server_delete",
-		"std.web.server_patch":                        "omni_server_patch",
-		"std.web.server_all":                          "omni_server_all",
-		"std.web.server_route":                        "omni_server_route",
-		"std.web.server_group":                        "omni_server_group",
-		"std.web.server_use":                          "omni_server_use",
-		"std.web.server_use_before":                   "omni_server_use_before",
-		"std.web.server_use_after":                    "omni_server_use_after",
-		"std.web.group_get":                           "omni_group_get",
-		"std.web.group_post":                          "omni_group_post",
-		"std.web.group_use":                           "omni_group_use",
-		"std.web.context_param":                       "omni_context_param",
-		"std.web.context_query":                       "omni_context_query",
-		"std.web.context_query_all":                   "omni_context_query_all",
-		"std.web.context_header":                      "omni_context_header",
-		"std.web.context_set_header":                  "omni_context_set_header",
-		"std.web.context_status":                      "omni_context_status",
-		"std.web.context_html":                        "omni_context_html",
-		"std.web.context_redirect":                    "omni_context_redirect",
-		"std.web.context_cookie":                      "omni_context_cookie",
-		"std.web.context_get_cookie":                  "omni_context_get_cookie",
-		"std.web.context_body":                        "omni_context_body",
-		"std.web.context_set_state":                   "omni_context_set_state",
-		"std.web.context_get_state":                   "omni_context_get_state",
-		"std.web.context_file":                        "omni_context_file",
-		"std.web.context_body_json":                   "omni_context_body_json",
-		"std.web.context_text":                        "omni_context_text",
-		"std.web.context_json":                        "omni_context_json",
-		"std.web.context_body_form":                   "omni_context_body_form",
-		"std.web.context_files":                       "omni_context_files",
-		"std.web.middleware_logger":                   "omni_middleware_logger",
-		"std.web.middleware_cors":                     "omni_middleware_cors",
-		"std.web.middleware_json_parser":              "omni_middleware_json_parser",
-		"std.web.middleware_form_parser":              "omni_middleware_form_parser",
-		"std.web.middleware_multipart_parser_impl":    "omni_middleware_multipart_parser_impl",
-		"std.web.middleware_multipart_parser":         "omni_middleware_multipart_parser",
-		"std.web.middleware_static_impl":              "omni_middleware_static_impl",
-		"std.web.middleware_static":                   "omni_middleware_static",
-		"std.web.template_render":                     "omni_template_render",
-		"std.web.template_load":                       "omni_template_load",
-		"std.web.template_cache_enable":               "omni_template_cache_enable",
-		"std.web.validate_request":                    "omni_validate_request",
-		"std.web.test_client_create":                  "omni_test_client_create",
-		"std.web.test_client_get":                     "omni_test_client_get",
-		"std.web.test_client_post":                    "omni_test_client_post",
-		"std.web.test_response_status":                "omni_test_response_status",
-		"std.web.test_response_body":                  "omni_test_response_body",
-		"std.web.test_response_headers":               "omni_test_response_headers",
-		"std.web.test_response_json":                  "omni_test_response_json",
-		"std.web.server_websocket":                    "omni_server_websocket",
-		"std.web.websocket_send":                      "omni_websocket_send",
-		"std.web.websocket_receive":                   "omni_websocket_receive",
-		"std.web.websocket_close":                     "omni_websocket_close",
-		"std.web.validate_string":                     "omni_validate_string",
-		"std.web.validate_int":                        "omni_validate_int",
-		"std.web.validate_email":                      "omni_validate_email",
-		"std.web.validate_url":                        "omni_validate_url",
-		"std.web.sanitize_html":                       "omni_sanitize_html",
-		"std.web.sanitize_sql":                        "omni_sanitize_sql",
-		"std.web.omni_http_parse_request":             "omni_http_parse_request",
-		"std.web.omni_http_build_response":            "omni_http_build_response",
-		"std.web.omni_http_parse_query":               "omni_http_parse_query",
-		"std.web.omni_http_match_path":                "omni_http_match_path",
-		"std.web.omni_json_parse":                     "omni_json_parse",
-		"std.web.omni_json_stringify":                 "omni_json_stringify",
-		"std.web.omni_http_parse_form_urlencoded":     "omni_http_parse_form_urlencoded",
-		"std.web.omni_http_parse_multipart":           "omni_http_parse_multipart",
-		"std.web.omni_file_upload_save":               "omni_file_upload_save",
-		"std.web.omni_file_upload_validate":           "omni_file_upload_validate",
-		"std.web.omni_file_read_binary":               "omni_file_read_binary",
-		"std.web.omni_file_get_mime_type":             "omni_file_get_mime_type",
-		"std.web.omni_file_get_size":                  "omni_file_get_size",
-		"std.web.omni_http_compress_gzip":             "omni_http_compress_gzip",
-		"std.web.omni_http_decompress_gzip":           "omni_http_decompress_gzip",
-		"std.web.omni_websocket_handshake":            "omni_websocket_handshake",
-		"std.web.omni_websocket_frame_create":         "omni_websocket_frame_create",
-		"std.web.omni_websocket_frame_parse":          "omni_websocket_frame_parse",
-		"std.web.omni_server_connection_pool_create":  "omni_server_connection_pool_create",
-		"std.web.omni_server_connection_pool_acquire": "omni_server_connection_pool_acquire",
-		"std.web.omni_server_connection_pool_release": "omni_server_connection_pool_release",
-		"std.web.omni_server_thread_pool_create":      "omni_server_thread_pool_create",
-		"std.web.omni_server_thread_pool_submit":      "omni_server_thread_pool_submit",
-		"std.web.omni_server_set_timeout":             "omni_server_set_timeout",
-		"std.web.omni_server_set_max_request_size":    "omni_server_set_max_request_size",
-		"std.web.omni_server_set_max_headers_size":    "omni_server_set_max_headers_size",
-		"std.web.omni_server_create":                  "omni_server_create",
+		"std.web.template_load":   "omni_template_load",
+		"std.web.validate_string": "omni_validate_string",
+		"std.web.validate_int":    "omni_validate_int",
+		"std.web.validate_email":  "omni_validate_email",
+		"std.web.validate_url":    "omni_validate_url",
+		"std.web.sanitize_html":   "omni_sanitize_html",
+		"std.web.sanitize_sql":    "omni_sanitize_sql",
 		// Memory management functions
 		"std.panic":   "omni_panic",
 		"std.malloc":  "omni_malloc",
@@ -5661,18 +2584,8 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.realloc": "omni_realloc",
 	}
 
-	if _, exists := runtimeImplMap[funcName]; exists {
-		return true
-	}
-	// The module loader rewrites imports so a std sub-module like std.web
-	// may end up with a function name like `web.server_create` instead of
-	// `std.web.server_create`. Try the std-prefixed alias too.
-	if !strings.HasPrefix(funcName, "std.") {
-		if _, exists := runtimeImplMap["std."+funcName]; exists {
-			return true
-		}
-	}
-	return false
+	_, exists := runtimeImplMap[funcName]
+	return exists
 }
 
 // isRuntimeProvidedFunction checks if a function is provided by the runtime
@@ -5690,8 +2603,6 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 	runtimeFunctions := map[string]bool{
 		"std.io.print":             true,
 		"std.io.println":           true,
-		"io.print":                 true,
-		"io.println":               true,
 		"std.string.length":        true,
 		"std.string.concat":        true,
 		"std.string.substring":     true,
@@ -5706,20 +2617,6 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.string.to_lower":      true,
 		"std.string.equals":        true,
 		"std.string.compare":       true,
-		"string.length":            true,
-		"string.concat":            true,
-		"string.substring":         true,
-		"string.char_at":           true,
-		"string.starts_with":       true,
-		"string.ends_with":         true,
-		"string.contains":          true,
-		"string.index_of":          true,
-		"string.last_index_of":     true,
-		"string.trim":              true,
-		"string.to_upper":          true,
-		"string.to_lower":          true,
-		"string.equals":            true,
-		"string.compare":           true,
 		"std.math.abs":             true,
 		"std.math.max":             true,
 		"std.math.min":             true,
@@ -5731,34 +2628,11 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.math.gcd":             true,
 		"std.math.lcm":             true,
 		"std.math.factorial":       true,
-		"math.abs":                 true,
-		"math.max":                 true,
-		"math.min":                 true,
-		"math.pow":                 true,
-		"math.sqrt":                true,
-		"math.floor":               true,
-		"math.ceil":                true,
-		"math.round":               true,
-		"math.gcd":                 true,
-		"math.lcm":                 true,
-		"math.factorial":           true,
 		"std.os.exit":              true,
-		"os.exit":                  true,
 		"std.os.read_file":         true,
 		"std.os.write_file":        true,
 		"std.os.append_file":       true,
-		"os.read_file":             true,
-		"os.write_file":            true,
-		"os.append_file":           true,
 		// File operations
-		"file.open":                true,
-		"file.close":               true,
-		"file.read":                true,
-		"file.write":               true,
-		"file.seek":                true,
-		"file.tell":                true,
-		"file.exists":              true,
-		"file.size":                true,
 		"std.int_to_string":        true,
 		"std.string.int_to_string": true,
 		"std.float_to_string":      true,
@@ -5775,8 +2649,6 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.test.end":             true,
 		"std.test.summary":         true,
 		"std.assert":               true,
-		"test.start":               true,
-		"test.end":                 true,
 		// Collections functions
 		"std.collections.copy":                       true,
 		"std.collections.merge":                      true,
@@ -5827,21 +2699,6 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.collections.binary_tree_is_empty":       true,
 		"std.collections.binary_tree_clear":          true,
 		// Network functions
-		"std.network.ip_parse":             true,
-		"std.network.ip_is_valid":          true,
-		"std.network.ip_is_private":        true,
-		"std.network.ip_is_loopback":       true,
-		"std.network.ip_to_string":         true,
-		"std.network.url_parse":            true,
-		"std.network.url_to_string":        true,
-		"std.network.url_is_valid":         true,
-		"std.network.dns_lookup":           true,
-		"std.network.dns_reverse_lookup":   true,
-		"std.network.http_get":             true,
-		"std.network.http_post":            true,
-		"std.network.http_put":             true,
-		"std.network.http_delete":          true,
-		"std.network.http_request":         true,
 		"std.network.socket_create":        true,
 		"std.network.socket_connect":       true,
 		"std.network.socket_bind":          true,
@@ -5851,76 +2708,16 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.network.socket_receive":       true,
 		"std.network.socket_close":         true,
 		"std.network.network_is_connected": true,
-		"std.network.network_get_local_ip": true,
+		"std.network._local_ip":            true,
 		"std.network.network_ping":         true,
 		// Web framework functions
-		"std.web.server_create":                    true,
-		"std.web.server_listen":                    true,
-		"std.web.server_listen_tls":                true,
-		"std.web.server_close":                     true,
-		"std.web.server_graceful_shutdown":         true,
-		"std.web.server_get":                       true,
-		"std.web.server_post":                      true,
-		"std.web.server_put":                       true,
-		"std.web.server_delete":                    true,
-		"std.web.server_patch":                     true,
-		"std.web.server_all":                       true,
-		"std.web.server_route":                     true,
-		"std.web.server_group":                     true,
-		"std.web.server_use":                       true,
-		"std.web.server_use_before":                true,
-		"std.web.server_use_after":                 true,
-		"std.web.group_get":                        true,
-		"std.web.group_post":                       true,
-		"std.web.group_use":                        true,
-		"std.web.context_param":                    true,
-		"std.web.context_query":                    true,
-		"std.web.context_query_all":                true,
-		"std.web.context_header":                   true,
-		"std.web.context_set_header":               true,
-		"std.web.context_status":                   true,
-		"std.web.context_html":                     true,
-		"std.web.context_redirect":                 true,
-		"std.web.context_cookie":                   true,
-		"std.web.context_get_cookie":               true,
-		"std.web.context_body":                     true,
-		"std.web.context_set_state":                true,
-		"std.web.context_get_state":                true,
-		"std.web.context_file":                     true,
-		"std.web.context_body_json":                true,
-		"std.web.context_text":                     true,
-		"std.web.context_json":                     true,
-		"std.web.context_body_form":                true,
-		"std.web.context_files":                    true,
-		"std.web.middleware_logger":                true,
-		"std.web.middleware_cors":                  true,
-		"std.web.middleware_json_parser":           true,
-		"std.web.middleware_form_parser":           true,
-		"std.web.middleware_multipart_parser_impl": true,
-		"std.web.middleware_multipart_parser":      true,
-		"std.web.middleware_static_impl":           true,
-		"std.web.middleware_static":                true,
-		"std.web.template_render":                  true,
-		"std.web.template_load":                    true,
-		"std.web.template_cache_enable":            true,
-		"std.web.validate_request":                 true,
-		"std.web.test_client_create":               true,
-		"std.web.test_client_get":                  true,
-		"std.web.test_client_post":                 true,
-		"std.web.test_response_status":             true,
-		"std.web.test_response_body":               true,
-		"std.web.test_response_headers":            true,
-		"std.web.test_response_json":               true,
-		"std.web.server_websocket":                 true,
-		"std.web.websocket_send":                   true,
-		"std.web.websocket_receive":                true,
-		"std.web.websocket_close":                  true,
-		"std.web.validate_string":                  true,
-		"std.web.validate_int":                     true,
-		"std.web.validate_email":                   true,
-		"std.web.validate_url":                     true,
-		"std.web.sanitize_html":                    true,
-		"std.web.sanitize_sql":                     true,
+		"std.web.template_load":   true,
+		"std.web.validate_string": true,
+		"std.web.validate_int":    true,
+		"std.web.validate_email":  true,
+		"std.web.validate_url":    true,
+		"std.web.sanitize_html":   true,
+		"std.web.sanitize_sql":    true,
 		// Memory management functions
 		"std.panic":   true,
 		"std.malloc":  true,
@@ -5928,38 +2725,16 @@ func (g *CGenerator) isRuntimeProvidedFunction(funcName string) bool {
 		"std.realloc": true,
 	}
 
-	if runtimeFunctions[funcName] {
-		return true
-	}
-	// Allow the same aliasing as hasRuntimeImplementation: if a function is
-	// named without the `std.` prefix (as the module loader sometimes
-	// produces), also match its `std.`-prefixed form.
-	if !strings.HasPrefix(funcName, "std.") && runtimeFunctions["std."+funcName] {
-		return true
-	}
-	return false
+	return runtimeFunctions[funcName]
 }
 
 // isStdFunction checks if a function name looks like a standard library function
 func (g *CGenerator) isStdFunction(funcName string) bool {
-	return strings.HasPrefix(funcName, "std.") ||
-		strings.HasPrefix(funcName, "io.") ||
-		strings.HasPrefix(funcName, "math.") ||
-		strings.HasPrefix(funcName, "string.") ||
-		strings.HasPrefix(funcName, "array.") ||
-		strings.HasPrefix(funcName, "os.") ||
-		strings.HasPrefix(funcName, "collections.") ||
-		strings.HasPrefix(funcName, "file.") ||
-		strings.HasPrefix(funcName, "test.") ||
-		strings.HasPrefix(funcName, "network.")
+	return strings.HasPrefix(funcName, "std.")
 }
-
-// isStringReturningFunction checks if a function returns a heap-allocated string
-// that needs to be freed by the caller
 func (g *CGenerator) isStringReturningFunction(funcName string) bool {
 	stringReturningFunctions := map[string]bool{
 		"std.io.read_line":     true,
-		"io.read_line":         true,
 		"std.string.concat":    true,
 		"std.string.substring": true,
 		"std.string.trim":      true,
@@ -5969,7 +2744,6 @@ func (g *CGenerator) isStringReturningFunction(funcName string) bool {
 		"std.float_to_string":  true,
 		"std.bool_to_string":   true,
 		"std.os.read_file":     true,
-		"os.read_file":         true,
 		"omni_read_line":       true,
 		"omni_strcat":          true,
 		"omni_substring":       true,
@@ -6021,26 +2795,13 @@ func (g *CGenerator) declareVariable(varName string) {
 }
 
 // isPrimitiveType checks if a type is a primitive type
-func (g *CGenerator) isPrimitiveType(omniType string) bool {
+func isPrimitiveType(omniType string) bool {
 	switch omniType {
 	case "int", "long", "byte", "char", "float", "double", "string", "void", "void*", "bool", "ptr":
 		return true
 	default:
 		return false
 	}
-}
-
-// extractMapTypes extracts key and value types from a map type string
-func (g *CGenerator) extractMapTypes(mapType string) (keyType, valueType string) {
-	if !strings.HasPrefix(mapType, "map<") || !strings.HasSuffix(mapType, ">") {
-		return "string", "int" // Default fallback
-	}
-	inner := mapType[4 : len(mapType)-1] // Remove "map<" and ">"
-	parts := strings.Split(inner, ",")
-	if len(parts) == 2 {
-		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-	}
-	return "string", "int" // Default fallback
 }
 
 // getOmniTypeConstant returns the OMNI_TYPE_* constant for a given OmniLang type
@@ -6075,218 +2836,18 @@ func (g *CGenerator) getOmniTypeConstant(omniType string) string {
 	default:
 		// Unknown type - assume struct or other complex type
 		// Check if it's a known struct type
-		if !g.isPrimitiveType(omniType) && !strings.Contains(omniType, "(") && !strings.Contains(omniType, "<") {
+		if !isPrimitiveType(omniType) && !strings.Contains(omniType, "(") && !strings.Contains(omniType, "<") {
 			return "OMNI_TYPE_STRUCT"
 		}
 		return "OMNI_TYPE_ANY" // Fallback
 	}
 }
 
-// getMapPutFunction returns the appropriate map put function name for the given key and value types
-func (g *CGenerator) getMapPutFunction(keyType, valueType string) string {
-	// Normalize types (handle float/double, etc.)
-	if valueType == "float" || valueType == "double" {
-		valueType = "float"
-	}
-	if valueType == "bool" {
-		valueType = "bool"
-	}
-	if keyType == "float" || keyType == "double" {
-		keyType = "float"
-	}
-	if keyType == "bool" {
-		keyType = "bool"
-	}
-
-	// Handle any type combinations
-	if keyType == "any" && valueType == "any" {
-		return "omni_map_put_any_any"
-	}
-	if keyType == "any" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_any_int"
-		case "string":
-			return "omni_map_put_any_string"
-		case "float":
-			return "omni_map_put_any_float"
-		case "bool":
-			return "omni_map_put_any_bool"
-		default:
-			// For other value types with any key, use any_any
-			return "omni_map_put_any_any"
-		}
-	}
-	if valueType == "any" {
-		if keyType == "string" {
-			return "omni_map_put_string_any"
-		} else if keyType == "int" {
-			return "omni_map_put_int_any"
-		} else {
-			// For other key types with any value, use any_any
-			return "omni_map_put_any_any"
-		}
-	}
-
-	// Handle standard type combinations
-	if keyType == "string" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_string_int"
-		case "string":
-			return "omni_map_put_string_string"
-		case "float":
-			return "omni_map_put_string_float"
-		case "bool":
-			return "omni_map_put_string_bool"
-		default:
-			// For complex value types (maps, arrays, structs), use string_any
-			return "omni_map_put_string_any"
-		}
-	} else if keyType == "int" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_int_int"
-		case "string":
-			return "omni_map_put_int_string"
-		case "float":
-			return "omni_map_put_int_float"
-		case "bool":
-			return "omni_map_put_int_bool"
-		default:
-			// For complex value types, use int_any
-			return "omni_map_put_int_any"
-		}
-	} else {
-		// For complex key types (maps, arrays, structs), use any_* functions
-		if valueType == "int" {
-			return "omni_map_put_any_int"
-		} else if valueType == "string" {
-			return "omni_map_put_any_string"
-		} else if valueType == "float" {
-			return "omni_map_put_any_float"
-		} else if valueType == "bool" {
-			return "omni_map_put_any_bool"
-		} else {
-			return "omni_map_put_any_any"
-		}
-	}
-}
-
 // extractGenericType extracts the base name and type arguments from a generic type string
 // e.g., "Box<int>" -> ("Box", ["int"]), "array<string>" -> ("array", ["string"])
 func (g *CGenerator) extractGenericType(typeStr string) (baseName string, typeArgs []string) {
-	if !strings.Contains(typeStr, "<") || !strings.HasSuffix(typeStr, ">") {
-		return typeStr, nil
-	}
-
-	lessPos := strings.Index(typeStr, "<")
-	baseName = typeStr[:lessPos]
-	inner := typeStr[lessPos+1 : len(typeStr)-1] // Remove "<" and ">"
-
-	// Split by comma, but handle nested generics
-	typeArgs = g.splitGenericArgs(inner)
+	baseName, typeArgs, _ = types.Generic(typeStr)
 	return baseName, typeArgs
-}
-
-// splitGenericArgs splits generic arguments by comma, handling nested generics
-func (g *CGenerator) splitGenericArgs(s string) []string {
-	var args []string
-	var current strings.Builder
-	depth := 0
-
-	for _, r := range s {
-		switch r {
-		case '<':
-			depth++
-			current.WriteRune(r)
-		case '>':
-			depth--
-			current.WriteRune(r)
-		case ',':
-			if depth == 0 {
-				args = append(args, strings.TrimSpace(current.String()))
-				current.Reset()
-			} else {
-				current.WriteRune(r)
-			}
-		default:
-			current.WriteRune(r)
-		}
-	}
-
-	if current.Len() > 0 {
-		args = append(args, strings.TrimSpace(current.String()))
-	}
-
-	return args
-}
-
-// getMapSetFunction returns the appropriate map set function name for the given key and value types.
-func (g *CGenerator) getMapSetFunction(keyType, valueType string) string {
-	if valueType == "double" {
-		valueType = "float"
-	}
-	if keyType == "string" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_string_int"
-		case "string":
-			return "omni_map_put_string_string"
-		case "float":
-			return "omni_map_put_string_float"
-		case "bool":
-			return "omni_map_put_string_bool"
-		}
-	} else if keyType == "int" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_int_int"
-		case "string":
-			return "omni_map_put_int_string"
-		case "float":
-			return "omni_map_put_int_float"
-		case "bool":
-			return "omni_map_put_int_bool"
-		}
-	}
-	return ""
-}
-
-// getMapGetFunction returns the appropriate map get function name for the given key and value types
-func (g *CGenerator) getMapGetFunction(keyType, valueType string) string {
-	// Normalize types (handle float/double, etc.)
-	if valueType == "float" || valueType == "double" {
-		valueType = "float"
-	}
-	if valueType == "bool" {
-		valueType = "bool"
-	}
-
-	if keyType == "string" {
-		switch valueType {
-		case "int":
-			return "omni_map_get_string_int"
-		case "string":
-			return "omni_map_get_string_string"
-		case "float":
-			return "omni_map_get_string_float"
-		case "bool":
-			return "omni_map_get_string_bool"
-		}
-	} else if keyType == "int" {
-		switch valueType {
-		case "int":
-			return "omni_map_get_int_int"
-		case "string":
-			return "omni_map_get_int_string"
-		case "float":
-			return "omni_map_get_int_float"
-		case "bool":
-			return "omni_map_get_int_bool"
-		}
-	}
-	return "" // Unsupported combination
 }
 
 // convertLiteralToDecimal converts hex and binary literals to decimal
@@ -6420,31 +2981,31 @@ func floatToIntHelper(cType string) string {
 	return ""
 }
 
-// charCodePoint returns the Unicode code point of a char literal such as 'A'
-// or '\n'. Escapes: \n \t \r \\ \' \" \0 \xHH \uHHHH (see the lexer).
-func charCodePoint(lit string) int {
-	body := strings.TrimSuffix(strings.TrimPrefix(lit, "'"), "'")
-	if !strings.HasPrefix(body, "\\") || len(body) < 2 {
-		for _, r := range body {
-			return int(r)
+// literal returns the C spelling of an OmniLang literal: a bool is 1 or 0, a
+// char its code point (a C char constant can't hold non-ASCII), a string is
+// decoded and quoted again, because C reads some escapes differently.
+func (g *CGenerator) literal(lit string) string {
+	var err error
+	switch {
+	case lit == "true":
+		return "1"
+	case lit == "false":
+		return "0"
+	case strings.HasPrefix(lit, "'"):
+		var c rune
+		if c, err = types.DecodeChar(lit); err == nil {
+			return strconv.Itoa(int(c))
 		}
-		return 0
-	}
-	switch body[1] {
-	case 'n':
-		return '\n'
-	case 't':
-		return '\t'
-	case 'r':
-		return '\r'
-	case '0':
-		return 0
-	case 'x', 'u':
-		if v, err := strconv.ParseUint(body[2:], 16, 32); err == nil {
-			return int(v)
+	case strings.HasPrefix(lit, "\""):
+		var s string
+		if s, err = types.DecodeString(lit); err == nil {
+			return types.CString(s)
 		}
+	default:
+		return lit
 	}
-	return int(body[1])
+	g.errors = append(g.errors, fmt.Sprintf("invalid literal %s: %v", lit, err))
+	return "0"
 }
 
 // globalName is the C symbol of a module-level variable; the omni_g_ prefix is
@@ -6463,8 +3024,8 @@ func (g *CGenerator) writeGlobals() {
 		case gl.Init == "":
 		case gl.Type == "bool":
 			init = map[bool]string{true: "1", false: "0"}[gl.Init == "true"]
-		case gl.Type == "char":
-			init = strconv.Itoa(charCodePoint(gl.Init))
+		case gl.Type == "char" || gl.Type == "string":
+			init = g.literal(gl.Init)
 		case strings.HasPrefix(gl.Type, "*"):
 			// An address: (*T)n.
 			if v, err := strconv.ParseInt(gl.Init, 10, 64); err == nil {
@@ -6500,16 +3061,7 @@ func (g *CGenerator) writeGlobals() {
 }
 
 // arrayElem returns T for the array types "array<T>" and "[]<T>".
-func arrayElem(t string) (string, bool) {
-	t = strings.TrimSpace(t)
-	switch {
-	case strings.HasPrefix(t, "array<") && strings.HasSuffix(t, ">"):
-		return t[6 : len(t)-1], true
-	case strings.HasPrefix(t, "[]<") && strings.HasSuffix(t, ">"):
-		return t[3 : len(t)-1], true
-	}
-	return "", false
-}
+func arrayElem(t string) (string, bool) { return types.ArrayElem(t) }
 
 // elemCType is the C type of an array element of OmniLang type elem.
 func (g *CGenerator) elemCType(elem string) string {
@@ -6534,60 +3086,138 @@ func (g *CGenerator) isArrayOperand(op mir.Operand) bool {
 	return ok
 }
 
-// valueStructCType is the C type of a value struct (ADR-004).
-func valueStructCType(name string) string { return "omni_s_" + name }
-
-// isValueStruct reports whether t names a struct declared by the program that
-// is lowered as a C struct with value semantics (ADR-004). Structs declared by
-// std modules (qualified names; several are backed by runtime handles), generic
-// structs and user structs whose name shadows a std struct keep the legacy
-// omni_struct_t* representation.
-func (g *CGenerator) isValueStruct(t string) bool {
-	if g.valueStructs == nil {
-		g.valueStructs = map[string]*mir.Struct{}
-		if g.module == nil {
-			return false
-		}
-		shadowed := map[string]bool{}
-		for _, st := range g.module.Structs {
-			if i := strings.LastIndex(st.Name, "."); i >= 0 {
-				shadowed[st.Name[i+1:]] = true
-			}
-		}
-		for i := range g.module.Structs {
-			st := &g.module.Structs[i]
-			if strings.Contains(st.Name, ".") || len(st.TypeParams) > 0 || shadowed[st.Name] || legacyStructNames[st.Name] {
-				continue
-			}
-			g.valueStructs[st.Name] = st
+// valueStructCType is the C type of a value struct (ADR-004): omni_s_Point, or
+// omni_g_Box_Lint_J for the instance Box<int> of a generic struct. The mangling
+// is reversible, so two instances never share a name.
+func valueStructCType(name string) string {
+	name = types.Canonical(name)
+	if !strings.ContainsAny(name, "<.") {
+		return "omni_s_" + name
+	}
+	var b strings.Builder
+	b.WriteString("omni_g_")
+	for _, r := range name {
+		switch {
+		case r == '_':
+			b.WriteString("__")
+		case r == '<':
+			b.WriteString("_L")
+		case r == '>':
+			b.WriteString("_J")
+		case r == ',':
+			b.WriteString("_C")
+		case r < 128 && !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'):
+			fmt.Fprintf(&b, "_x%02X", r)
+		default:
+			b.WriteRune(r)
 		}
 	}
-	_, ok := g.valueStructs[strings.TrimSpace(t)]
+	return b.String()
+}
+
+// isValueStruct reports whether t names a struct declared by the program that
+// is lowered as a C struct with value semantics (ADR-004); each instance of a
+// generic struct is one of its own.
+func (g *CGenerator) isValueStruct(t string) bool {
+	if g.valueStructs == nil {
+		g.collectValueStructs()
+	}
+	_, ok := g.valueStructs[types.Canonical(t)]
 	return ok
 }
 
-// legacyStructNames are type names the backend maps to runtime handles.
-var legacyStructNames = map[string]bool{
-	"Server": true, "Handler": true, "Middleware": true, "Context": true,
-	"HTTPResponse": true, "HTTPRequest": true, "IPAddress": true, "URL": true,
+// collectValueStructs finds the value structs of the module: the structs it
+// declares, and the instances of generic structs its types mention.
+func (g *CGenerator) collectValueStructs() {
+	g.valueStructs = map[string]*mir.Struct{}
+	if g.module == nil {
+		return
+	}
+	generic := map[string]*mir.Struct{}
+	for i := range g.module.Structs {
+		st := &g.module.Structs[i]
+		switch {
+		case len(st.TypeParams) > 0:
+			generic[st.Name] = st
+		default:
+			g.valueStructs[st.Name] = st
+		}
+	}
+	if len(generic) == 0 {
+		return
+	}
+
+	// Mentioning an instance mentions the types of its fields.
+	const maxDepth = 64
+	var mention func(t string, depth int)
+	mention = func(t string, depth int) {
+		if !strings.Contains(t, "<") {
+			return
+		}
+		types.Rewrite(t, func(t string) string {
+			base, args, _ := types.Generic(t)
+			st := generic[base]
+			if st == nil || len(args) != len(st.TypeParams) || g.valueStructs[t] != nil {
+				return t
+			}
+			if depth > maxDepth {
+				g.errors = append(g.errors, fmt.Sprintf("generic struct %s contains ever larger instances of itself", base))
+				return t
+			}
+			instance := &mir.Struct{Name: t}
+			g.valueStructs[t] = instance
+			for _, f := range st.Fields {
+				ft := types.Substitute(f.Type, st.TypeParams, args)
+				instance.Fields = append(instance.Fields, mir.StructField{Name: f.Name, Type: ft})
+				if len(g.errors) == 0 {
+					mention(ft, depth+1)
+				}
+			}
+			return t
+		})
+	}
+	for _, st := range g.module.Structs {
+		if len(st.TypeParams) == 0 {
+			for _, f := range st.Fields {
+				mention(f.Type, 0)
+			}
+		}
+	}
+	for _, gl := range g.module.Globals {
+		mention(gl.Type, 0)
+	}
+	for _, fn := range g.module.Functions {
+		mention(fn.ReturnType, 0)
+		for _, p := range fn.Params {
+			mention(p.Type, 0)
+		}
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Instructions {
+				mention(inst.Type, 0)
+				for _, op := range inst.Operands {
+					mention(op.Type, 0)
+				}
+				if inst.Op == "sizeof" && len(inst.Operands) > 0 {
+					mention(inst.Operands[0].Literal, 0)
+				}
+			}
+		}
+	}
 }
 
 // writeStructTypes emits the C definitions of the value structs: typedefs
 // first, then the definitions in dependency order (a struct field of struct
 // type needs the complete type).
 func (g *CGenerator) writeStructTypes() {
-	if g.module == nil {
+	g.isValueStruct("") // collects them
+	if len(g.valueStructs) == 0 {
 		return
 	}
-	var names []string
-	for _, st := range g.module.Structs {
-		if g.isValueStruct(st.Name) {
-			names = append(names, st.Name)
-		}
+	names := make([]string, 0, len(g.valueStructs))
+	for name := range g.valueStructs {
+		names = append(names, name)
 	}
-	if len(names) == 0 {
-		return
-	}
+	sort.Strings(names)
 	for _, n := range names {
 		g.output.WriteString(fmt.Sprintf("typedef struct %s %s;\n", valueStructCType(n), valueStructCType(n)))
 	}
@@ -6602,7 +3232,7 @@ func (g *CGenerator) writeStructTypes() {
 		st := g.valueStructs[name]
 		for _, f := range st.Fields {
 			if g.isValueStruct(f.Type) {
-				emit(f.Type)
+				emit(types.Canonical(f.Type))
 			}
 		}
 		g.output.WriteString(fmt.Sprintf("struct %s {\n", valueStructCType(name)))
@@ -6610,11 +3240,7 @@ func (g *CGenerator) writeStructTypes() {
 			g.output.WriteString("  char _unused;\n")
 		}
 		for _, f := range st.Fields {
-			if strings.Contains(f.Type, ") -> ") {
-				g.output.WriteString("  " + g.mapFunctionTypeWithName(f.Type, f.Name) + ";\n")
-				continue
-			}
-			g.output.WriteString(fmt.Sprintf("  %s %s;\n", g.mapType(f.Type), f.Name))
+			g.output.WriteString(fmt.Sprintf("  %s %s;\n", g.mapType(f.Type), cField(f.Name)))
 		}
 		g.output.WriteString("};\n")
 		visiting[name] = false
@@ -6631,7 +3257,7 @@ func (g *CGenerator) structFieldType(st, field string) (string, bool) {
 	if !g.isValueStruct(st) {
 		return "", false
 	}
-	for _, f := range g.valueStructs[strings.TrimSpace(st)].Fields {
+	for _, f := range g.valueStructs[types.Canonical(st)].Fields {
 		if f.Name == field {
 			return f.Type, true
 		}
@@ -6649,7 +3275,7 @@ func (g *CGenerator) emitValueStructInit(inst *mir.Instruction) {
 		start = 1 // leading struct type name
 	}
 	for i := start; i+1 < len(inst.Operands); i += 2 {
-		g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", varName, inst.Operands[i].Literal, g.getOperandValue(inst.Operands[i+1])))
+		g.output.WriteString(fmt.Sprintf("  %s.%s = %s;\n", varName, cField(inst.Operands[i].Literal), g.getOperandValue(inst.Operands[i+1])))
 	}
 	g.valueTypes[inst.ID] = inst.Type
 }
@@ -6676,7 +3302,7 @@ func (g *CGenerator) generatePointerOp(inst mir.Instruction) {
 	case "ptr.add":
 		g.output.WriteString(fmt.Sprintf("  %s = %s + %s;\n", g.getVariableName(inst.ID), val(0), val(1)))
 	case "ptr.field":
-		g.output.WriteString(fmt.Sprintf("  %s = &%s->%s;\n", g.getVariableName(inst.ID), val(0), inst.Operands[1].Literal))
+		g.output.WriteString(fmt.Sprintf("  %s = &%s->%s;\n", g.getVariableName(inst.ID), val(0), cField(inst.Operands[1].Literal)))
 	case "global.addr":
 		g.output.WriteString(fmt.Sprintf("  %s = &%s;\n", g.getVariableName(inst.ID), globalName(inst.Operands[0].Literal)))
 	case "sizeof":

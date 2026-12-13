@@ -23,7 +23,7 @@ the main modules is in [`docs/api/stdlib/`](../../docs/api/stdlib/).
 | `std.time` | `time/time.omni` | `Time`, `Duration`, timestamps, sleeping, formatting |
 | `std.log` | `log/log.omni` | leveled logging to stderr |
 | `std.network` | `network/network.omni` | IP and URL parsing; HTTP client (VM only); sockets (C only) |
-| `std.web` | `web/web.omni` | HTTP server framework; the server runtime is only available in compiled programs (`web/README.md`) |
+| `std.web` | `web/web.omni` | Types of an HTTP server that does not exist yet; validators and escaping work in compiled programs (`web/README.md`) |
 | `std.test`, `std.testing` | `test/`, `testing/` | test harness used by test programs (both backends) |
 | `std.dev` | `dev/dev.omni` | file-watch helpers |
 

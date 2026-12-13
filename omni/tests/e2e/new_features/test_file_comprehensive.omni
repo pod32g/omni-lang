@@ -1,4 +1,5 @@
 import std.file
+import std.io
 import std.os
 
 func main():int {

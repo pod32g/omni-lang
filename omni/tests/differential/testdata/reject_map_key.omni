@@ -1,0 +1,9 @@
+// A NaN key could never be found again, so floats cannot be keys.
+// error: float cannot be a map key
+import std
+
+func main():int {
+    let m:map<float,int> = {1.5: 1}
+    std.io.println(m[1.5])
+    return 0
+}

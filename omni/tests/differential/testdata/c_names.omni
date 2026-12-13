@@ -1,0 +1,40 @@
+// Names that are keywords, types, macros or functions in C, or that look like
+// the generator's own variables, are ordinary names in OmniLang.
+import std
+struct Msg { body:array<int> status_code:string status_text:int name:long size:float url:bool }
+struct Names { short:int register:string int32_t:int errno:int NULL:int double_:float union:int }
+struct Context { path:int }
+struct Duration { seconds:string }
+struct HTTPResponse { body:int status_code:string }
+enum register_t { volatile extern_ }
+func static(short:int, register:string, errno:int, struct_:int):int { return short + errno + struct_ }
+func printf(a:int):int { return a + 1 }
+func malloc(a:int):int { return a * 2 }
+func signed(auto:int):int {
+    var volatile = auto
+    volatile = volatile + 1
+    return volatile
+}
+func temporaries(v3:int, v4:int):int {
+    let a = v3 + v4
+    let b = a * 2
+    return b + v3
+}
+func main():int {
+    let m = Msg{body: [1, 2], status_code: "ok", status_text: 3, name: 5000000000, size: 1.5, url: true}
+    std.io.println("${len(m.body)} ${m.status_code} ${m.status_text} ${m.name} ${m.size} ${m.url}")
+    var n = Names{short: 1, register: "r", int32_t: 2, errno: 3, NULL: 4, double_: 0.5, union: 6}
+    n.register = "q"
+    n.union = n.union + n.short
+    std.io.println("${n.short} ${n.register} ${n.int32_t} ${n.errno} ${n.NULL} ${n.union}")
+    let c = Context{path: 7}
+    let d = Duration{seconds: "s"}
+    let h = HTTPResponse{body: 8, status_code: "x"}
+    std.io.println("${c.path} ${d.seconds} ${h.body} ${h.status_code}")
+    std.io.println("${static(1, "a", 2, 3)} ${printf(1)} ${malloc(4)} ${signed(5)}")
+    let int32_t = 9
+    let while_ = int32_t + 1
+    std.io.println(while_)
+    std.io.println(temporaries(1, 2))
+    return 0
+}

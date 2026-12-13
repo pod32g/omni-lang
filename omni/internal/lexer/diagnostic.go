@@ -19,6 +19,31 @@ type Diagnostic struct {
 	Category         string
 }
 
+// NewDiagnostic builds a diagnostic for span in the file whose lines are
+// given, quoting the source around it.
+func NewDiagnostic(file string, lines []string, span Span, message, hint string, severity Severity, category string) Diagnostic {
+	if span.Start.Line < 1 || span.Start.Line > len(lines) {
+		span.Start.Line = 1
+		span.Start.Column = 1
+	}
+	lineText := ""
+	if span.Start.Line-1 < len(lines) {
+		lineText = lines[span.Start.Line-1]
+	}
+	context, contextStart := BuildContext(lines, span)
+	return Diagnostic{
+		File:             file,
+		Message:          message,
+		Hint:             hint,
+		Span:             span,
+		Line:             lineText,
+		Context:          context,
+		ContextStartLine: contextStart,
+		Severity:         severity,
+		Category:         category,
+	}
+}
+
 // MaxDiagnostics is how many diagnostics a compiler stage reports before it
 // stops collecting more; this keeps output bounded for garbage input.
 const MaxDiagnostics = 100

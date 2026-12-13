@@ -1,0 +1,20 @@
+// A type alias means the aliased type wherever a type can be written.
+import std
+
+type ID = int
+type Names = array<string>
+type Pair<T> = map<string,T>
+type Op = (ID) -> ID
+
+struct User { id:ID tags:Names scores:Pair<float> next:Op }
+
+func inc(n:ID):ID { return n + 1 }
+func first(xs:Names):string { return xs[0] }
+
+func main():int {
+    let u = User{id: 4, tags: ["a", "b"], scores: {"x": 1.5}, next: inc}
+    let f = u.next
+    let ids:array<ID> = [f(u.id), 6]
+    std.io.println("${u.id} ${first(u.tags)} ${u.scores["x"]} ${ids[0]}")
+    return 0
+}

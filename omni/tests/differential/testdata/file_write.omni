@@ -1,0 +1,11 @@
+// std.file.write never writes more than the string has.
+import std
+func main():int {
+    let p = "omni_diff_file_write.txt"
+    let h = std.file.open(p, "w")
+    std.io.println(std.file.write(h, "abc", 40))
+    std.file.close(h)
+    std.io.println("${std.file.size(p)} [${std.os.read_file(p)}]")
+    std.os.remove(p)
+    return 0
+}

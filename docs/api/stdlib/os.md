@@ -83,6 +83,6 @@ func main():int {
 }
 ```
 
-`get_flag` accepts both `--name=value` and `--name value` forms. `positional_arg` skips entries that begin with `--`. On the VM it also skips the word right after a bare `--flag` (`--loud Cy` has no positional argument); compiled programs treat that word as positional, so put positional arguments before bare flags.
+`get_flag` accepts both `--name=value` and `--name value` forms. The argument after a `--flag` is the value of that flag, unless it starts with `--` too or the flag has an `=`; a flag without a value has the value `"true"`. `positional_arg` counts the arguments that are neither flags nor their values, so with `--loud Cy` there is none: put positional arguments before flags that take no value.
 
-Known difference: in compiled programs `args_count()` currently also counts the program name (it is one more than `len(args())`); on the VM it equals `len(args())`. Use `len(std.os.args())`.
+`args_count()` equals `len(std.os.args())`; neither counts the name of the program.

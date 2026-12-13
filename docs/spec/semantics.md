@@ -42,6 +42,28 @@ both backends see plain `int`.
   rewrites these uses into a call of a generated function
   `__enum_name_<Enum>(v:<Enum>):string`.
 * A local variable with the same name as an enum shadows it.
+* An enum of an imported module `m` is `m.Color`, its members `m.Color.Red`.
+
+## 1b. Modules and names
+
+* `import std` gives the names that start with `std.`, such as
+  `std.io.println` and the type `std.time.Duration`. It gives no short names:
+  `io.println` needs `import std.io`, `sh.println` needs
+  `import std.io as sh`.
+* An import gives a name to a module in the importing file only. What a module
+  imports is not visible to the files that import it.
+* `import a.b` and `import a.b as c` look for `a/b.omni` next to the program
+  first, then in the current directory.
+* One name stands for one module in the whole program: if two files use `m` for
+  different modules, the second import is a compile error. A module known by two
+  names has two sets of types: with `import std.time as t`, `t.Duration` and
+  `std.time.Duration` do not mix. Both rules are limits of how modules are
+  merged today, not design goals (docs/BACKLOG.md).
+* A name in a module means the module's own declaration, never one of the
+  program that imports it. Imported modules are type-checked like the program.
+* Imported modules cannot declare variables (`let`/`var` outside functions).
+* A program may use any name that is not an OmniLang keyword, also those that
+  mean something to C (`register`, `malloc`) or to `std` (a module `math`).
 
 ## 2. Integer arithmetic (`int`, `long`, `byte`)
 
@@ -75,15 +97,21 @@ Implicit conversions:
 * **Integer literals** take the type the context expects (`var x:long = 0`,
   `let b:byte = 200`, `f(0)` for a `long` parameter, `x + 1` with `x:long`).
   They must fit that type (`integer literal 256 overflows byte`). A literal
-  with no expected type is `int`. Hex, binary and octal literals denote bit
+  with no expected type is `int`. Hex and binary literals denote bit
   patterns, so `(int)0xFFFFFFFF == -1`.
 * **No implicit narrowing.** A `float`/`double` value is never implicitly
   converted to an integer; write `(int)x`. Until December 2026 the checker
   accepted `let n:int = std.math.pow(2, 3)` and the backends disagreed (the VM
   stored a float in an `int` variable).
-* `int` → `float` widening of non-literal values is accepted by the checker.
-  Making it an explicit conversion in MIR is in progress, because the C backend
-  currently loses the conversion in some positions.
+* `int` → `float`/`double` widening happens wherever a value is stored:
+  declarations (also in a `for` clause), assignments, arguments, returned
+  values, fields, array elements and map values. The checker inserts the cast,
+  so every backend sees the conversion.
+* Nothing else is implicit. `int` → `long`, `byte` → `int` and `float` →
+  `double` need a cast, and so does a float literal where a `double` is
+  expected (`let d:double = (double)1.5`). The operands of an operator must have
+  the same type: with `i:int` and `f:float`, `i + f` and `i < f` are errors;
+  write `(float)i + f`.
 
 ## 4. Floating point (`float`, `double`)
 
@@ -115,9 +143,14 @@ and string interpolation.
   uses the same algorithm in `vm.FormatFloat` (Go's `strconv.FormatFloat(f,
   'g', p, 64)` uses the same exponent rule as C `%g`).
 
-String literals support the escapes `\n \t \r \\ \" \' \0 \xHH \uHHHH`,
-and both backends decode them. Known C-backend limitations: `\0` ends the
-string early, and C's greedy `\x` parsing misreads `"\x41B"`.
+Values of other types (structs, arrays, maps, functions, pointers) have no
+conversion to string; using one where a string is needed is a compile error.
+
+String literals support the escapes `\n \t \r \\ \" \' \0 \xHH \uHHHH`.
+`\xHH` takes exactly two digits. A string cannot contain the character NUL
+(strings are NUL-terminated for C): `\0`, `\x00` and `\u0000` are compile
+errors in a string literal, and `(char)0` converts to the empty string. A
+`char` and an `array<byte>` can hold a zero.
 
 ## 5a. Arrays and structs (ADR-004)
 
@@ -128,13 +161,22 @@ string early, and C's greedy `\x` parsing misreads `"\x41B"`.
   changes `a[0]`, and a callee can update its argument's elements.
 * Indexing is bounds-checked. `a[i]` with `i < 0` or `i >= len(a)` is a
   runtime panic: `panic: index out of range [i] with length n`.
-* Structs declared by the program are values: assignment, parameter passing
+* Structs, those of std modules too, are values: assignment, parameter passing
   and returns copy them (fields are copied the same way, so an array field
   still shares its elements). `var q = p; q.x = 5` leaves `p` unchanged, and
   a callee's changes to a struct parameter are not visible to the caller.
   The hosted C backend lays them out as C structs (`omni_s_<Name>`, fields in
-  declaration order). Structs declared by std modules (several are runtime
-  handles, e.g. `Server`, `Context`) keep reference semantics for now.
+  declaration order).
+* A struct literal gives every field a value, once. A missing field is a
+  compile error, not a zero.
+* A struct cannot contain itself by value, directly or through other structs;
+  it can hold arrays, maps and pointers of its own type.
+* A generic struct `Box<T>` has one layout per instance: `Box<int>` and
+  `Box<string>` are different types. The type arguments replace the parameters
+  all at once.
+* `for x in xs` iterates over the elements of an array, and over nothing else.
+* An empty literal `[]` or `{}` takes its type from the context
+  (`let a:array<int> = []`). Without one it is a compile error.
 
 ## 5b. Typed pointers
 
@@ -192,6 +234,68 @@ program (C layout, as in §5a) and pointers (`**T`).
 * **Globals of pointer type** take a constant address initialiser:
   `var head:*Node = (*Node)0`, `var uart:*int = (*int)0x09000000`.
 
+## 5c. Maps
+
+* `map<K, V>` holds values of any type `V`. `K` is `string`, `int`, `long`,
+  `byte`, `char`, `bool` or an enum: the types whose equality works for a
+  lookup (a NaN key could never be found again). Any other key type is a
+  compile error, also when type arguments complete the map type.
+* A map is a reference: after `var b = a`, both name the same map.
+* `m[k] = v` adds or replaces an entry. In a literal, the last value of a
+  repeated key wins. `len(m)` is the number of entries.
+* Reading a key that is not there gives the **zero value** of `V` and does not
+  add the key: 0, `false`, `""`, an empty array or map, a struct of zero
+  values. A function type, and a struct that contains one, have no zero value,
+  so there the read is a runtime panic. Use `std.collections.has` to tell a
+  missing key from a zero.
+* `m[k].f = v` on a map of structs stores into the entry; if the key is not
+  there, the entry starts as the zero value. `m[k][j] = v` stores into the array
+  or map that `m[k]` gives; if the key is not there, that is a new empty one that
+  nothing keeps.
+* There is no iteration over a map; iterate over `std.collections.keys(m)`. The
+  order of its result is not specified.
+
+The alternative to the zero value is a panic for every missing key. It finds
+more mistakes, but makes the usual counting loop `m[w] = m[w] + 1` longer.
+
+## 5d. Functions as values
+
+* A function and a lambda are values of a type `(A, B) -> R`. They can be
+  stored in variables, fields, arrays and maps, passed and returned.
+* The parameters of a lambda take their types from the context: the type of the
+  variable, parameter or field that it is stored in, or the call of the variable
+  that it is bound to. Those that the context does not determine are `int`.
+* A lambda bound by `let` may read variables around it. It sees the values that
+  they have **when it is called**.
+* A lambda that captures variables is not a value yet: it can be called through
+  its name, but not stored, passed or returned, and it cannot assign to what it
+  captures. Both are compile errors, because the captured values would be lost.
+  Lambdas that capture nothing have no limits.
+
+## 5e. Equality and order
+
+* `==` and `!=` are defined between two numbers of the same type (an `int`
+  literal takes the type of the other side), two `char`, `bool` or `string`
+  values (strings compare by content), two values of the same enum, and two
+  pointers of the same type. On structs, arrays, maps and functions they are a
+  compile error; compare the parts that matter. The functions of std that
+  compare elements, such as `std.array.contains`, have the same limit.
+* `<`, `<=`, `>` and `>=` are defined on numbers, chars and strings (byte by
+  byte).
+
+## 5f. What only the VM can run
+
+`omnic` reports these with their position; `omnir` runs them:
+
+* calls of generic functions written in OmniLang: those of the program, and
+  those of std that [STDLIB.md](../STDLIB.md) lists as `omnilang` for the VM and
+  `unimplemented` for C (`std.array` and `std.assert` work on both),
+* values of type `any` and of union types (`int | string`), except an immutable
+  variable, which is simply its initial value.
+
+`T?` is accepted on both backends and is represented as `T`. It cannot hold
+`null` yet: that is a compile error everywhere.
+
 ## 6. Program termination
 
 * A program's stdout contains only what the program itself prints.
@@ -211,6 +315,8 @@ program (C layout, as in §5a) and pointers (`**T`).
     `panic: std.string_to_float: invalid float "s"`. Raised when the input is
     not a complete decimal integer in `int` range or a float literal. Leading
     and trailing spaces are not allowed.
+  * `panic: the map has no such key, and its value type has no zero value`
+    (section 5c).
   * `panic: uncaught exception: <message>`. An exception (section 6a) that
     no `catch` handles.
 
@@ -254,11 +360,16 @@ the left operand does not determine the result.
 
 ## 8. Conformance testing
 
-`go test ./tests/differential` (in `omni/`) runs `testdata/*.omni` (with
-`.stdout`/`.stderr` goldens taken from this document) and a curated list of
-existing programs on the VM (MIR -O0 and -O2) and on the C backend (-O0 and
--O2). It also runs
-seeded random programs whose expected output is computed from this document.
+`go test ./tests/differential` (in `omni/`) runs `testdata/*.omni` and the
+programs of several modules in `testdata/*/` (with `.stdout`/`.stderr` goldens
+taken from this document) and a curated list of existing programs on the VM (MIR
+-O0 and -O2) and on the C backend (-O0 and -O2). It also runs
+
+* every type of value in every position that can hold one (`TestTypeMatrix`): each
+  combination must print the right result on all backends or be rejected with a
+  diagnostic at a source position,
+* seeded random programs whose expected output is computed from this document.
+
 Environment variables:
 
 * `OMNI_DIFF_N` (number of random programs, default 50)

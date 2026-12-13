@@ -1,0 +1,9 @@
+Running test: t
+  ASSERTION FAILED: char (expected: 97, actual: 98)
+  ASSERTION FAILED: bool (expected: 1, actual: 0)
+  ASSERTION FAILED: enum (expected: 0, actual: 1)
+  ASSERTION FAILED: byte (expected: 1, actual: 2)
+  ASSERTION FAILED: long (expected: 5000000001, actual: 705032705)
+  ASSERTION FAILED: float (expected: 1.500000, actual: 2.250000)
+  ASSERTION FAILED: string (expected: "x", actual: "y")
+✗ t FAILED

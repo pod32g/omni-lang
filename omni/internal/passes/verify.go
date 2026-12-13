@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 // The MIR verifier. The rules enforced here are documented in
@@ -225,6 +226,10 @@ func validInit(typ, lit string) bool {
 	}
 	if typ == "string" {
 		return len(lit) >= 2 && strings.HasPrefix(lit, `"`) && strings.HasSuffix(lit, `"`)
+	}
+	if typ == "char" {
+		_, err := types.DecodeChar(lit)
+		return err == nil
 	}
 	_, ok := parseConst(typ, lit)
 	return ok

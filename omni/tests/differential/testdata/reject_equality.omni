@@ -1,0 +1,8 @@
+// error: operator == is not defined on P
+import std
+struct P { n:int }
+func main():int {
+    let a = P{n: 1}
+    std.io.println(a == a)
+    return 0
+}

@@ -1,12 +1,14 @@
 package builder
 
 import (
+	"errors"
 	"fmt"
-	"sort"
+	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/omni-lang/omni/internal/ast"
+	"github.com/omni-lang/omni/internal/lexer"
 	"github.com/omni-lang/omni/internal/mir"
 	"github.com/omni-lang/omni/internal/types"
 )
@@ -21,7 +23,9 @@ func BuildModule(mod *ast.Module) (*mir.Module, error) {
 		structFields: make(map[string]map[string]string),
 		structDefs:   make(map[string]mir.Struct),
 	}
+	mb.collectNames(mod)
 	mb.collectEnums(mod)
+	mb.collectAliases(mod)
 	mb.collectFunctionSignatures(mod)
 	mb.collectStructDefinitions(mod)
 	if err := mb.collectGlobals(mod); err != nil {
@@ -66,20 +70,58 @@ type moduleBuilder struct {
 	structFields map[string]map[string]string // struct type name -> field name -> field type
 	structDefs   map[string]mir.Struct        // struct type name -> definition
 	enums        map[string]map[string]int    // enum name -> member -> ordinal
+	aliases      map[string]mir.Struct        // type alias name -> type parameters, and the aliased type as its one field
+	declared     map[string]bool              // the functions and types of the program
+	namespace    string                       // the imported module whose code is being lowered ("std.web"), "" for the program's
+}
+
+// collectNames records what the program and its modules declare.
+func (mb *moduleBuilder) collectNames(mod *ast.Module) {
+	mb.declared = make(map[string]bool)
+	for _, decl := range mod.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			mb.declared[d.Name] = true
+		case *ast.StructDecl:
+			mb.declared[d.Name] = true
+		case *ast.EnumDecl:
+			mb.declared[d.Name] = true
+		case *ast.TypeAliasDecl:
+			mb.declared[d.Name] = true
+		}
+	}
+}
+
+// enter makes names refer to the module that declares name, a function or
+// type: that of std.web.Context is std.web.
+func (mb *moduleBuilder) enter(name string) {
+	mb.namespace = ""
+	if i := strings.LastIndex(name, "."); i > 0 {
+		mb.namespace = name[:i]
+	}
+}
+
+// resolve returns the full name of what the code being lowered calls name. The
+// declarations of an imported module have qualified names, but the module
+// itself uses them unqualified, whatever else goes by that name in the program.
+func (mb *moduleBuilder) resolve(name string) string {
+	if own := mb.namespace + "." + name; mb.namespace != "" && mb.declared[own] {
+		return own
+	}
+	return name
 }
 
 type functionBuilder struct {
-	fn           *mir.Function
-	block        *mir.BasicBlock
-	env          map[string]symbol
-	sigs         map[string]FunctionSignature
-	blocks       int
-	mb           *moduleBuilder // Reference to module builder for lambda collection
-	loopStack    []loopContext  // Stack of loop contexts for break/continue
-	modulePrefix string         // Module prefix for this function (e.g., "std.web")
-	// lambdaCaptures maps a lambda's func.ref value to the variables it
-	// captures (passed as trailing arguments when it is called).
-	lambdaCaptures map[mir.ValueID][]symbol
+	fn        *mir.Function
+	block     *mir.BasicBlock
+	env       map[string]symbol
+	sigs      map[string]FunctionSignature
+	blocks    int
+	mb        *moduleBuilder // Reference to module builder for lambda collection
+	loopStack []loopContext  // Stack of loop contexts for break/continue
+	// lambdaCaptures holds the lambdas of this function that capture
+	// variables, by func.ref value (see checkCaptures).
+	lambdaCaptures map[mir.ValueID]lambdaCapture
 	// tryStack lists the try/catch regions enclosing the current point
 	// (innermost last); see exceptions.go.
 	tryStack []tryContext
@@ -99,8 +141,9 @@ type symbol struct {
 
 // FunctionSignature captures the signature of a function for MIR lowering.
 type FunctionSignature struct {
-	Return string
-	Params []string
+	Return  string
+	Params  []string
+	Generic bool // declares type parameters, which Return and Params mention
 }
 
 func (mb *moduleBuilder) collectFunctionSignatures(mod *ast.Module) {
@@ -109,7 +152,8 @@ func (mb *moduleBuilder) collectFunctionSignatures(mod *ast.Module) {
 		if !ok {
 			continue
 		}
-		sig := FunctionSignature{Return: "void"}
+		mb.enter(fn.Name)
+		sig := FunctionSignature{Return: "void", Generic: len(fn.TypeParams) > 0}
 		if fn.Return != nil {
 			sig.Return = mb.typeString(fn.Return)
 		}
@@ -138,6 +182,7 @@ func (mb *moduleBuilder) collectStructDefinitions(mod *ast.Module) {
 		if _, dup := mb.structFields[structDecl.Name]; dup {
 			continue // import merging can append the same declaration twice
 		}
+		mb.enter(structDecl.Name)
 		fields := make(map[string]string)
 		def := mir.Struct{Name: structDecl.Name}
 		for _, tp := range structDecl.TypeParams {
@@ -155,6 +200,19 @@ func (mb *moduleBuilder) collectStructDefinitions(mod *ast.Module) {
 }
 
 func (mb *moduleBuilder) buildFunction(fn *ast.FuncDecl) (*mir.Function, error) {
+	mb.enter(fn.Name)
+	mirFunc, fb, err := mb.lowerFunction(fn)
+	if err == nil && fb != nil {
+		err = fb.checkCaptures()
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		e.Func = fn.Name
+	}
+	return mirFunc, err
+}
+
+func (mb *moduleBuilder) lowerFunction(fn *ast.FuncDecl) (*mir.Function, *functionBuilder, error) {
 	params := make([]mir.Param, len(fn.Params))
 	for i, p := range fn.Params {
 		params[i] = mir.Param{Name: p.Name, Type: mb.typeString(p.Type)}
@@ -166,7 +224,7 @@ func (mb *moduleBuilder) buildFunction(fn *ast.FuncDecl) (*mir.Function, error) 
 	if fn.IsExtern {
 		ext := mir.NewFunction(fn.Name, returnType, params)
 		ext.Extern = true
-		return ext, nil
+		return ext, nil, nil
 	}
 	// If function is async, wrap return type in Promise<T>
 	if fn.IsAsync {
@@ -178,21 +236,12 @@ func (mb *moduleBuilder) buildFunction(fn *ast.FuncDecl) (*mir.Function, error) 
 	}
 
 	mirFunc := mir.NewFunction(fn.Name, returnType, params)
-	// Determine the module prefix for this function (e.g., "std.web" from "std.web.middleware_multipart_parser")
-	modulePrefix := ""
-	if strings.Contains(fn.Name, ".") {
-		parts := strings.Split(fn.Name, ".")
-		if len(parts) > 1 {
-			modulePrefix = strings.Join(parts[:len(parts)-1], ".")
-		}
-	}
 	fb := &functionBuilder{
-		fn:           mirFunc,
-		block:        mirFunc.NewBlock("entry"),
-		env:          make(map[string]symbol),
-		sigs:         mb.signatures,
-		mb:           mb,
-		modulePrefix: modulePrefix,
+		fn:    mirFunc,
+		block: mirFunc.NewBlock("entry"),
+		env:   make(map[string]symbol),
+		sigs:  mb.signatures,
+		mb:    mb,
 	}
 
 	for _, p := range mirFunc.Params {
@@ -202,29 +251,29 @@ func (mb *moduleBuilder) buildFunction(fn *ast.FuncDecl) (*mir.Function, error) 
 	if fn.ExprBody != nil {
 		value, err := fb.lowerExprAs(fn.ExprBody, mirFunc.ReturnType)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fb.block.Terminator = mir.Terminator{Op: "ret", Operands: []mir.Operand{valueOperand(value.ID, value.Type)}}
-		return mirFunc, nil
+		return mirFunc, fb, nil
 	}
 
 	if fn.Body != nil {
 		if err := fb.lowerBlock(fn.Body); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if fb.block == nil {
-			return mirFunc, nil
+			return mirFunc, fb, nil
 		}
 		if !fb.block.HasTerminator() {
 			if mirFunc.ReturnType == "void" {
 				fb.block.Terminator = mir.Terminator{Op: "ret"}
 			} else {
-				return nil, fmt.Errorf("mir builder: missing return in function %s", fn.Name)
+				return nil, nil, fmt.Errorf("mir builder: missing return in function %s", fn.Name)
 			}
 		}
 	}
 
-	return mirFunc, nil
+	return mirFunc, fb, nil
 }
 
 func (fb *functionBuilder) lowerBlock(block *ast.BlockStmt) error {
@@ -242,7 +291,18 @@ func (fb *functionBuilder) lowerBlock(block *ast.BlockStmt) error {
 	return nil
 }
 
+// lowerStmt lowers stmt; errors point at it unless they already point at a
+// part of it.
 func (fb *functionBuilder) lowerStmt(stmt ast.Stmt) error {
+	err := fb.lowerStatement(stmt)
+	var e *Error
+	if err != nil && !errors.As(err, &e) {
+		return unsupported(stmt.Span(), "", "%s", strings.TrimPrefix(err.Error(), "mir builder: "))
+	}
+	return err
+}
+
+func (fb *functionBuilder) lowerStatement(stmt ast.Stmt) error {
 	if fb.block == nil {
 		return nil
 	}
@@ -399,8 +459,11 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if err != nil {
 			return mirValue{}, err
 		}
-		// Lower the value to assign
-		rhs, err := fb.lowerExpr(right)
+		want, _ := pointee(a.Type)
+		if !inMemory {
+			want, _ = fb.fieldType(parent.value.Type, target.Member)
+		}
+		rhs, err := fb.lowerExprAs(right, want)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -438,7 +501,11 @@ func (fb *functionBuilder) lowerAssignment(left, right ast.Expr) (mirValue, erro
 		if err != nil {
 			return mirValue{}, err
 		}
-		rhs, err := fb.lowerExpr(right)
+		want, isArray := types.ArrayElem(arrValue.Type)
+		if !isArray {
+			_, want, _ = types.MapOf(arrValue.Type)
+		}
+		rhs, err := fb.lowerExprAs(right, want)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -642,7 +709,7 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	// (the VM knows every array's length; the hosted C backend only knows
 	// lengths of arrays it saw being created, see docs/spec/mir.md).
 	var lengthInst mir.Instruction
-	isArray := strings.HasPrefix(iterableValue.Type, "array<") || strings.HasPrefix(iterableValue.Type, "[]<")
+	elementType, isArray := types.ArrayElem(iterableValue.Type)
 	literalLength := ""
 	if isArray {
 		for i := len(fb.block.Instructions) - 1; i >= 0; i-- {
@@ -664,10 +731,7 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 		lengthInst = mir.Instruction{ID: lengthID, Op: "call", Type: "int",
 			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "len"}, valueOperand(iterableValue.ID, iterableValue.Type)}}
 	default:
-		// Ranging over non-array values (maps, strings) is not implemented;
-		// historically this iterates once.
-		lengthInst = mir.Instruction{ID: lengthID, Op: "const", Type: "int",
-			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "1", Type: "int"}}}
+		return unsupported(stmt.Iterable.Span(), "iterate over an array", "cannot iterate over a value of type %s", iterableValue.Type)
 	}
 	fb.block.Instructions = append(fb.block.Instructions, lengthInst)
 	fb.env["__array_length"] = symbol{Value: lengthID, Type: "int", Mutable: false}
@@ -739,21 +803,6 @@ func (fb *functionBuilder) lowerRangeFor(stmt *ast.ForStmt) error {
 	}
 
 	// Create the loop variable by indexing into the array
-	// Determine the element type based on the array type
-	var elementType string
-	if strings.HasPrefix(iterableValue.Type, "array<") && strings.HasSuffix(iterableValue.Type, ">") {
-		// Extract element type from array<T>
-		inner := iterableValue.Type[len("array<") : len(iterableValue.Type)-1]
-		elementType = strings.TrimSpace(inner)
-	} else if strings.HasPrefix(iterableValue.Type, "[]<") && strings.HasSuffix(iterableValue.Type, ">") {
-		// Extract element type from []<T>
-		inner := iterableValue.Type[len("[]<") : len(iterableValue.Type)-1]
-		elementType = strings.TrimSpace(inner)
-	} else {
-		// Fallback to int for unknown types
-		elementType = "int"
-	}
-
 	itemID := fb.fn.NextValue()
 	itemInst := mir.Instruction{
 		ID:   itemID,
@@ -1164,13 +1213,12 @@ func (fb *functionBuilder) emitAssign(sym symbol, value mirValue) {
 // copyIfAliased returns a fresh copy of val when binding it to a new name
 // would otherwise make two variables share one register while either of them
 // can be reassigned (e.g. `let t = a; a = b` must not change t). The copy is
-// an identity cast, which both backends implement as a plain value copy.
-// Scalars and structs (values, ADR-004) are copied; arrays, maps and
-// function values are not, because the backends track some of their metadata
-// (e.g. array lengths) per register.
+// an identity cast, which both backends implement as a plain value copy:
+// scalars and structs are copied, arrays and maps copy their handle and keep
+// sharing their elements (docs/spec/semantics.md section 5a).
 func (fb *functionBuilder) copyIfAliased(val mirValue, newMutable bool) mirValue {
 	isStruct := fb.isStructType(val.Type)
-	if val.ID == mir.InvalidValue || !(isScalarType(val.Type) || isStruct) {
+	if val.ID == mir.InvalidValue || val.Type == "" || val.Type == "void" || val.Type == inferTypePlaceholder {
 		return val
 	}
 	aliased := false
@@ -1225,62 +1273,21 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 	case *ast.IdentifierExpr:
 		sym, ok := fb.env[e.Name]
 		if !ok {
-			if g, isGlobal := fb.mb.globals[e.Name]; isGlobal {
+			name := fb.mb.resolve(e.Name)
+			if g, isGlobal := fb.mb.globals[name]; isGlobal {
 				return fb.emitGlobalLoad(g), nil
 			}
-			// Check if this is a function reference
-			// First try the exact name
-			if sig, exists := fb.sigs[e.Name]; exists {
-				// For first-class functions, emit a constant that refers to the function name
+			if sig, exists := fb.sigs[name]; exists {
+				// A function used as a value.
 				id := fb.fn.NextValue()
-				funcType := buildFunctionType(sig.Params, sig.Return)
-				// Create a literal operand with the function name
+				funcType := types.FormatFunc(sig.Params, sig.Return)
 				fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-					ID:   id,
-					Op:   "func.ref",
-					Type: funcType,
-					Operands: []mir.Operand{
-						{Kind: mir.OperandLiteral, Literal: e.Name, Type: funcType},
-					},
+					ID:       id,
+					Op:       "func.ref",
+					Type:     funcType,
+					Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: name, Type: funcType}},
 				})
 				return mirValue{ID: id, Type: funcType}, nil
-			}
-			// If we have a module prefix, try to find the function in the same module first
-			if fb.modulePrefix != "" {
-				qualifiedName := fb.modulePrefix + "." + e.Name
-				if sig, exists := fb.sigs[qualifiedName]; exists {
-					id := fb.fn.NextValue()
-					funcType := buildFunctionType(sig.Params, sig.Return)
-					fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-						ID:   id,
-						Op:   "func.ref",
-						Type: funcType,
-						Operands: []mir.Operand{
-							{Kind: mir.OperandLiteral, Literal: qualifiedName, Type: funcType},
-						},
-					})
-					return mirValue{ID: id, Type: funcType}, nil
-				}
-			}
-			// If not found, try to find it with qualified names (e.g., "std.web.func" or just "func")
-			// This handles cases where functions from merged modules might be qualified
-			for sigName, sig := range fb.sigs {
-				// Check if the unqualified name matches (e.g., "middleware_multipart_parser_impl" matches "std.web.middleware_multipart_parser_impl")
-				if strings.HasSuffix(sigName, "."+e.Name) || sigName == e.Name {
-					// Found a matching function signature
-					id := fb.fn.NextValue()
-					funcType := buildFunctionType(sig.Params, sig.Return)
-					// Use the actual qualified name from signatures
-					fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
-						ID:   id,
-						Op:   "func.ref",
-						Type: funcType,
-						Operands: []mir.Operand{
-							{Kind: mir.OperandLiteral, Literal: sigName, Type: funcType},
-						},
-					})
-					return mirValue{ID: id, Type: funcType}, nil
-				}
 			}
 			return mirValue{}, fmt.Errorf("mir builder: undefined identifier %q", e.Name)
 		}
@@ -1296,9 +1303,9 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 	case *ast.StructLiteralExpr:
 		return fb.emitStructLiteral(e)
 	case *ast.ArrayLiteralExpr:
-		return fb.emitArrayLiteral(e)
+		return fb.emitArrayLiteral(e, "")
 	case *ast.MapLiteralExpr:
-		return fb.emitMapLiteral(e)
+		return fb.emitMapLiteral(e, "")
 	case *ast.MemberExpr:
 		if ordinal, ok := fb.enumMember(e); ok {
 			return fb.emitEnumMember(ordinal), nil
@@ -1315,11 +1322,11 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 		targetType := fb.mb.typeString(e.Type)
 		pointerType := "*" + targetType
 
-		// malloc(sizeof(T))
+		// malloc(sizeof(T)). The name has a dot: a program may have its own malloc.
 		size := fb.emitSizeofType(targetType)
 		id := fb.fn.NextValue()
 		operands := []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: "malloc"},
+			{Kind: mir.OperandLiteral, Literal: "omni.malloc"},
 			valueOperand(size.ID, size.Type),
 		}
 
@@ -1355,7 +1362,7 @@ func (fb *functionBuilder) lowerExpr(expr ast.Expr) (mirValue, error) {
 		// Call free to deallocate memory
 		id := fb.fn.NextValue()
 		operands := []mir.Operand{
-			{Kind: mir.OperandLiteral, Literal: "free"},
+			{Kind: mir.OperandLiteral, Literal: "omni.free"},
 			valueOperand(targetValue.ID, targetValue.Type),
 		}
 
@@ -1586,7 +1593,7 @@ func (fb *functionBuilder) emitUnary(expr *ast.UnaryExpr) (mirValue, error) {
 	case "-":
 		op = "neg"
 	case "!":
-		op = "not"
+		op, resultType = "not", "bool"
 	case "~":
 		op = "bitnot"
 	default:
@@ -1603,6 +1610,24 @@ func (fb *functionBuilder) emitUnary(expr *ast.UnaryExpr) (mirValue, error) {
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: resultType}, nil
+}
+
+// qualifiedCallee returns the name of the module function a callee such as
+// math_utils.add refers to. ok is false for a field of a variable.
+func (fb *functionBuilder) qualifiedCallee(callee ast.Expr) (name string, ok bool) {
+	if _, isMember := callee.(*ast.MemberExpr); !isMember {
+		return "", false
+	}
+	return fb.moduleName(callee)
+}
+
+// moduleName returns the name of a declaration that e spells; ok is false if e
+// refers to a variable or is any other expression.
+func (fb *functionBuilder) moduleName(e ast.Expr) (name string, ok bool) {
+	name, root, ok := ast.DottedName(e)
+	_, isVar := fb.env[root]
+	_, isGlobal := fb.mb.globals[root]
+	return name, ok && !isVar && !isGlobal
 }
 
 func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
@@ -1645,43 +1670,35 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 		}
 	}
 
-	id := fb.fn.NextValue()
 	operands := []mir.Operand{}
-	calleeName := "<unknown>"
+	calleeName := ""
 	if ident, ok := expr.Callee.(*ast.IdentifierExpr); ok {
 		// Check if this is a function type variable
 		if sym, exists := fb.env[ident.Name]; exists {
 			// This is a variable - check if it's a function type
-			if strings.Contains(sym.Type, ") -> ") {
+			if types.IsFunc(sym.Type) {
 				// This is a function type variable - use the variable as the callee
 				operands = append(operands, valueOperand(sym.Value, sym.Type))
 			} else {
 				calleeName = ident.Name
 			}
 		} else {
-			calleeName = ident.Name
+			calleeName = fb.mb.resolve(ident.Name)
 		}
-	} else if member, ok := expr.Callee.(*ast.MemberExpr); ok {
-		// Handle module member access (e.g., math_utils.add)
-		if ident, ok := member.Target.(*ast.IdentifierExpr); ok {
-			calleeName = ident.Name + "." + member.Member
+	} else if name, ok := fb.qualifiedCallee(expr.Callee); ok {
+		calleeName = name // a module's function, e.g. math_utils.add
+	} else {
+		// Any other expression gives a function value: ops["add"](1, 2).
+		fn, err := fb.lowerExpr(expr.Callee)
+		if err != nil {
+			return mirValue{}, err
 		}
+		if !types.IsFunc(fn.Type) {
+			return mirValue{}, unsupported(expr.Callee.Span(), "", "cannot call a value of type %s", fn.Type)
+		}
+		operands = append(operands, valueOperand(fn.ID, fn.Type))
 	}
-	// Normalize alias-only module calls like io.println -> std.io.println
-	if !strings.HasPrefix(calleeName, "std.") && strings.Contains(calleeName, ".") {
-		// Best-effort normalization: if the first segment matches a known std submodule
-		parts := strings.Split(calleeName, ".")
-		switch parts[0] {
-		case "io", "math", "string", "str", "array", "os", "collections":
-			if parts[0] == "str" {
-				// Map str to std.string
-				calleeName = "std.string." + parts[1]
-			} else {
-				calleeName = "std." + calleeName
-			}
-		}
-	}
-
+	id := fb.fn.NextValue()
 	// Handle function calls
 	resultType := inferTypePlaceholder
 	typeFromFirstArg := false
@@ -1689,72 +1706,32 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 	// Check if we already have a function type variable as the first operand
 	if len(operands) > 0 && operands[0].Kind == mir.OperandValue {
 		// This is a function type variable call - use func.call
-		// Add arguments
-		for _, arg := range expr.Args {
-			argValue, err := fb.lowerExpr(arg)
+		funcType := operands[0].Type
+		paramTypes, _, _ := types.Func(funcType)
+		for i, arg := range expr.Args {
+			want := ""
+			if i < len(paramTypes) {
+				want = paramTypes[i]
+			}
+			argValue, err := fb.lowerExprAs(arg, want)
 			if err != nil {
 				return mirValue{}, err
 			}
 			operands = append(operands, valueOperand(argValue.ID, argValue.Type))
 		}
-
-		// Check if this is a lambda function call that needs captured variables
-		// For now, we'll add the captured variables from the current environment
-		// This is a simplified approach - in a full implementation, we'd track which variables are captured
-		funcType := operands[0].Type
-		if strings.Contains(funcType, ") -> ") {
-			// This is a function type - check if it has more parameters than we're passing
-			// Parse the function type to count parameters
-			arrowIndex := strings.Index(funcType, ") -> ")
-			if arrowIndex != -1 {
-				paramPart := funcType[1:arrowIndex] // Remove opening (
-				var paramCount int
-				if paramPart != "" {
-					paramStrs := strings.Split(paramPart, ",")
-					paramCount = len(paramStrs)
-				}
-
-				// If we have fewer arguments than parameters, we need to add captured variables
-				lambdaArgs := len(expr.Args)
-				if captures, ok := fb.lambdaCaptures[operands[0].Value]; ok && lambdaArgs < paramCount {
-					// Known lambda: pass exactly its captured variables, in
-					// the order of its trailing parameters.
-					for _, c := range captures {
-						operands = append(operands, valueOperand(c.Value, c.Type))
-					}
-				} else if lambdaArgs < paramCount {
-					// Add captured variables as additional arguments
-					// We need to add variables that are not lambda parameters and not function references
-					// Iterate in name order so the MIR is deterministic.
-					names := make([]string, 0, len(fb.env))
-					for name := range fb.env {
-						names = append(names, name)
-					}
-					sort.Strings(names)
-					for _, name := range names {
-						sym := fb.env[name]
-						// Skip lambda parameters to avoid conflicts
-						isLambdaParam := false
-						for _, arg := range expr.Args {
-							if ident, ok := arg.(*ast.IdentifierExpr); ok && ident.Name == name {
-								isLambdaParam = true
-								break
-							}
-						}
-						// Skip function references (they have function types)
-						isFunctionType := strings.Contains(sym.Type, ") -> ")
-						if !isLambdaParam && !isFunctionType {
-							operands = append(operands, valueOperand(sym.Value, sym.Type))
-						}
-					}
-				}
+		// A lambda called through the name it was bound to: pass its captured
+		// variables, in the order of its trailing parameters. Captures have no
+		// other way to reach the lambda (checkCaptures rejects the rest).
+		if lambda, ok := fb.lambdaCaptures[operands[0].Value]; ok {
+			for _, c := range lambda.vars {
+				operands = append(operands, valueOperand(c.Value, c.Type))
 			}
 		}
 
 		// The result type: the checker's, else the callee's function type.
-		callType := expr.ResultType
-		if callType == "" {
-			callType = functionReturnType(funcType)
+		callType := functionReturnType(funcType)
+		if callType == inferTypePlaceholder && expr.ResultType != "" {
+			callType = fb.mb.mirType(expr.ResultType)
 		}
 		inst := mir.Instruction{
 			ID:       id,
@@ -1877,7 +1854,7 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 			case strings.HasSuffix(calleeName, ".values"):
 				resultType = "array<int>"
 			case strings.HasSuffix(calleeName, ".copy"), strings.HasSuffix(calleeName, ".merge"):
-				resultType = "map<string, int>"
+				resultType = "map<string,int>"
 			default:
 				if sig, exists := fb.sigs[calleeName]; exists {
 					resultType = sig.Return
@@ -1893,26 +1870,26 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 		// The checker typed the call from the std module's declared
 		// signature; the name-based guesses above are only a fallback
 		// (they typed e.g. std.math.is_prime as int).
-		resultType = expr.ResultType
+		resultType = types.Canonical(expr.ResultType)
 	} else if strings.HasPrefix(calleeName, "std.") {
 		// typed above
+	} else if sig, exists := fb.sigs[calleeName]; exists {
+		resultType = sig.Return
+		if sig.Generic && expr.ResultType != "" {
+			resultType = fb.mb.mirType(expr.ResultType) // T is known here
+		}
 	} else if strings.Contains(calleeName, ".") {
-		// For imported module functions, try to get signature from function signatures
-		if sig, exists := fb.sigs[calleeName]; exists {
-			resultType = sig.Return
-		} else {
-			// Fallback: assume int return for unknown imported functions
-			resultType = "int"
-		}
-	} else {
-		// Regular local function call
-		if sig, exists := fb.sigs[calleeName]; exists {
-			resultType = sig.Return
-		}
+		return mirValue{}, fmt.Errorf("mir builder: call of unknown function %q", calleeName)
 	}
 
+	sig := fb.sigs[calleeName]
+	params := sig.Params
 	for i, arg := range expr.Args {
-		value, err := fb.lowerExpr(arg)
+		want := ""
+		if i < len(params) && !sig.Generic { // array<T> is no type for a literal
+			want = params[i]
+		}
+		value, err := fb.lowerExprAs(arg, want)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -1997,9 +1974,19 @@ func (fb *functionBuilder) emitMemberRead(targetValue mirValue, field string) (m
 
 func (fb *functionBuilder) emitStructLiteral(expr *ast.StructLiteralExpr) (mirValue, error) {
 	id := fb.fn.NextValue()
-	operands := []mir.Operand{{Kind: mir.OperandLiteral, Literal: expr.TypeName}}
+	name := fb.mb.resolve(expr.TypeName)
+	typ := name
+	if len(expr.TypeArgs) > 0 {
+		args := make([]string, len(expr.TypeArgs))
+		for i, arg := range expr.TypeArgs {
+			args[i] = fb.mb.typeString(arg)
+		}
+		typ = buildGeneric(typ, args)
+	}
+	operands := []mir.Operand{{Kind: mir.OperandLiteral, Literal: name}}
 	for _, field := range expr.Fields {
-		value, err := fb.lowerExpr(field.Expr)
+		want, _ := fb.fieldType(typ, field.Name)
+		value, err := fb.lowerExprAs(field.Expr, want)
 		if err != nil {
 			return mirValue{}, err
 		}
@@ -2009,11 +1996,11 @@ func (fb *functionBuilder) emitStructLiteral(expr *ast.StructLiteralExpr) (mirVa
 	inst := mir.Instruction{
 		ID:       id,
 		Op:       "struct.init",
-		Type:     expr.TypeName,
+		Type:     typ,
 		Operands: operands,
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
-	return mirValue{ID: id, Type: expr.TypeName}, nil
+	return mirValue{ID: id, Type: typ}, nil
 }
 
 // concreteType reports whether t (a checker type) is fully known: built
@@ -2036,77 +2023,75 @@ func (fb *functionBuilder) concreteType(t string) bool {
 }
 
 // lowerExprAs lowers e where a value of type want is expected (a declared
-// variable, assignment target or return type). An empty array or map literal
-// has no elements to infer its type from, so it takes want.
+// variable, assignment target or return type). An array or map literal takes
+// want, and so do the literals in it: an empty one has no elements to infer
+// its type from, and those of an array<any> have several.
 func (fb *functionBuilder) lowerExprAs(e ast.Expr, want string) (mirValue, error) {
-	op := ""
-	switch x := e.(type) {
-	case *ast.ArrayLiteralExpr:
-		if len(x.Elements) == 0 && (strings.HasPrefix(want, "array<") || strings.HasPrefix(want, "[]<")) {
-			op = "array.init"
-		}
-	case *ast.MapLiteralExpr:
-		if len(x.Entries) == 0 && strings.HasPrefix(want, "map<") {
-			op = "map.init"
+	if !strings.Contains(want, inferTypePlaceholder) {
+		switch x := e.(type) {
+		case *ast.ArrayLiteralExpr:
+			if _, ok := types.ArrayElem(want); ok {
+				return fb.emitArrayLiteral(x, want)
+			}
+		case *ast.MapLiteralExpr:
+			if _, _, ok := types.MapOf(want); ok {
+				return fb.emitMapLiteral(x, want)
+			}
 		}
 	}
-	if op == "" || strings.Contains(want, inferTypePlaceholder) {
-		return fb.lowerExpr(e)
-	}
-	id := fb.fn.NextValue()
-	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{ID: id, Op: op, Type: want})
-	return mirValue{ID: id, Type: want}, nil
+	return fb.lowerExpr(e)
 }
 
-func (fb *functionBuilder) emitArrayLiteral(expr *ast.ArrayLiteralExpr) (mirValue, error) {
+// emitArrayLiteral lowers an array literal of type want, or, if want is "", of
+// the type the checker gave it.
+func (fb *functionBuilder) emitArrayLiteral(expr *ast.ArrayLiteralExpr, want string) (mirValue, error) {
+	if want == "" {
+		want = fb.mb.mirType(expr.ResultType)
+	}
 	id := fb.fn.NextValue()
 	operands := make([]mir.Operand, 0, len(expr.Elements))
+	wantElem, _ := types.ArrayElem(want)
 	elemType := inferTypePlaceholder
 	for _, el := range expr.Elements {
-		value, err := fb.lowerExpr(el)
+		value, err := fb.lowerExprAs(el, wantElem)
 		if err != nil {
 			return mirValue{}, err
 		}
 		operands = append(operands, valueOperand(value.ID, value.Type))
 		elemType = value.Type
 	}
-	inst := mir.Instruction{
-		ID:       id,
-		Op:       "array.init",
-		Type:     buildGeneric("array", []string{elemType}),
-		Operands: operands,
+	if want == "" {
+		want = buildGeneric("array", []string{elemType})
 	}
-	fb.block.Instructions = append(fb.block.Instructions, inst)
-	return mirValue{ID: id, Type: inst.Type}, nil
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{ID: id, Op: "array.init", Type: want, Operands: operands})
+	return mirValue{ID: id, Type: want}, nil
 }
 
-func (fb *functionBuilder) emitMapLiteral(expr *ast.MapLiteralExpr) (mirValue, error) {
+func (fb *functionBuilder) emitMapLiteral(expr *ast.MapLiteralExpr, want string) (mirValue, error) {
+	if _, _, ok := types.MapOf(expr.ResultType); ok && want == "" {
+		want = fb.mb.mirType(expr.ResultType)
+	}
 	id := fb.fn.NextValue()
 	operands := make([]mir.Operand, 0, len(expr.Entries)*2)
-	keyType := inferTypePlaceholder
-	valueType := inferTypePlaceholder
+	_, wantValue, _ := types.MapOf(want)
+	keyType, valueType := inferTypePlaceholder, inferTypePlaceholder
 	for _, entry := range expr.Entries {
 		key, err := fb.lowerExpr(entry.Key)
 		if err != nil {
 			return mirValue{}, err
 		}
-		val, err := fb.lowerExpr(entry.Value)
+		val, err := fb.lowerExprAs(entry.Value, wantValue)
 		if err != nil {
 			return mirValue{}, err
 		}
-		operands = append(operands, valueOperand(key.ID, key.Type))
-		operands = append(operands, valueOperand(val.ID, val.Type))
-		keyType = key.Type
-		valueType = val.Type
+		operands = append(operands, valueOperand(key.ID, key.Type), valueOperand(val.ID, val.Type))
+		keyType, valueType = key.Type, val.Type
 	}
-	inst := mir.Instruction{
-		ID:       id,
-		Op:       "map.init",
-		Type:     buildGeneric("map", []string{keyType, valueType}),
-		Operands: operands,
+	if want == "" {
+		want = buildGeneric("map", []string{keyType, valueType})
 	}
-	fb.block.Instructions = append(fb.block.Instructions, inst)
-	return mirValue{ID: id, Type: inst.Type}, nil
+	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{ID: id, Op: "map.init", Type: want, Operands: operands})
+	return mirValue{ID: id, Type: want}, nil
 }
 
 func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error) {
@@ -2128,23 +2113,11 @@ func (fb *functionBuilder) emitIndexAccess(expr *ast.IndexExpr) (mirValue, error
 func (fb *functionBuilder) emitIndex(target, index mirValue) mirValue {
 	id := fb.fn.NextValue()
 
-	// Determine the element type based on the target type
-	var elementType string
-	if strings.HasPrefix(target.Type, "array<") && strings.HasSuffix(target.Type, ">") {
-		// Extract element type from array<T>
-		inner := target.Type[len("array<") : len(target.Type)-1]
-		elementType = strings.TrimSpace(inner)
-	} else if strings.HasPrefix(target.Type, "map<") && strings.HasSuffix(target.Type, ">") {
-		// Extract value type from map<K,V>
-		inner := target.Type[len("map<") : len(target.Type)-1]
-		parts := splitGenericArgs(inner)
-		if len(parts) == 2 {
-			elementType = strings.TrimSpace(parts[1])
-		} else {
-			elementType = inferTypePlaceholder
-		}
-	} else {
-		elementType = inferTypePlaceholder
+	elementType := inferTypePlaceholder
+	if elem, ok := types.ArrayElem(target.Type); ok {
+		elementType = elem
+	} else if _, value, ok := types.MapOf(target.Type); ok {
+		elementType = value
 	}
 
 	inst := mir.Instruction{
@@ -2158,30 +2131,6 @@ func (fb *functionBuilder) emitIndex(target, index mirValue) mirValue {
 	}
 	fb.block.Instructions = append(fb.block.Instructions, inst)
 	return mirValue{ID: id, Type: elementType}
-}
-
-func splitGenericArgs(body string) []string {
-	if body == "" {
-		return nil
-	}
-	depth := 0
-	start := 0
-	var parts []string
-	for i, r := range body {
-		switch r {
-		case '<':
-			depth++
-		case '>':
-			depth--
-		case ',':
-			if depth == 0 {
-				parts = append(parts, strings.TrimSpace(body[start:i]))
-				start = i + 1
-			}
-		}
-	}
-	parts = append(parts, strings.TrimSpace(body[start:]))
-	return parts
 }
 
 func mapBinaryOp(op string) string {
@@ -2243,23 +2192,8 @@ func isLogical(op string) bool {
 // functionReturnType returns R for a function type "(A, B) -> R", or the
 // inference placeholder.
 func functionReturnType(funcType string) string {
-	if !strings.HasPrefix(funcType, "(") {
-		return inferTypePlaceholder
-	}
-	depth := 0
-	for i, r := range funcType {
-		switch r {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				if rest := funcType[i+1:]; strings.HasPrefix(rest, " -> ") {
-					return strings.TrimSpace(rest[len(" -> "):])
-				}
-				return inferTypePlaceholder
-			}
-		}
+	if _, result, ok := types.Func(funcType); ok {
+		return result
 	}
 	return inferTypePlaceholder
 }
@@ -2273,6 +2207,17 @@ func typeExprToString(t *ast.TypeExpr) string {
 		return inferTypePlaceholder
 	}
 
+	if t.IsUnion {
+		members := make([]string, len(t.Members))
+		for i, m := range t.Members {
+			members[i] = typeExprToString(m)
+		}
+		return strings.Join(members, " | ")
+	}
+	if t.IsOptional && t.OptionalType != nil {
+		return typeExprToString(t.OptionalType) + "?"
+	}
+
 	// Handle function types: (param1, param2) -> returnType
 	if t.IsFunction {
 		paramTypes := make([]string, len(t.ParamTypes))
@@ -2280,7 +2225,7 @@ func typeExprToString(t *ast.TypeExpr) string {
 			paramTypes[i] = typeExprToString(paramType)
 		}
 		returnType := typeExprToString(t.ReturnType)
-		return buildFunctionType(paramTypes, returnType)
+		return types.FormatFunc(paramTypes, returnType)
 	}
 
 	if len(t.Args) == 0 {
@@ -2300,35 +2245,21 @@ func buildGeneric(name string, args []string) string {
 	return fmt.Sprintf("%s<%s>", name, strings.Join(args, ","))
 }
 
-func buildFunctionType(paramTypes []string, returnType string) string {
-	var b strings.Builder
-	b.WriteByte('(')
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(paramType)
-	}
-	b.WriteString(") -> ")
-	b.WriteString(returnType)
-	return b.String()
-}
-
 func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) {
 	// Generate a unique name for the lambda function
 	// Lambda names must be unique per module, not per enclosing function.
 	lambdaName := fmt.Sprintf("lambda_%d", fb.mb.lambdaCount)
 	fb.mb.lambdaCount++
 
-	// Determine parameter types and count from the lambda
-	paramTypes := make([]string, len(lambda.Params))
-	for i := range lambda.Params {
-		paramTypes[i] = "int" // Default to int for now
+	// The checker recorded the lambda's function type; parameters whose type
+	// the context does not determine are int (docs/spec/semantics.md 5d).
+	paramTypes, returnType, ok := types.Func(fb.mb.mirType(lambda.FuncType))
+	if !ok || len(paramTypes) != len(lambda.Params) {
+		paramTypes, returnType = make([]string, len(lambda.Params)), "int"
+		for i := range paramTypes {
+			paramTypes[i] = "int"
+		}
 	}
-
-	// Infer return type from the lambda body
-	// For now, default to int - in a full implementation, we'd analyze the body
-	returnType := "int"
 
 	// Identify captured variables from the enclosing scope
 	capturedVars := fb.identifyCapturedVariables(lambda.Body, lambda.Params)
@@ -2345,7 +2276,7 @@ func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) 
 	for i, capturedName := range capturedVars {
 		allParams[len(lambda.Params)+i] = mir.Param{
 			Name: fmt.Sprintf("_captured_%s", capturedName),
-			Type: "int", // Default to int for now
+			Type: fb.env[capturedName].Type,
 		}
 	}
 
@@ -2354,12 +2285,11 @@ func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) 
 
 	// Create a new function builder for the lambda
 	lambdaBuilder := &functionBuilder{
-		fn:           lambdaFunc,
-		block:        lambdaFunc.NewBlock("entry"),
-		env:          make(map[string]symbol),
-		sigs:         fb.sigs,
-		mb:           fb.mb,
-		modulePrefix: fb.modulePrefix,
+		fn:    lambdaFunc,
+		block: lambdaFunc.NewBlock("entry"),
+		env:   make(map[string]symbol),
+		sigs:  fb.sigs,
+		mb:    fb.mb,
 	}
 
 	// Add lambda parameters to the environment
@@ -2381,9 +2311,9 @@ func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) 
 	}
 
 	// Lower the lambda body
-	bodyValue, err := lambdaBuilder.lowerExpr(lambda.Body)
+	bodyValue, err := lambdaBuilder.lowerExprAs(lambda.Body, returnType)
 	if err != nil {
-		return mirValue{}, fmt.Errorf("lambda body: %w", err)
+		return mirValue{}, err
 	}
 
 	// Add return statement
@@ -2396,12 +2326,12 @@ func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) 
 	// The function type should include both lambda parameters and captured variables
 	allParamTypes := make([]string, len(paramTypes)+len(capturedVars))
 	copy(allParamTypes, paramTypes)
-	for i := range capturedVars {
-		allParamTypes[len(paramTypes)+i] = "int" // Default to int for now
+	for i, name := range capturedVars {
+		allParamTypes[len(paramTypes)+i] = fb.env[name].Type
 	}
 
 	id := fb.fn.NextValue()
-	funcType := buildFunctionType(allParamTypes, returnType)
+	funcType := types.FormatFunc(allParamTypes, returnType)
 	fb.block.Instructions = append(fb.block.Instructions, mir.Instruction{
 		ID:   id,
 		Op:   "func.ref",
@@ -2411,134 +2341,134 @@ func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) 
 		},
 	})
 
-	// Store the captured variables for this lambda function
-	// We'll need to modify the function call generation to pass these variables
-	// For now, we'll store them in a way that the function call can access them
-	// This is a simplified approach - in a full implementation, we'd create a proper closure object
-
-	// Add lambdaFunc to the module builder's lambda collection
+	if err := lambdaBuilder.checkCaptures(); err != nil {
+		return mirValue{}, err
+	}
 	fb.mb.lambdas = append(fb.mb.lambdas, lambdaFunc)
 
-	// Remember which variables this lambda captures so calls through the
-	// func.ref value can pass them.
-	captures := make([]symbol, 0, len(capturedVars))
-	for _, name := range capturedVars {
-		captures = append(captures, fb.env[name])
+	if len(capturedVars) > 0 {
+		info := lambdaCapture{span: lambda.SpanInfo, names: capturedVars}
+		for _, name := range capturedVars {
+			info.vars = append(info.vars, fb.env[name])
+		}
+		if fb.lambdaCaptures == nil {
+			fb.lambdaCaptures = make(map[mir.ValueID]lambdaCapture)
+		}
+		fb.lambdaCaptures[id] = info
+		// The body receives copies of the captured variables.
+		for _, b := range lambdaFunc.Blocks {
+			for _, inst := range b.Instructions {
+				if inst.Op != "assign" || len(inst.Operands) == 0 || inst.Operands[0].Kind != mir.OperandValue {
+					continue
+				}
+				for i, name := range capturedVars {
+					if inst.Operands[0].Value == lambdaFunc.Params[len(lambda.Params)+i].ID {
+						return mirValue{}, unsupported(lambda.SpanInfo, "return the new value from the lambda and assign it outside",
+							"a lambda cannot assign to the captured variable %s", name)
+					}
+				}
+			}
+		}
 	}
-	if fb.lambdaCaptures == nil {
-		fb.lambdaCaptures = make(map[mir.ValueID][]symbol)
-	}
-	fb.lambdaCaptures[id] = captures
 
 	return mirValue{ID: id, Type: funcType}, nil
 }
 
-// identifyCapturedVariables identifies variables from the enclosing scope that are used in the lambda body
+// lambdaCapture describes a lambda that captures variables.
+type lambdaCapture struct {
+	span  lexer.Span
+	names []string
+	vars  []symbol
+}
+
+// checkCaptures rejects lambdas that capture variables and are used as values
+// (passed, returned, stored, or bound to a second name). A function value is
+// a plain function pointer with nowhere to keep the captured variables, so
+// only a direct call through the lambda's own name can supply them.
+func (fb *functionBuilder) checkCaptures() error {
+	if len(fb.lambdaCaptures) == 0 {
+		return nil
+	}
+	check := func(ops []mir.Operand) error {
+		for _, op := range ops {
+			if op.Kind != mir.OperandValue {
+				continue
+			}
+			if l, ok := fb.lambdaCaptures[op.Value]; ok {
+				names := strings.Join(l.names, ", ")
+				return unsupported(l.span, fmt.Sprintf("pass %s as a parameter, or bind the lambda with let and call it by name", names),
+					"this lambda captures %s, so it cannot be used as a value", names)
+			}
+		}
+		return nil
+	}
+	for _, b := range fb.fn.Blocks {
+		for _, inst := range b.Instructions {
+			ops := inst.Operands
+			if inst.Op == "func.call" {
+				ops = ops[1:]
+			}
+			if err := check(ops); err != nil {
+				return err
+			}
+		}
+		if err := check(b.Terminator.Operands); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// identifyCapturedVariables returns the variables of the enclosing scope that
+// the lambda body mentions, in order of first use.
 func (fb *functionBuilder) identifyCapturedVariables(body ast.Expr, lambdaParams []ast.Param) []string {
 	var captured []string
-	visited := make(map[string]bool)
-
-	// Create a set of lambda parameter names
-	lambdaParamNames := make(map[string]bool)
-	for _, param := range lambdaParams {
-		lambdaParamNames[param.Name] = true
+	seen := make(map[string]bool)
+	var visit func(v reflect.Value, params map[string]bool)
+	withParams := func(outer map[string]bool, ps []ast.Param) map[string]bool {
+		inner := make(map[string]bool, len(outer)+len(ps))
+		for name := range outer {
+			inner[name] = true
+		}
+		for _, p := range ps {
+			inner[p.Name] = true
+		}
+		return inner
 	}
-
-	// Recursively traverse the AST to find identifier references
-	fb.collectIdentifiers(body, visited, &captured, lambdaParamNames)
-
+	visit = func(v reflect.Value, params map[string]bool) {
+		switch v.Kind() {
+		case reflect.Interface, reflect.Ptr:
+			if v.IsNil() {
+				return
+			}
+			switch n := v.Interface().(type) {
+			case *ast.TypeExpr:
+				return
+			case *ast.IdentifierExpr:
+				if _, isVar := fb.env[n.Name]; isVar && !params[n.Name] && !seen[n.Name] {
+					seen[n.Name] = true
+					captured = append(captured, n.Name)
+				}
+				return
+			case *ast.LambdaExpr:
+				visit(reflect.ValueOf(&n.Body).Elem(), withParams(params, n.Params))
+				return
+			}
+			visit(v.Elem(), params)
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					visit(v.Field(i), params)
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				visit(v.Index(i), params)
+			}
+		}
+	}
+	visit(reflect.ValueOf(&body).Elem(), withParams(nil, lambdaParams))
 	return captured
-}
-
-// collectIdentifiers recursively collects identifier references from an AST node
-func (fb *functionBuilder) collectIdentifiers(expr ast.Expr, visited map[string]bool, captured *[]string, lambdaParamNames map[string]bool) {
-	if expr == nil {
-		return
-	}
-
-	switch e := expr.(type) {
-	case *ast.IdentifierExpr:
-		// Check if this identifier is from the enclosing scope
-		// It's captured if it exists in the parent environment but is not a lambda parameter
-		if !visited[e.Name] {
-			visited[e.Name] = true
-			if _, exists := fb.env[e.Name]; exists {
-				// Check if it's not a lambda parameter
-				if !lambdaParamNames[e.Name] {
-					*captured = append(*captured, e.Name)
-				}
-			}
-		}
-	case *ast.BinaryExpr:
-		fb.collectIdentifiers(e.Left, visited, captured, lambdaParamNames)
-		fb.collectIdentifiers(e.Right, visited, captured, lambdaParamNames)
-	case *ast.UnaryExpr:
-		fb.collectIdentifiers(e.Expr, visited, captured, lambdaParamNames)
-	case *ast.CallExpr:
-		fb.collectIdentifiers(e.Callee, visited, captured, lambdaParamNames)
-		for _, arg := range e.Args {
-			fb.collectIdentifiers(arg, visited, captured, lambdaParamNames)
-		}
-	case *ast.MemberExpr:
-		fb.collectIdentifiers(e.Target, visited, captured, lambdaParamNames)
-	case *ast.IndexExpr:
-		fb.collectIdentifiers(e.Target, visited, captured, lambdaParamNames)
-		fb.collectIdentifiers(e.Index, visited, captured, lambdaParamNames)
-	case *ast.ArrayLiteralExpr:
-		for _, elem := range e.Elements {
-			fb.collectIdentifiers(elem, visited, captured, lambdaParamNames)
-		}
-	case *ast.MapLiteralExpr:
-		for _, entry := range e.Entries {
-			fb.collectIdentifiers(entry.Key, visited, captured, lambdaParamNames)
-			fb.collectIdentifiers(entry.Value, visited, captured, lambdaParamNames)
-		}
-	case *ast.StructLiteralExpr:
-		for _, field := range e.Fields {
-			fb.collectIdentifiers(field.Expr, visited, captured, lambdaParamNames)
-		}
-	case *ast.AssignmentExpr:
-		fb.collectIdentifiers(e.Left, visited, captured, lambdaParamNames)
-		fb.collectIdentifiers(e.Right, visited, captured, lambdaParamNames)
-	case *ast.IncrementExpr:
-		fb.collectIdentifiers(e.Target, visited, captured, lambdaParamNames)
-	case *ast.NewExpr:
-		// New expressions don't capture variables
-	case *ast.DeleteExpr:
-		fb.collectIdentifiers(e.Target, visited, captured, lambdaParamNames)
-	case *ast.LambdaExpr:
-		// Don't traverse into nested lambdas - they have their own scope
-		return
-	}
-}
-
-// collectIdentifiersFromStmt collects identifiers from statements
-func (fb *functionBuilder) collectIdentifiersFromStmt(stmt ast.Stmt, visited map[string]bool, captured *[]string, lambdaParamNames map[string]bool) {
-	switch s := stmt.(type) {
-	case *ast.ExprStmt:
-		fb.collectIdentifiers(s.Expr, visited, captured, lambdaParamNames)
-	case *ast.ReturnStmt:
-		if s.Value != nil {
-			fb.collectIdentifiers(s.Value, visited, captured, lambdaParamNames)
-		}
-	case *ast.IfStmt:
-		fb.collectIdentifiers(s.Cond, visited, captured, lambdaParamNames)
-		for _, stmt := range s.Then.Statements {
-			fb.collectIdentifiersFromStmt(stmt, visited, captured, lambdaParamNames)
-		}
-		if s.Else != nil {
-			if elseBlock, ok := s.Else.(*ast.BlockStmt); ok {
-				for _, stmt := range elseBlock.Statements {
-					fb.collectIdentifiersFromStmt(stmt, visited, captured, lambdaParamNames)
-				}
-			}
-		}
-	case *ast.ForStmt:
-		fb.collectIdentifiers(s.Iterable, visited, captured, lambdaParamNames)
-		for _, stmt := range s.Body.Statements {
-			fb.collectIdentifiersFromStmt(stmt, visited, captured, lambdaParamNames)
-		}
-	}
 }
 
 // emitCast handles type cast expressions: (type) expression
@@ -2624,9 +2554,16 @@ func (fb *functionBuilder) emitStringInterpolation(expr *ast.StringInterpolation
 				return mirValue{}, err
 			}
 
-			// If the expression is not already a string, we need to convert it
-			// For now, we'll assume the C backend will handle the conversion
-			// In a more sophisticated implementation, we'd add explicit conversion instructions here
+			// strcat converts its operands to strings. A lone non-string part
+			// ("${n}") has nothing to be concatenated with, so append it to
+			// the empty string: an interpolation is always a string.
+			if len(expr.Parts) == 1 && partValue.Type != "string" {
+				empty, err := fb.emitLiteral(&ast.LiteralExpr{SpanInfo: part.Span, Kind: ast.LiteralString, Value: `""`})
+				if err != nil {
+					return mirValue{}, err
+				}
+				return fb.emitStringConcatenation(empty, partValue)
+			}
 		}
 
 		if err != nil {

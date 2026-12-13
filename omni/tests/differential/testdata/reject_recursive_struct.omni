@@ -1,0 +1,8 @@
+// Structs are values: Tree would contain a Tree that contains a Tree...
+// error: struct Tree contains itself by value
+struct Box<T> { v:T }
+struct Tree { v:int kid:Box<Tree> }
+func main():int {
+    let xs:array<Tree> = []
+    return len(xs)
+}

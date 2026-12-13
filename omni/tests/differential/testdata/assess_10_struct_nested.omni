@@ -1,0 +1,19 @@
+import std
+
+struct Vec { x:float y:float }
+struct Body { name:string pos:Vec vel:Vec tags:array<string> }
+
+func step(b:Body, dt:float):Body {
+    var n = b
+    n.pos.x = n.pos.x + n.vel.x * dt
+    n.pos.y = n.pos.y + n.vel.y * dt
+    n.tags = std.array.append(n.tags, "moved")
+    return n
+}
+
+func main():int {
+    var b = Body{name: "m", pos: Vec{x: 0.0, y: 0.0}, vel: Vec{x: 1.0, y: 2.0}, tags: []}
+    for i:int = 0; i < 4; i++ { b = step(b, 0.5) }
+    std.io.println("${b.name} ${b.pos.x} ${b.pos.y} ${len(b.tags)}")
+    return 0
+}

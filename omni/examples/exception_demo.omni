@@ -1,6 +1,12 @@
 // Comprehensive exception handling demo
 import std.io as io
 
+func check_age(age:int) {
+    if age < 0 {
+        throw "age must not be negative"
+    }
+}
+
 func main():int {
     io.println("=== Exception Handling Demo ===")
 
@@ -33,15 +39,13 @@ func main():int {
         io.println("  Finally block executed")
     }
 
-    // Test 4: Multiple catch clauses
-    io.println("\n4. Multiple catch clauses:")
+    // Test 4: An exception thrown by a called function
+    io.println("\n4. Exception from a function:")
     try {
         io.println("  Executing try block")
-        throw "Runtime error"
+        check_age(-1)
     } catch (e) {
-        io.println("  Caught general exception: " + e)
-    } catch (specific:string) {
-        io.println("  Caught specific string exception: " + specific)
+        io.println("  Caught exception: " + e)
     } finally {
         io.println("  Finally block executed")
     }
