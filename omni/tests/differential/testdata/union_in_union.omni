@@ -1,0 +1,11 @@
+// A union fits a union that has all of its members, here the parameter of println.
+// error(c): storing values of type float | int is not supported by the C backend
+import std
+type N = int | float
+func main():int {
+    var x:N = 3.5
+    std.io.println(x)
+    x = 1
+    std.io.println(x)
+    return 0
+}

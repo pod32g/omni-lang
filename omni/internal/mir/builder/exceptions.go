@@ -7,7 +7,7 @@ import (
 	"github.com/omni-lang/omni/internal/mir"
 )
 
-// Exceptions (docs/spec/semantics.md section 7, docs/spec/mir.md section 5a).
+// Exceptions (docs/spec/semantics.md section 6a, docs/spec/mir.md section 5b).
 //
 // MIR uses a dynamic handler stack:
 //   try.push H     registers block H as the handler of the current activation

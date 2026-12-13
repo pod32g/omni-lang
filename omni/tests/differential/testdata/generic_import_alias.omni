@@ -1,0 +1,15 @@
+// Generic std functions called through an import alias.
+import std
+import std.array as arr
+struct P { n:int }
+func main():int {
+    var xs = arr.append([3, 1], 2)
+    xs = arr.prepend(xs, 9)
+    std.io.println("${len(xs)} ${xs[0]} ${arr.contains(xs, 2)} ${arr.index_of(xs, 1)}")
+    let ps = arr.append([P{n: 1}], P{n: 2})
+    std.io.println(ps[1].n)
+    for s in arr.reverse(["a", "b"]) {
+        std.io.println(s)
+    }
+    return 0
+}

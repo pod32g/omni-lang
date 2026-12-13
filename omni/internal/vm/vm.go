@@ -1554,16 +1554,12 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 	target := operandValue(fr, inst.Operands[0])
 	index := operandValue(fr, inst.Operands[1])
 
-	// Handle map indexing first (no need to convert index to int)
-	if strings.HasPrefix(target.Type, "map<") {
-		mapValue, ok := target.Value.(map[interface{}]interface{})
-		if !ok {
-			return Result{}, fmt.Errorf("index: target is not a map")
-		}
-
+	// The value says whether it is a map or an array: its type may be that of
+	// a slot, such as any or a type parameter.
+	if mapValue, ok := target.Value.(map[interface{}]interface{}); ok {
 		_, valueType, ok := types.MapOf(target.Type)
 		if !ok {
-			return Result{}, fmt.Errorf("index: invalid map type %s", target.Type)
+			valueType = inst.Type
 		}
 		if v, exists := mapValue[index.Value]; exists {
 			return load(valueType, v), nil
@@ -1580,45 +1576,40 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 		return Result{}, fmt.Errorf("index: index must be int, got %s", index.Type)
 	}
 
-	// Handle array indexing
-	if strings.HasPrefix(target.Type, "[]<") || strings.HasPrefix(target.Type, "array<") || strings.HasPrefix(target.Type, "[]") {
-		switch arr := target.Value.(type) {
-		case []int:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "int", Value: arr[indexVal]}, nil
-		case []string:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "string", Value: arr[indexVal]}, nil
-		case []float64:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "float", Value: arr[indexVal]}, nil
-		case []bool:
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			return Result{Type: "bool", Value: arr[indexVal]}, nil
-		case []interface{}:
-			// Arrays of structs (and other non-primitive elements).
-			if indexVal < 0 || indexVal >= len(arr) {
-				return Result{}, indexPanic(indexVal, len(arr))
-			}
-			elemType := arrayElemType(target.Type)
-			if elemType == "" {
-				elemType = inst.Type
-			}
-			return load(elemType, arr[indexVal]), nil
-		default:
-			return Result{}, fmt.Errorf("index: unsupported array type %T", target.Value)
+	switch arr := target.Value.(type) {
+	case []int:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
 		}
+		return Result{Type: "int", Value: arr[indexVal]}, nil
+	case []string:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		return Result{Type: "string", Value: arr[indexVal]}, nil
+	case []float64:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		return Result{Type: "float", Value: arr[indexVal]}, nil
+	case []bool:
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		return Result{Type: "bool", Value: arr[indexVal]}, nil
+	case []interface{}:
+		// Arrays of structs (and other non-primitive elements).
+		if indexVal < 0 || indexVal >= len(arr) {
+			return Result{}, indexPanic(indexVal, len(arr))
+		}
+		elemType := arrayElemType(target.Type)
+		if elemType == "" {
+			elemType = inst.Type
+		}
+		return load(elemType, arr[indexVal]), nil
+	default:
+		return Result{}, fmt.Errorf("index: a value of type %s (%T) does not support indexing", target.Type, target.Value)
 	}
-
-	return Result{}, fmt.Errorf("index: target type %s does not support indexing", target.Type)
 }
 
 // execIndexAssign handles `target[index] = value` for maps and arrays. Arrays
@@ -1995,12 +1986,6 @@ func execCall(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (
 
 	fn, ok := funcs[callee]
 	if !ok {
-		// Check if it's an imported module function (contains a dot but not std.*)
-		if strings.Contains(callee, ".") && !strings.HasPrefix(callee, "std.") {
-			// For now, return a default value for imported functions
-			// In a real implementation, this would need to load and execute the imported module
-			return Result{Type: "int", Value: 0}, nil
-		}
 		// Record coverage for std library functions that aren't intrinsics
 		if strings.HasPrefix(callee, "std.") {
 			recordCoverage(callee, "", 0)
@@ -4510,10 +4495,20 @@ func store(slot string, r Result) interface{} {
 }
 
 // load returns the value that a container with elements (or a field) of type
-// slot holds as v.
+// slot holds as v. If slot is any, a union or a type parameter, the value tells
+// its type; numbers that are Go ints need no more than that they are not floats.
 func load(slot string, v interface{}) Result {
-	if c, ok := v.(charInAny); ok {
-		return Result{Type: "char", Value: int(c)}
+	switch v := v.(type) {
+	case charInAny:
+		return Result{Type: "char", Value: int(v)}
+	case float64:
+		if slot != "double" {
+			slot = "float"
+		}
+	case string:
+		slot = "string"
+	case bool:
+		slot = "bool"
 	}
 	return Result{Type: slot, Value: copyValue(v)}
 }

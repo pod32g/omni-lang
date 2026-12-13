@@ -1727,6 +1727,9 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 
 	if qualifiedName != "" {
 		if sig, exists := c.functions[qualifiedName]; exists {
+			if len(sig.TypeParams) > 0 {
+				return c.checkGenericFunctionCall(expr, sig, qualifiedName)
+			}
 			c.checkCallable(expr.Span(), qualifiedName, sig.Params, sig.Return)
 			if len(expr.Args) != len(sig.Params) {
 				c.report(expr.Span(), fmt.Sprintf("argument count mismatch: function %s expects %d arguments, got %d", qualifiedName, len(sig.Params), len(expr.Args)),
@@ -2926,7 +2929,7 @@ func (c *Checker) isAssignable(fromType, toType string) bool {
 
 	// A union value may hold any of its members, so it only fits where all of
 	// them do.
-	if c.isUnionType(fromType) && !c.isUnionType(toType) && !types.IsFunc(toType) {
+	if c.isUnionType(fromType) && !types.IsFunc(toType) && !c.typesEqual(fromType, toType) {
 		for _, member := range types.UnionMembers(fromType) {
 			if !c.isAssignable(member, toType) {
 				return false

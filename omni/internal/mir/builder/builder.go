@@ -1873,22 +1873,13 @@ func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {
 		resultType = types.Canonical(expr.ResultType)
 	} else if strings.HasPrefix(calleeName, "std.") {
 		// typed above
+	} else if sig, exists := fb.sigs[calleeName]; exists {
+		resultType = sig.Return
+		if sig.Generic && expr.ResultType != "" {
+			resultType = fb.mb.mirType(expr.ResultType) // T is known here
+		}
 	} else if strings.Contains(calleeName, ".") {
-		// For imported module functions, try to get signature from function signatures
-		if sig, exists := fb.sigs[calleeName]; exists {
-			resultType = sig.Return
-		} else {
-			// Fallback: assume int return for unknown imported functions
-			resultType = "int"
-		}
-	} else {
-		// Regular local function call
-		if sig, exists := fb.sigs[calleeName]; exists {
-			resultType = sig.Return
-			if sig.Generic && expr.ResultType != "" {
-				resultType = fb.mb.mirType(expr.ResultType) // T is known here
-			}
-		}
+		return mirValue{}, fmt.Errorf("mir builder: call of unknown function %q", calleeName)
 	}
 
 	sig := fb.sigs[calleeName]
@@ -2261,7 +2252,7 @@ func (fb *functionBuilder) emitLambda(lambda *ast.LambdaExpr) (mirValue, error) 
 	fb.mb.lambdaCount++
 
 	// The checker recorded the lambda's function type; parameters whose type
-	// the context does not determine are int (docs/spec/semantics.md 5c).
+	// the context does not determine are int (docs/spec/semantics.md 5d).
 	paramTypes, returnType, ok := types.Func(fb.mb.mirType(lambda.FuncType))
 	if !ok || len(paramTypes) != len(lambda.Params) {
 		paramTypes, returnType = make([]string, len(lambda.Params)), "int"
