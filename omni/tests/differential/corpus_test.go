@@ -84,7 +84,8 @@ var curated = []string{
 //
 // A testdata program may come with <name>.stdout (and optionally
 // <name>.stderr plus a `// exit: N` directive) holding the outcome required by
-// docs/spec/semantics.md. A `// known-issue: <text>` directive marks a program
+// docs/spec/semantics.md. `// args: a b` runs it with those arguments.
+// A `// known-issue: <text>` directive marks a program
 // that currently fails for a reason tracked elsewhere: the test is skipped
 // with the details instead of failing, and reports when the issue is gone.
 // `// known-issue(vm): <text>` limits that to the backends whose name starts
@@ -130,7 +131,8 @@ func TestCorpus(t *testing.T) {
 			}
 			src := string(srcBytes)
 			want := expectedOutcome(t, abs, src)
-			outs, errs := runAll(t, abs)
+			args, _ := directive(src, "args")
+			outs, errs := runAll(t, abs, strings.Fields(args)...)
 			if text, ok := directive(src, "error"); ok {
 				if diff := notRejected(abs, outs, errs, text); diff != "" {
 					t.Error(diff)

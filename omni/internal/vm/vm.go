@@ -315,69 +315,6 @@ func execAwait(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 	return operand, nil
 }
 
-func hasFlag(name string) bool {
-	args := cloneCLIArgs()
-	if len(args) == 0 {
-		return false
-	}
-	bare := "--" + name
-	withValue := bare + "="
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, withValue) || arg == bare {
-			return true
-		}
-	}
-	return false
-}
-
-func getFlagValue(name, defaultValue string) string {
-	args := cloneCLIArgs()
-	if len(args) == 0 {
-		return defaultValue
-	}
-	bare := "--" + name
-	withValue := bare + "="
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, withValue) {
-			return arg[len(withValue):]
-		}
-		if arg == bare {
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-				return args[i+1]
-			}
-			return "true"
-		}
-	}
-	return defaultValue
-}
-
-func positionalArgValue(index int, defaultValue string) string {
-	if index < 0 {
-		return defaultValue
-	}
-	args := cloneCLIArgs()
-	if len(args) == 0 {
-		return defaultValue
-	}
-	positionals := 0
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, "--") {
-			if !strings.Contains(arg, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-				i++
-			}
-			continue
-		}
-		if positionals == index {
-			return arg
-		}
-		positionals++
-	}
-	return defaultValue
-}
-
 func buildTestingSuiteStruct(id int) map[string]interface{} {
 	return map[string]interface{}{
 		"id": id,
@@ -2980,46 +2917,6 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 			args = []string{}
 		}
 		return Result{Type: "array<string>", Value: args}, true
-	case "std.os.has_flag":
-		if len(operands) == 1 {
-			name, err := toString(operandValue(fr, operands[0]))
-			if err != nil {
-				return Result{Type: "bool", Value: false}, true
-			}
-			return Result{Type: "bool", Value: hasFlag(name)}, true
-		}
-		return Result{Type: "bool", Value: false}, true
-	case "std.os.get_flag":
-		if len(operands) == 2 {
-			name, err1 := toString(operandValue(fr, operands[0]))
-			if err1 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			def, err2 := toString(operandValue(fr, operands[1]))
-			if err2 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			return Result{Type: "string", Value: getFlagValue(name, def)}, true
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.os.positional_arg":
-		if len(operands) == 2 {
-			index, err1 := toInt(operandValue(fr, operands[0]))
-			if err1 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			def, err2 := toString(operandValue(fr, operands[1]))
-			if err2 != nil {
-				return Result{Type: "string", Value: ""}, true
-			}
-			return Result{Type: "string", Value: positionalArgValue(index, def)}, true
-		}
-		return Result{Type: "string", Value: ""}, true
-	case "std.os.args_count":
-		cliArgsMu.RLock()
-		count := len(cliArgs)
-		cliArgsMu.RUnlock()
-		return Result{Type: "int", Value: count}, true
 	case "std.os.exit":
 		code := 0
 		if len(operands) >= 1 {

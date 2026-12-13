@@ -2,12 +2,13 @@
 //
 // IMPLEMENTATION STATUS:
 // [IMPLEMENTED] (Runtime): exit, read_file, write_file, append_file, getenv, setenv,
-//    unsetenv, getcwd, chdir, mkdir, rmdir, remove, rename, copy, exists, is_file, is_dir
-// [STUB] (No implementation): args, args_count, has_flag, get_flag, positional_arg
+//    unsetenv, getcwd, chdir, mkdir, rmdir, remove, rename, copy, exists, is_file, is_dir, args
 //
 // Functions marked as "intrinsic" are wired to runtime functions during compilation.
 // Functions with stub bodies (returning default values) are NOT implemented and will
 // emit compiler warnings when called.
+
+import std.string
 
 // args returns the command-line arguments passed to the program
 // [IMPLEMENTED] Implemented in runtime
@@ -17,35 +18,57 @@ func args():array<string> {
     return []
 }
 
-// args_count returns the number of command-line arguments
-// [IMPLEMENTED] Implemented in runtime
+// args_count returns the number of command-line arguments, len(args())
 func args_count():int {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
-    return 0
+    return len(std.os.args())
 }
 
-// has_flag checks if --name is present in the argument list
-// [IMPLEMENTED] Implemented in runtime
+// has_flag checks if --name or --name=value is among the arguments
 func has_flag(name:string):bool {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
+    for arg in std.os.args() {
+        if arg == "--" + name || std.string.starts_with(arg, "--" + name + "=") {
+            return true
+        }
+    }
     return false
 }
 
-// get_flag returns the value passed as --name=value or --name value
-// [IMPLEMENTED] Implemented in runtime
+// get_flag returns the value passed as --name=value or --name value, "true" for
+// a --name without a value, and default_value if there is neither
 func get_flag(name:string, default_value:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
+    let args = std.os.args()
+    let prefix = "--" + name + "="
+    for i:int = 0; i < len(args); i++ {
+        if std.string.starts_with(args[i], prefix) {
+            return std.string.substring(args[i], len(prefix), len(args[i]))
+        }
+        if args[i] == "--" + name {
+            if i + 1 < len(args) && !std.string.starts_with(args[i + 1], "--") {
+                return args[i + 1]
+            }
+            return "true"
+        }
+    }
     return default_value
 }
 
-// positional_arg returns the positional argument at index (0-based)
-// [IMPLEMENTED] Implemented in runtime
+// positional_arg returns the argument at index (0-based) among those that are
+// neither a --flag nor the value of one (the argument after a --flag without =)
 func positional_arg(index:int, default_value:string):string {
-    // This is an intrinsic function that will be wired to the runtime
-    // during compilation. The actual implementation is in the backend.
+    let args = std.os.args()
+    var position = 0
+    for i:int = 0; i < len(args); i++ {
+        if std.string.starts_with(args[i], "--") {
+            if !std.string.contains(args[i], "=") && i + 1 < len(args) && !std.string.starts_with(args[i + 1], "--") {
+                i++
+            }
+        } else {
+            if position == index {
+                return args[i]
+            }
+            position++
+        }
+    }
     return default_value
 }
 

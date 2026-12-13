@@ -90,16 +90,16 @@ func (o outcome) String() string {
 // the program could not be run at all (e.g. C compilation failed).
 type backend struct {
 	name string
-	run  func(t *testing.T, src string) (outcome, error)
+	run  func(t *testing.T, src string, args []string) (outcome, error)
 }
 
 var backends = []backend{
 	{"vm", runVM},
-	{"vm-O2", func(t *testing.T, src string) (outcome, error) {
-		return execute(filepath.Dir(src), omnirBin, "-O", "O2", src)
+	{"vm-O2", func(t *testing.T, src string, args []string) (outcome, error) {
+		return execute(filepath.Dir(src), omnirBin, append([]string{"-O", "O2", src}, args...)...)
 	}},
-	{"c-O0", func(t *testing.T, src string) (outcome, error) { return runC(t, src, "O0") }},
-	{"c-O2", func(t *testing.T, src string) (outcome, error) { return runC(t, src, "O2") }},
+	{"c-O0", func(t *testing.T, src string, args []string) (outcome, error) { return runC(t, src, "O0", args) }},
+	{"c-O2", func(t *testing.T, src string, args []string) (outcome, error) { return runC(t, src, "O2", args) }},
 }
 
 func baseEnv() []string {
@@ -155,26 +155,26 @@ func executeTimeout(timeout time.Duration, dir, name string, args ...string) (ou
 	return out, nil
 }
 
-func runVM(t *testing.T, src string) (outcome, error) {
-	return execute(filepath.Dir(src), omnirBin, src)
+func runVM(t *testing.T, src string, args []string) (outcome, error) {
+	return execute(filepath.Dir(src), omnirBin, append([]string{src}, args...)...)
 }
 
-func runC(t *testing.T, src, opt string) (outcome, error) {
+func runC(t *testing.T, src, opt string, args []string) (outcome, error) {
 	exe := filepath.Join(t.TempDir(), "prog-"+opt)
 	// Run omnic from the module root so it finds runtime/.
 	res, err := execute(omniRoot, omnicBin, "-backend", "c", "-emit", "exe", "-O", opt, "-o", exe, src)
 	if err != nil || res.Exit != 0 {
 		return outcome{}, fmt.Errorf("omnic -O %s failed (%v):\n%s%s", opt, err, res.Stdout, res.Stderr)
 	}
-	return execute(filepath.Dir(src), exe)
+	return execute(filepath.Dir(src), exe, args...)
 }
 
-// runAll runs src on every backend.
-func runAll(t *testing.T, src string) (map[string]outcome, map[string]error) {
+// runAll runs src on every backend with the command-line arguments args.
+func runAll(t *testing.T, src string, args ...string) (map[string]outcome, map[string]error) {
 	outs := map[string]outcome{}
 	errs := map[string]error{}
 	for _, b := range backends {
-		o, err := b.run(t, src)
+		o, err := b.run(t, src, args)
 		if err != nil {
 			errs[b.name] = err
 			continue

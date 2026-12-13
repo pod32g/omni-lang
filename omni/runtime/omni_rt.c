@@ -1754,60 +1754,6 @@ void omni_args_init(int argc, char** argv) {
     omni_args_count_val = argc;
 }
 
-int32_t omni_args_count(void) {
-    return omni_args_count_val;
-}
-
-const char* omni_args_get(int32_t index) {
-    if (!omni_args_array || index < 0 || index >= omni_args_count_val) {
-        return NULL;
-    }
-    return omni_args_array[index];
-}
-
-int32_t omni_args_has_flag(const char* name) {
-    if (!name || !omni_args_array) return 0;
-    char flag[256];
-    snprintf(flag, sizeof(flag), "--%s", name);
-    for (int32_t i = 1; i < omni_args_count_val; i++) {
-        if (strcmp(omni_args_array[i], flag) == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-const char* omni_args_get_flag(const char* name, const char* default_value) {
-    if (!name || !omni_args_array) return default_value;
-    char flag[256];
-    snprintf(flag, sizeof(flag), "--%s=", name);
-    size_t flag_len = strlen(flag);
-    
-    for (int32_t i = 1; i < omni_args_count_val; i++) {
-        if (strncmp(omni_args_array[i], flag, flag_len) == 0) {
-            return omni_args_array[i] + flag_len;
-        }
-        if (strcmp(omni_args_array[i], flag) == 0 && i + 1 < omni_args_count_val) {
-            return omni_args_array[i + 1];
-        }
-    }
-    return default_value;
-}
-
-const char* omni_args_positional(int32_t index, const char* default_value) {
-    if (!omni_args_array) return default_value;
-    int32_t pos_idx = 0;
-    for (int32_t i = 1; i < omni_args_count_val; i++) {
-        if (omni_args_array[i][0] != '-') {
-            if (pos_idx == index) {
-                return omni_args_array[i];
-            }
-            pos_idx++;
-        }
-    }
-    return default_value;
-}
-
 // Process ID functions
 int32_t omni_getpid(void) {
 #ifdef _WIN32
@@ -6835,10 +6781,10 @@ omni_slice_t omni_map_values_sorted_string_int(omni_map_t* map) {
 
 // std.os.args: the program arguments (without the program name).
 omni_slice_t omni_args_slice(void) {
-    int32_t n = omni_args_count() > 0 ? omni_args_count() - 1 : 0;
+    int32_t n = omni_args_count_val > 0 ? omni_args_count_val - 1 : 0;
     omni_slice_t out = omni_slice_new(n, sizeof(const char*));
     for (int32_t i = 0; i < n; i++) {
-        ((const char**)out.data)[i] = omni_args_get(i + 1);
+        ((const char**)out.data)[i] = omni_args_array[i + 1];
     }
     return out;
 }

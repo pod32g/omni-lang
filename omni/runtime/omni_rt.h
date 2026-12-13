@@ -761,11 +761,6 @@ const char* omni_time_zone_name(void);
 
 // Command-line argument functions
 void omni_args_init(int argc, char** argv);
-int32_t omni_args_count(void);
-const char* omni_args_get(int32_t index);
-int32_t omni_args_has_flag(const char* name);
-const char* omni_args_get_flag(const char* name, const char* default_value);
-const char* omni_args_positional(int32_t index, const char* default_value);
 
 // Process ID functions
 int32_t omni_getpid(void);

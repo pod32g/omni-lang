@@ -1381,14 +1381,13 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			// If the MIR says void but a result is used (inst.ID valid AND variable
 			// is pre-declared from the function-scope sweep), assign anyway and
 			// assume int32_t — this covers runtime intrinsics whose return type
-			// was lost during type checking (e.g. omni_args_count, omni_getpid).
+			// was lost during type checking (e.g. omni_getpid).
 			// Handle void function calls differently.
 			// Special case: a small set of runtime intrinsics actually return int
 			// but lose their return type in the MIR. When these appear with a
 			// valid inst.ID that's already been pre-declared (i.e. a later
 			// instruction will reference the result), emit the assignment.
 			valueReturningVoidIntrinsics := map[string]bool{
-				"omni_args_count":           true,
 				"omni_getpid":               true,
 				"omni_getppid":              true,
 				"omni_time_now_unix":        true,
@@ -1402,9 +1401,6 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				"omni_ip_parse":             true,
 				"omni_network_get_local_ip": true,
 				"omni_url_parse":            true,
-				"omni_args_has_flag":        true,
-				"omni_args_get_flag":        true,
-				"omni_args_get":             true,
 				"omni_ip_to_string":         true,
 				"omni_url_to_string":        true,
 				"omni_dns_reverse_lookup":   true,
@@ -3882,16 +3878,6 @@ func (g *CGenerator) mapFunctionName(funcName string) string {
 		return "omni_is_file"
 	case "std.os.is_dir":
 		return "omni_is_dir"
-	case "std.os.args":
-		return "omni_args_get"
-	case "std.os.args_count":
-		return "omni_args_count"
-	case "std.os.has_flag":
-		return "omni_args_has_flag"
-	case "std.os.get_flag":
-		return "omni_args_get_flag"
-	case "std.os.positional_arg":
-		return "omni_args_positional"
 	case "std.os.getpid":
 		return "omni_getpid"
 	case "std.os.getppid":
@@ -4178,11 +4164,6 @@ func (g *CGenerator) hasRuntimeImplementation(funcName string) bool {
 		"std.time.time_zone_name":     "omni_time_zone_name",
 
 		// Command-line argument functions
-		"std.os.args":           "omni_args_get",
-		"std.os.args_count":     "omni_args_count",
-		"std.os.has_flag":       "omni_args_has_flag",
-		"std.os.get_flag":       "omni_args_get_flag",
-		"std.os.positional_arg": "omni_args_positional",
 
 		// Process ID functions
 		"std.os.getpid":  "omni_getpid",
