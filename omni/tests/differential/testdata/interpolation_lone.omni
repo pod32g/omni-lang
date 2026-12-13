@@ -1,0 +1,12 @@
+// "${x}" is a string even when the interpolation is its only part.
+import std
+
+func label(n:int):string { return "${n}" }
+
+func main():int {
+    let s:string = "${1.5}"
+    std.io.println(label(7) + s + "${true}" + "${'c'}")
+    std.io.println(len("${1234}"))
+    std.io.println("${12}" == "12")
+    return 0
+}

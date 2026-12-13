@@ -2624,9 +2624,16 @@ func (fb *functionBuilder) emitStringInterpolation(expr *ast.StringInterpolation
 				return mirValue{}, err
 			}
 
-			// If the expression is not already a string, we need to convert it
-			// For now, we'll assume the C backend will handle the conversion
-			// In a more sophisticated implementation, we'd add explicit conversion instructions here
+			// strcat converts its operands to strings. A lone non-string part
+			// ("${n}") has nothing to be concatenated with, so append it to
+			// the empty string: an interpolation is always a string.
+			if len(expr.Parts) == 1 && partValue.Type != "string" {
+				empty, err := fb.emitLiteral(&ast.LiteralExpr{SpanInfo: part.Span, Kind: ast.LiteralString, Value: `""`})
+				if err != nil {
+					return mirValue{}, err
+				}
+				return fb.emitStringConcatenation(empty, partValue)
+			}
 		}
 
 		if err != nil {
