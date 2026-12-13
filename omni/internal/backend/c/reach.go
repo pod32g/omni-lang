@@ -10,10 +10,9 @@ import (
 // reachableModule drops functions that nothing uses and that may not compile:
 // those of std modules, some of which have placeholder bodies, and those of the
 // program that have no C signature (generic functions, any and union
-// parameters; the checker rejects their calls). A function is used if main or
-// another program function calls it, refers to it as a value (func.ref,
-// closures) or names it in any literal operand. Modules without main are
-// returned unchanged.
+// parameters; the checker rejects their calls). A function is used if another
+// used function, or any function of the program, calls it, refers to it as a
+// value (func.ref, closures) or names it in any literal operand.
 func reachableModule(mod *mir.Module) *mir.Module {
 	if mod == nil {
 		return mod
@@ -21,9 +20,6 @@ func reachableModule(mod *mir.Module) *mir.Module {
 	byName := make(map[string]*mir.Function, len(mod.Functions))
 	for _, fn := range mod.Functions {
 		byName[fn.Name] = fn
-	}
-	if byName["main"] == nil {
-		return mod
 	}
 	seen := map[string]bool{}
 	var work []string

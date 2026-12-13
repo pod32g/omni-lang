@@ -566,42 +566,26 @@ func TestParseForStmt(t *testing.T) {
 	}
 }
 
-func TestTransformTokensForNestedGenerics(t *testing.T) {
-	tests := []struct {
-		name        string
-		input       string
-		expectError bool
-	}{
-		{
-			name:        "simple generic",
-			input:       "let x: Box<int> = null",
-			expectError: false,
-		},
-		{
-			name:        "nested generic",
-			input:       "let x: Box<Box<int>> = null",
-			expectError: false,
-		},
-		{
-			name:        "generic with multiple args",
-			input:       "let x: Pair<int, string> = null",
-			expectError: false,
-		},
-		{
-			name:        "generic in function",
-			input:       "func test<T>(x: T): T { return x }",
-			expectError: false,
-		},
+// TestClosingTypeArguments: a >> closes two type argument lists where a type
+// ends, and is a shift everywhere else.
+func TestClosingTypeArguments(t *testing.T) {
+	for _, src := range []string{
+		"type Grid = array<array<int>>\nfunc f() {}",
+		"type Deep = array<array<array<array<int>>>>\nfunc f() {}",
+		"struct S {\n a:map<string,array<int>>\n}",
+		"func f():array<array<int>> { return [] }",
+		"func f(x:array<array<int>>, y:int) { let z = y >> 2 }",
+		"func f<T>(x:T):T { return x }",
+		"func f(a:int, b:int) { g(a < b >> 1) }",
+		"func f(a:int, b:int) { let x = [a < b, b >> 1, a << 2 >> 1] }",
+		"func f(a:int) { let x = Box<array<int>>{value: [a >> 1]} }",
+		"func f(a:int) { let x = \"${a < 2 >> 1}\" }",
+	} {
+		if _, err := parser.Parse("test.omni", src); err != nil {
+			t.Errorf("%s\n%v", src, err)
+		}
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := parser.Parse("test.omni", tt.input)
-			if tt.expectError && err == nil {
-				t.Error("expected error but got none")
-			} else if !tt.expectError && err != nil {
-				t.Logf("Unexpected errors (may be acceptable): %v", err)
-			}
-		})
+	if _, err := parser.Parse("test.omni", "func f(a:int) { let x = a > > 1 }"); err == nil {
+		t.Error("a > > 1 was accepted")
 	}
 }

@@ -2,6 +2,7 @@ package differential
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -229,4 +230,42 @@ func splitBackends(outs map[string]outcome, errs map[string]error, prefix string
 		}
 	}
 	return mo, me
+}
+
+// TestExamplesCompile compiles every hosted example with the C backend and for
+// the VM, which must say so if it has no runtime for one (the web servers). The
+// examples in curated run as well.
+func TestExamplesCompile(t *testing.T) {
+	examples := filepath.Join(omniRoot, "examples")
+	err := filepath.WalkDir(examples, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == "baremetal" {
+			return filepath.SkipDir // built by tests/freestanding
+		}
+		if filepath.Ext(path) != ".omni" {
+			return nil
+		}
+		rel, err := filepath.Rel(examples, path)
+		if err != nil {
+			return err
+		}
+		t.Run(strings.TrimSuffix(rel, ".omni"), func(t *testing.T) {
+			t.Parallel()
+			out := filepath.Join(t.TempDir(), "out")
+			res, err := execute(omniRoot, omnicBin, "-backend", "c", "-emit", "exe", "-o", out, path)
+			if err != nil || res.Exit != 0 {
+				t.Errorf("C backend (%v):\n%s", err, res)
+			}
+			res, err = execute(omniRoot, omnicBin, "-backend", "vm", "-emit", "mir", "-o", out+".mir", path)
+			if err != nil || res.Exit != 0 && !strings.Contains(res.Stderr, "only available in compiled programs") {
+				t.Errorf("VM (%v):\n%s", err, res)
+			}
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
