@@ -22,7 +22,9 @@ func (g *CGenerator) emitStdArrayCall(funcName string, inst *mir.Instruction) bo
 		elemFallback = g.operandType(args[len(args)-1])
 	}
 	ct := g.arrayElemCType(args[0], elemFallback)
-	ref := func(i int) string { return fmt.Sprintf("&(%s){%s}", ct, g.getOperandValue(args[i])) }
+	// An array of one element: &(T){v} would initialise the first field of a
+	// struct T, not the struct.
+	ref := func(i int) string { return fmt.Sprintf("(%s[]){%s}", ct, g.getOperandValue(args[i])) }
 	size := "sizeof(" + ct + ")"
 	result := func(expr string) bool {
 		if inst.ID == mir.InvalidValue || funcName == "std.array.fill" || funcName == "std.array.copy" {

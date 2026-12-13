@@ -1,0 +1,28 @@
+// Function values as results, parameters, elements, fields and type arguments.
+import std
+
+struct Box<T> { v:T }
+struct Rule { name:string test:(int, string) -> bool }
+
+func inc(n:int):int { return n + 1 }
+func dbl(n:int):int { return n * 2 }
+func pick(up:bool):(int) -> int {
+    if up { return inc }
+    return dbl
+}
+func twice(f:(int) -> int, n:int):int { return f(f(n)) }
+func open(b:Box<(int) -> int>):(int) -> int { return b.v }
+func long_name(n:int, s:string):bool { return len(s) > n }
+
+func main():int {
+    var fs:array<(int) -> int> = [inc, dbl]
+    fs = std.array.append(fs, pick(true))
+    fs = std.array.concat(fs, [pick(false)])
+    var total = 0
+    for f in fs { total = total * 10 + f(3) }
+    let r = Rule{name: "long", test: long_name}
+    let t = r.test
+    let b = open(Box<(int) -> int>{v: dbl})
+    std.io.println("${total} ${twice(pick(false), 5)} ${b(21)} ${t(2, "abc")} ${t(3, "abc")}")
+    return 0
+}

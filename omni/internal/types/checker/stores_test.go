@@ -39,3 +39,31 @@ func TestStoresAreTypeChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestStructsHaveAFiniteSize(t *testing.T) {
+	main := "\nfunc main(): int { return 0 }\n"
+	for _, src := range []string{
+		"struct Tree { kids:array<Tree> parent:map<string,Tree> }",
+		"struct Node { next:*Node visit:(Node) -> Node }",
+		"struct Box<T> { v:T }\nstruct X { b:Box<Box<int>> c:Box<X2> }\nstruct X2 { b:Box<int> }",
+		"struct Pair<A,B> { a:A flipped:array<Pair<B,A>> }",
+	} {
+		if err := checkSource(t, src+main); err != nil {
+			t.Errorf("%s: unexpected error: %v", src, err)
+		}
+	}
+	for src, want := range map[string]string{
+		"struct A { a:A }":                                 "struct A contains itself by value",
+		"struct B { c:C }\nstruct C { b:B }":               "struct C contains itself by value",
+		"struct N<T> { v:T next:N<T> }":                    "struct N contains itself by value",
+		"struct Box<T> { v:T }\nstruct T1 { kid:Box<T1> }": "struct T1 contains itself by value",
+		"struct Alias { v:Other }\ntype Other = Alias":     "struct Alias contains itself by value",
+		"struct G<T> { v:T next:array<G<array<T>>> }":      "struct G needs ever larger instances of itself",
+		"struct H<T> { v:T next:H<array<T>> }":             "struct H needs ever larger instances of itself",
+	} {
+		err := checkSource(t, src+main)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %q, got %v", src, want, err)
+		}
+	}
+}

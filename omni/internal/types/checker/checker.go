@@ -167,88 +167,48 @@ func (c *Checker) isFunctionTypeParam(name string, typeParams []ast.TypeParam) b
 	return false
 }
 
-// inferTypeParametersFromGeneric infers type parameters from generic types
-// For example, if expected is "array<T>" and argType is "array<int>", it infers T = int
-// Now handles arbitrary generic types like Result<T>, List<T>, etc.
-func (c *Checker) inferTypeParametersFromGeneric(expected, argType string, typeParams []ast.TypeParam) map[string]string {
-	inferred := make(map[string]string)
-
-	// Find the generic delimiter position for both types
-	expectedLess := strings.Index(expected, "<")
-	argLess := strings.Index(argType, "<")
-
-	// Both must be generic types
-	if expectedLess == -1 || argLess == -1 {
-		return inferred
+// matchTypeParams walks expected and actual together and calls bind for every
+// type parameter it finds: matching array<(T) -> U> with array<(int) -> bool>
+// binds T to int and U to bool. Where the types differ in shape it stops; the
+// caller compares them once the parameters are known.
+func (c *Checker) matchTypeParams(expected, actual string, params []ast.TypeParam, bind func(name, typ string)) {
+	expected, actual = strings.TrimSpace(expected), strings.TrimSpace(actual)
+	if c.isFunctionTypeParam(expected, params) {
+		bind(expected, actual)
+		return
 	}
-
-	// Extract base type names (everything before <)
-	expectedBase := expected[:expectedLess]
-	argBase := argType[:argLess]
-
-	// Base types must match (e.g., both "array" or both "Result")
-	if expectedBase != argBase {
-		return inferred
-	}
-
-	// Extract inner types (everything between < and >)
-	// Find the matching > for the < we found, accounting for nested generics
-	expectedGreater := c.findMatchingGreater(expected, expectedLess)
-	argGreater := c.findMatchingGreater(argType, argLess)
-
-	if expectedGreater == -1 || argGreater == -1 {
-		return inferred // Malformed generic type
-	}
-
-	expectedInner := expected[expectedLess+1 : expectedGreater]
-	argInner := argType[argLess+1 : argGreater]
-
-	// Handle single type parameter: TypeName<T> vs TypeName<int>
-	if !strings.Contains(expectedInner, ",") && !strings.Contains(argInner, ",") {
-		// Single type parameter
-		if c.isFunctionTypeParam(strings.TrimSpace(expectedInner), typeParams) {
-			inferred[strings.TrimSpace(expectedInner)] = strings.TrimSpace(argInner)
-		}
-		return inferred
-	}
-
-	// Handle multiple type parameters: TypeName<K,V> vs TypeName<string,int>
-	// Split by comma, but be careful of nested generics
-	_, expectedParts, _ := types.Generic("_<" + expectedInner + ">")
-	_, argParts, _ := types.Generic("_<" + argInner + ">")
-
-	if len(expectedParts) == len(argParts) {
-		for i := 0; i < len(expectedParts); i++ {
-			expectedPart := strings.TrimSpace(expectedParts[i])
-			argPart := strings.TrimSpace(argParts[i])
-			if c.isFunctionTypeParam(expectedPart, typeParams) {
-				inferred[expectedPart] = argPart
+	each := func(expected, actual []string) {
+		for i := range expected {
+			if len(expected) == len(actual) {
+				c.matchTypeParams(expected[i], actual[i], params, bind)
 			}
 		}
 	}
-
-	return inferred
-}
-
-// findMatchingGreater finds the matching > for a < at the given position
-// Handles nested generics by tracking depth
-func (c *Checker) findMatchingGreater(typeStr string, lessPos int) int {
-	if lessPos < 0 || lessPos >= len(typeStr) {
-		return -1
-	}
-	depth := 1
-	for i := lessPos + 1; i < len(typeStr); i++ {
-		switch typeStr[i] {
-		case '<':
-			depth++
-		case '>':
-			depth--
-			if depth == 0 {
-				return i
-			}
+	if eParams, eResult, ok := types.Func(expected); ok {
+		if aParams, aResult, ok := types.Func(actual); ok {
+			each(eParams, aParams)
+			c.matchTypeParams(eResult, aResult, params, bind)
 		}
+		return
 	}
-	return -1 // No matching >
+	if strings.HasPrefix(expected, "*") && strings.HasPrefix(actual, "*") {
+		c.matchTypeParams(expected[1:], actual[1:], params, bind)
+		return
+	}
+	if strings.HasSuffix(expected, "?") {
+		c.matchTypeParams(strings.TrimRight(expected, "?"), strings.TrimRight(actual, "?"), params, bind)
+		return
+	}
+	if eElem, ok := types.ArrayElem(expected); ok {
+		if aElem, ok := types.ArrayElem(actual); ok {
+			c.matchTypeParams(eElem, aElem, params, bind)
+		}
+		return
+	}
+	eBase, eArgs, _ := types.Generic(expected)
+	if aBase, aArgs, ok := types.Generic(actual); ok && aBase == eBase {
+		each(eArgs, aArgs)
+	}
 }
 
 // Symbol represents an entry in the scope stack.
@@ -421,6 +381,11 @@ func (c *Checker) checkModule(mod *ast.Module) {
 	}
 	c.expandDeclaredAliases()
 	for _, decl := range mod.Decls {
+		if d, ok := decl.(*ast.StructDecl); ok && !strings.Contains(d.Name, ".") {
+			c.checkStructSize(d)
+		}
+	}
+	for _, decl := range mod.Decls {
 		switch d := decl.(type) {
 		case *ast.LetDecl:
 			c.checkLet(d, false)
@@ -439,6 +404,72 @@ func (c *Checker) checkModule(mod *ast.Module) {
 				c.checkFunc(d)
 			}
 		}
+	}
+}
+
+// checkStructSize rejects structs without a finite size. Structs are values, so
+// one that contains itself, directly or through other structs, cannot exist;
+// nor can a generic struct that needs ever larger instances of itself.
+func (c *Checker) checkStructSize(decl *ast.StructDecl) {
+	self := decl.Name
+	if len(decl.TypeParams) > 0 {
+		params := make([]string, len(decl.TypeParams))
+		for i, p := range decl.TypeParams {
+			params[i] = p.Name
+		}
+		self += "<" + strings.Join(params, ",") + ">"
+	}
+	const maxDepth = 64
+	found, endless := false, false
+	inside, mentioned := map[string]bool{}, map[string]bool{}
+	// visit follows t, a type that self stores by value or only mentions, as
+	// the element type of an array for example.
+	var visit func(t string, stored bool, depth int)
+	visitFields := func(t string, stored bool, depth int) {
+		base, args, _ := types.Generic(t)
+		params := make([]string, len(c.structTypeParams[base]))
+		for i, p := range c.structTypeParams[base] {
+			params[i] = p.Name
+		}
+		fields := c.structFields[base]
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			visit(types.Substitute(fields[name], params, args), stored, depth+1)
+		}
+	}
+	visit = func(t string, stored bool, depth int) {
+		base, _, _ := types.Generic(t)
+		_, isStruct := c.structFields[base]
+		switch {
+		case found || endless:
+		case stored && t == self:
+			found = true
+		case depth > maxDepth:
+			endless = true
+		case isStruct && stored && !inside[t]:
+			inside[t], mentioned[t] = true, true
+			visitFields(t, true, depth)
+		case isStruct && !mentioned[t]:
+			mentioned[t] = true
+			visitFields(t, false, depth)
+		}
+		if !isStruct || strings.Contains(t, "<") {
+			for _, part := range types.Parts(t) {
+				visit(part, false, depth)
+			}
+		}
+	}
+	visitFields(self, true, 0)
+	if found {
+		c.report(decl.Span(), fmt.Sprintf("struct %s contains itself by value", decl.Name),
+			fmt.Sprintf("it would have no finite size; use a pointer field or an array<%s>", self))
+	} else if endless {
+		c.report(decl.Span(), fmt.Sprintf("struct %s needs ever larger instances of itself", decl.Name),
+			fmt.Sprintf("use the type parameters unchanged where %s mentions itself", decl.Name))
 	}
 }
 
@@ -1728,67 +1759,54 @@ func (c *Checker) checkGenericFunctionCall(expr *ast.CallExpr, sig FunctionSigna
 		return typeError
 	}
 
-	// Infer type parameters from arguments
-	typeSubstitutions := make(map[string]string)
-
-	// Check each argument and infer type parameters
+	// Infer the type parameters from the arguments, left to right.
+	var names, concrete []string
+	ok := true
 	for i, arg := range expr.Args {
-		var argType string
-		if i < len(sig.Params) {
-			argType = c.checkExprExpecting(&expr.Args[i], sig.Params[i])
-		} else {
-			argType = c.checkExpr(arg)
+		// What is known so far types the argument: the 1 in append(longs, 1)
+		// is a long.
+		want := types.Substitute(sig.Params[i], names, concrete)
+		if c.mentionsTypeParam(want, sig.TypeParams) {
+			want = typeInfer
 		}
-		if i < len(sig.Params) {
-			expected := sig.Params[i]
-
-			// If the expected type is a type parameter of this function, infer it from the argument
-			if c.isFunctionTypeParam(expected, sig.TypeParams) {
-				if existing, exists := typeSubstitutions[expected]; exists {
-					// Check if the inferred type matches the previous inference
-					if !c.typesEqual(existing, argType) {
-						c.report(arg.Span(), fmt.Sprintf("type parameter %s inferred as both %s and %s", expected, existing, argType),
-							"ensure all arguments for this type parameter have the same type")
-						return typeError
-					}
-				} else {
-					typeSubstitutions[expected] = argType
+		argType := c.checkExprExpecting(&expr.Args[i], want)
+		expected := sig.Params[i]
+		if expected == typeInfer || argType == typeError || argType == typeInfer {
+			continue
+		}
+		c.matchTypeParams(expected, argType, sig.TypeParams, func(name, typ string) {
+			for j := range names {
+				if names[j] != name {
+					continue
 				}
-			} else if expected != typeInfer && argType != typeError && !c.typesEqual(expected, argType) {
-				// Try to infer type parameters from generic types like array<T>
-				inferred := c.inferTypeParametersFromGeneric(expected, argType, sig.TypeParams)
-				for typeParam, concreteType := range inferred {
-					if existing, exists := typeSubstitutions[typeParam]; exists {
-						if !c.typesEqual(existing, concreteType) {
-							c.report(arg.Span(), fmt.Sprintf("type parameter %s inferred as both %s and %s", typeParam, existing, concreteType),
-								"ensure all arguments for this type parameter have the same type")
-							return typeError
-						}
-					} else {
-						typeSubstitutions[typeParam] = concreteType
-					}
+				if ok && !c.typesEqual(concrete[j], typ) {
+					c.report(arg.Span(), fmt.Sprintf("type parameter %s inferred as both %s and %s", name, concrete[j], typ),
+						"ensure all arguments for this type parameter have the same type")
+					ok = false
 				}
-
-				// Check if the expected type contains type parameters that need substitution
-				substitutedExpected := expected
-				for typeParam, concreteType := range typeSubstitutions {
-					substitutedExpected = c.substituteTypeParam(substitutedExpected, typeParam, concreteType)
-				}
-				if !c.typesEqual(substitutedExpected, argType) {
-					c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, substitutedExpected, argType),
-						fmt.Sprintf("convert the argument to %s or use a %s expression", substitutedExpected, substitutedExpected))
-				}
+				return
 			}
+			names, concrete = append(names, name), append(concrete, typ)
+		})
+		if !ok {
+			return typeError
+		}
+		if expected = types.Substitute(expected, names, concrete); !c.typesEqual(expected, argType) {
+			c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
+				fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
 		}
 	}
+	return types.Substitute(sig.Return, names, concrete)
+}
 
-	// Apply type substitutions to return type
-	returnType := sig.Return
-	for typeParam, concreteType := range typeSubstitutions {
-		returnType = c.substituteTypeParam(returnType, typeParam, concreteType)
-	}
-
-	return returnType
+// mentionsTypeParam reports whether one of params occurs in t.
+func (c *Checker) mentionsTypeParam(t string, params []ast.TypeParam) bool {
+	found := false
+	types.Rewrite(t, func(name string) string {
+		found = found || c.isFunctionTypeParam(name, params)
+		return name
+	})
+	return found
 }
 
 func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {

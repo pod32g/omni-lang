@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 const inferTypePlaceholder = "<infer>"
@@ -278,50 +279,29 @@ func (g *CGenerator) writeFunctionDeclarations() {
 			continue
 		}
 
-		// Generate function declaration
-		returnType := g.mapType(fn.ReturnType)
-		funcName := g.mapFunctionName(fn.Name)
-		if fn.Name == "main" {
-			funcName = "omni_main"
-			returnType = "int32_t" // Always use int32_t for omni_main to match runtime (even if async)
-		} else if strings.HasPrefix(fn.ReturnType, "Promise<") {
-			// For async functions (Promise<T>), the function should return omni_promise_t*
-			// The Promise is created at the call site, but the function itself returns the promise
-			returnType = "omni_promise_t*"
-		}
-
-		// Handle function pointer return types
-		if strings.Contains(fn.ReturnType, ") -> ") {
-			// This is a function pointer return type - need special handling
-			g.output.WriteString(g.generateCompleteFunctionSignature(fn.ReturnType, funcName, fn.Params))
-			g.output.WriteString(";\n")
-		} else {
-			g.output.WriteString(fmt.Sprintf("%s %s(", returnType, funcName))
-
-			// Generate parameters
-			for i, param := range fn.Params {
-				if i > 0 {
-					g.output.WriteString(", ")
-				}
-				// Check if this is a function pointer type
-				if strings.Contains(param.Type, ") -> ") {
-					// Generate function pointer parameter with correct C syntax
-					g.output.WriteString(g.mapFunctionTypeWithName(param.Type, param.Name))
-				} else {
-					paramType := g.mapType(param.Type)
-
-					// Special handling for file.read buffer parameter
-					if fn.Name == "file.read" && param.Name == "buffer" && param.Type == "string" {
-						paramType = "char*" // Buffer parameter should be writable
-					}
-
-					g.output.WriteString(fmt.Sprintf("%s %s", paramType, param.Name))
-				}
-			}
-			g.output.WriteString(");\n")
-		}
+		g.output.WriteString(g.functionSignature(fn) + ";\n")
 	}
 	g.output.WriteString("\n")
+}
+
+// functionSignature returns the C signature of fn.
+func (g *CGenerator) functionSignature(fn *mir.Function) string {
+	returnType := g.mapType(fn.ReturnType)
+	funcName := g.mapFunctionName(fn.Name)
+	if fn.Name == "main" {
+		// The runtime calls int32_t omni_main(), also for an async main.
+		funcName = "omni_main"
+		returnType = "int32_t"
+	}
+	params := make([]string, len(fn.Params))
+	for i, param := range fn.Params {
+		paramType := g.mapType(param.Type)
+		if fn.Name == "file.read" && param.Name == "buffer" && param.Type == "string" {
+			paramType = "char*" // Buffer parameter should be writable
+		}
+		params[i] = paramType + " " + param.Name
+	}
+	return fmt.Sprintf("%s %s(%s)", returnType, funcName, strings.Join(params, ", "))
 }
 
 // generateFunction generates C code for a single function
@@ -358,54 +338,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		}
 	}
 
-	// Generate function signature
-	returnType := g.mapType(fn.ReturnType)
-	funcName := g.mapFunctionName(fn.Name)
-	if fn.Name == "main" {
-		funcName = "omni_main"
-		// For async main, we need to await the promise and return int32_t
-		// The runtime expects omni_main to return int32_t, not a promise
-		if strings.HasPrefix(fn.ReturnType, "Promise<") {
-			returnType = "int32_t"
-		} else {
-			returnType = "int32_t" // Always use int32_t for omni_main to match runtime
-		}
-	} else if strings.HasPrefix(fn.ReturnType, "Promise<") {
-		// For async functions (Promise<T>), the function should return omni_promise_t*
-		// The function body will create a promise and return it
-		returnType = "omni_promise_t*"
-	}
-
-	// Handle function pointer return types
-	if strings.Contains(fn.ReturnType, ") -> ") {
-		// This is a function pointer return type - need special handling
-		g.output.WriteString(g.generateCompleteFunctionSignature(fn.ReturnType, funcName, fn.Params))
-		g.output.WriteString(" {\n")
-	} else {
-		g.output.WriteString(fmt.Sprintf("%s %s(", returnType, funcName))
-
-		// Generate parameters
-		for i, param := range fn.Params {
-			if i > 0 {
-				g.output.WriteString(", ")
-			}
-			// Check if this is a function pointer type
-			if strings.Contains(param.Type, ") -> ") {
-				// Generate function pointer parameter with correct C syntax
-				g.output.WriteString(g.mapFunctionTypeWithName(param.Type, param.Name))
-			} else {
-				paramType := g.mapType(param.Type)
-
-				// Special handling for file.read buffer parameter
-				if fn.Name == "file.read" && param.Name == "buffer" && param.Type == "string" {
-					paramType = "char*" // Buffer parameter should be writable
-				}
-
-				g.output.WriteString(fmt.Sprintf("%s %s", paramType, param.Name))
-			}
-		}
-		g.output.WriteString(") {\n")
-	}
+	g.output.WriteString(g.functionSignature(fn) + " {\n")
 
 	// Reset maps for this function to avoid conflicts
 	g.variables = make(map[mir.ValueID]string)
@@ -742,11 +675,8 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 						varType = "omni_struct_t*"
 					}
 				}
-				// Special case for function pointer types
-				if strings.Contains(inst.Type, ") -> ") {
-					// Use mapFunctionTypeWithName to generate correct function pointer type
-					// This already includes the variable name, so we'll handle it specially in the declaration
-					varType = g.mapFunctionTypeWithName(inst.Type, varName)
+				if types.IsFunc(inst.Type) {
+					varType = g.mapFunctionType(inst.Type)
 				}
 				// Default: use the instruction type
 				if varType == "" {
@@ -819,13 +749,7 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 					}
 				}
 				if !isStringConst {
-					// Check if this is a function pointer type (already includes variable name)
-					if strings.Contains(varType, "(*") && strings.Contains(varType, ")(") && strings.Contains(varType, varName) {
-						// Function pointer type already includes variable name, just output type with semicolon
-						g.output.WriteString(fmt.Sprintf("  %s;\n", varType))
-					} else {
-						g.output.WriteString(fmt.Sprintf("  %s%s %s;\n", varType, volatileQual, varName))
-					}
+					g.output.WriteString(fmt.Sprintf("  %s%s %s;\n", varType, volatileQual, varName))
 				}
 				// Mark this variable as declared
 				g.declaredVariables[id] = true
@@ -1836,10 +1760,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					if innerType == "string" {
 						g.promisesToFree[inst.ID] = true
 					}
-				} else if strings.Contains(inst.Type, ") -> ") {
-					// Generate function pointer variable declaration
-					g.output.WriteString(fmt.Sprintf("  %s = %s(",
-						g.mapFunctionTypeWithName(inst.Type, varName), cFuncName))
+				} else if types.IsFunc(inst.Type) {
+					g.output.WriteString(fmt.Sprintf("  %s = %s(", varName, cFuncName))
 					// Add arguments
 					for i, arg := range inst.Operands[1:] {
 						if i > 0 {
@@ -4163,7 +4085,7 @@ func (g *CGenerator) mapType(omniType string) string {
 	}
 
 	// Handle function types: (param1, param2) -> returnType
-	if strings.Contains(omniType, ") -> ") {
+	if types.IsFunc(omniType) {
 		return g.mapFunctionType(omniType)
 	}
 
@@ -4251,214 +4173,19 @@ func (g *CGenerator) mapType(omniType string) string {
 	}
 }
 
-// mapFunctionType converts OmniLang function types to C function pointer types
+// mapFunctionType converts an OmniLang function type to a C function pointer
+// type. __typeof__ makes it an ordinary type specifier: T x, T volatile x,
+// (T)x, (T[]){x} and struct fields need no special syntax.
 func (g *CGenerator) mapFunctionType(omniType string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
+	params, result, ok := types.Func(omniType)
+	if !ok {
 		return "void*" // Fallback for malformed function types
 	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
+	cParams := make([]string, len(params))
+	for i, p := range params {
+		cParams[i] = g.mapType(p)
 	}
-
-	// Build C function pointer type: returnType (*)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*)(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// mapFunctionTypeWithName converts OmniLang function types to C function pointer types with parameter name
-func (g *CGenerator) mapFunctionTypeWithName(omniType string, paramName string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
-		return "void* " + paramName // Fallback for malformed function types
-	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function pointer type with name: returnType (*paramName)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*")
-	cType.WriteString(paramName)
-	cType.WriteString(")(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// mapFunctionReturnType converts OmniLang function types to C function pointer return types
-func (g *CGenerator) mapFunctionReturnType(omniType string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
-		return "void*" // Fallback for malformed function types
-	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function pointer return type: returnType (*)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*)(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// generateFunctionPointerReturnType generates C function pointer return type with function name
-func (g *CGenerator) generateFunctionPointerReturnType(omniType string, funcName string) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(omniType, ") -> ")
-	if arrowIndex == -1 {
-		return "void* " + funcName + "(" // Fallback for malformed function types
-	}
-
-	paramPart := omniType[1:arrowIndex]                      // Remove opening (
-	returnType := strings.TrimSpace(omniType[arrowIndex+5:]) // After " -> "
-
-	// Parse parameter types
-	var paramTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			paramTypes = append(paramTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function pointer return type: returnType (*funcName)(param1, param2, ...)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(returnType))
-	cType.WriteString(" (*")
-	cType.WriteString(funcName)
-	cType.WriteString(")(")
-	for i, paramType := range paramTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
-}
-
-// generateCompleteFunctionSignature generates complete C function signature with function pointer return type
-func (g *CGenerator) generateCompleteFunctionSignature(returnType string, funcName string, params []mir.Param) string {
-	// Parse function type: (param1, param2) -> returnType
-	arrowIndex := strings.Index(returnType, ") -> ")
-	if arrowIndex == -1 {
-		return "void* " + funcName + "(" // Fallback for malformed function types
-	}
-
-	paramPart := returnType[1:arrowIndex]                          // Remove opening (
-	funcReturnType := strings.TrimSpace(returnType[arrowIndex+5:]) // After " -> "
-
-	// Parse function pointer parameter types
-	var funcParamTypes []string
-	if paramPart != "" {
-		// Split by comma and trim spaces
-		paramStrs := strings.Split(paramPart, ",")
-		for _, paramStr := range paramStrs {
-			paramType := strings.TrimSpace(paramStr)
-			funcParamTypes = append(funcParamTypes, g.mapType(paramType))
-		}
-	}
-
-	// Build C function signature: returnType (*funcName(function_params))(function_pointer_params)
-	var cType strings.Builder
-	cType.WriteString(g.mapType(funcReturnType))
-	cType.WriteString(" (*")
-	cType.WriteString(funcName)
-	cType.WriteString("(")
-
-	// Add function parameters
-	for i, param := range params {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		// Check if this is a function pointer type
-		if strings.Contains(param.Type, ") -> ") {
-			// Generate function pointer parameter with correct C syntax
-			cType.WriteString(g.mapFunctionTypeWithName(param.Type, param.Name))
-		} else {
-			paramType := g.mapType(param.Type)
-			cType.WriteString(fmt.Sprintf("%s %s", paramType, param.Name))
-		}
-	}
-
-	cType.WriteString("))(")
-
-	// Add function pointer parameter types
-	for i, paramType := range funcParamTypes {
-		if i > 0 {
-			cType.WriteString(", ")
-		}
-		cType.WriteString(paramType)
-	}
-	cType.WriteString(")")
-
-	return cType.String()
+	return fmt.Sprintf("__typeof__(%s (*)(%s))", g.mapType(result), strings.Join(cParams, ", "))
 }
 
 // mapFunctionName maps OmniLang function names to C function names
@@ -6500,16 +6227,7 @@ func (g *CGenerator) writeGlobals() {
 }
 
 // arrayElem returns T for the array types "array<T>" and "[]<T>".
-func arrayElem(t string) (string, bool) {
-	t = strings.TrimSpace(t)
-	switch {
-	case strings.HasPrefix(t, "array<") && strings.HasSuffix(t, ">"):
-		return t[6 : len(t)-1], true
-	case strings.HasPrefix(t, "[]<") && strings.HasSuffix(t, ">"):
-		return t[3 : len(t)-1], true
-	}
-	return "", false
-}
+func arrayElem(t string) (string, bool) { return types.ArrayElem(t) }
 
 // elemCType is the C type of an array element of OmniLang type elem.
 func (g *CGenerator) elemCType(elem string) string {
@@ -6534,36 +6252,132 @@ func (g *CGenerator) isArrayOperand(op mir.Operand) bool {
 	return ok
 }
 
-// valueStructCType is the C type of a value struct (ADR-004).
-func valueStructCType(name string) string { return "omni_s_" + name }
+// valueStructCType is the C type of a value struct (ADR-004): omni_s_Point, or
+// omni_g_Box_Lint_J for the instance Box<int> of a generic struct. The mangling
+// is reversible, so two instances never share a name.
+func valueStructCType(name string) string {
+	name = types.Canonical(name)
+	if !strings.Contains(name, "<") {
+		return "omni_s_" + name
+	}
+	var b strings.Builder
+	b.WriteString("omni_g_")
+	for _, r := range name {
+		switch {
+		case r == '_':
+			b.WriteString("__")
+		case r == '<':
+			b.WriteString("_L")
+		case r == '>':
+			b.WriteString("_J")
+		case r == ',':
+			b.WriteString("_C")
+		case r < 128 && !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z'):
+			fmt.Fprintf(&b, "_x%02X", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
 
 // isValueStruct reports whether t names a struct declared by the program that
-// is lowered as a C struct with value semantics (ADR-004). Structs declared by
-// std modules (qualified names; several are backed by runtime handles), generic
-// structs and user structs whose name shadows a std struct keep the legacy
-// omni_struct_t* representation.
+// is lowered as a C struct with value semantics (ADR-004); each instance of a
+// generic struct is one of its own. Structs declared by std modules (qualified
+// names; several are backed by runtime handles) and user structs whose name
+// shadows a std struct keep the legacy omni_struct_t* representation.
 func (g *CGenerator) isValueStruct(t string) bool {
 	if g.valueStructs == nil {
-		g.valueStructs = map[string]*mir.Struct{}
-		if g.module == nil {
-			return false
+		g.collectValueStructs()
+	}
+	_, ok := g.valueStructs[types.Canonical(t)]
+	return ok
+}
+
+// collectValueStructs finds the value structs of the module: the structs it
+// declares, and the instances of generic structs its types mention.
+func (g *CGenerator) collectValueStructs() {
+	g.valueStructs = map[string]*mir.Struct{}
+	if g.module == nil {
+		return
+	}
+	shadowed := map[string]bool{}
+	for _, st := range g.module.Structs {
+		if i := strings.LastIndex(st.Name, "."); i >= 0 {
+			shadowed[st.Name[i+1:]] = true
 		}
-		shadowed := map[string]bool{}
-		for _, st := range g.module.Structs {
-			if i := strings.LastIndex(st.Name, "."); i >= 0 {
-				shadowed[st.Name[i+1:]] = true
-			}
-		}
-		for i := range g.module.Structs {
-			st := &g.module.Structs[i]
-			if strings.Contains(st.Name, ".") || len(st.TypeParams) > 0 || shadowed[st.Name] || legacyStructNames[st.Name] {
-				continue
-			}
+	}
+	generic := map[string]*mir.Struct{}
+	for i := range g.module.Structs {
+		st := &g.module.Structs[i]
+		switch {
+		case strings.Contains(st.Name, ".") || shadowed[st.Name] || legacyStructNames[st.Name]:
+		case len(st.TypeParams) > 0:
+			generic[st.Name] = st
+		default:
 			g.valueStructs[st.Name] = st
 		}
 	}
-	_, ok := g.valueStructs[strings.TrimSpace(t)]
-	return ok
+	if len(generic) == 0 {
+		return
+	}
+
+	// Mentioning an instance mentions the types of its fields.
+	const maxDepth = 64
+	var mention func(t string, depth int)
+	mention = func(t string, depth int) {
+		if !strings.Contains(t, "<") {
+			return
+		}
+		types.Rewrite(t, func(t string) string {
+			base, args, _ := types.Generic(t)
+			st := generic[base]
+			if st == nil || len(args) != len(st.TypeParams) || g.valueStructs[t] != nil {
+				return t
+			}
+			if depth > maxDepth {
+				g.errors = append(g.errors, fmt.Sprintf("generic struct %s contains ever larger instances of itself", base))
+				return t
+			}
+			instance := &mir.Struct{Name: t}
+			g.valueStructs[t] = instance
+			for _, f := range st.Fields {
+				ft := types.Substitute(f.Type, st.TypeParams, args)
+				instance.Fields = append(instance.Fields, mir.StructField{Name: f.Name, Type: ft})
+				if len(g.errors) == 0 {
+					mention(ft, depth+1)
+				}
+			}
+			return t
+		})
+	}
+	for _, st := range g.module.Structs {
+		if len(st.TypeParams) == 0 {
+			for _, f := range st.Fields {
+				mention(f.Type, 0)
+			}
+		}
+	}
+	for _, gl := range g.module.Globals {
+		mention(gl.Type, 0)
+	}
+	for _, fn := range g.module.Functions {
+		mention(fn.ReturnType, 0)
+		for _, p := range fn.Params {
+			mention(p.Type, 0)
+		}
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Instructions {
+				mention(inst.Type, 0)
+				for _, op := range inst.Operands {
+					mention(op.Type, 0)
+				}
+				if inst.Op == "sizeof" && len(inst.Operands) > 0 {
+					mention(inst.Operands[0].Literal, 0)
+				}
+			}
+		}
+	}
 }
 
 // legacyStructNames are type names the backend maps to runtime handles.
@@ -6576,18 +6390,15 @@ var legacyStructNames = map[string]bool{
 // first, then the definitions in dependency order (a struct field of struct
 // type needs the complete type).
 func (g *CGenerator) writeStructTypes() {
-	if g.module == nil {
+	g.isValueStruct("") // collects them
+	if len(g.valueStructs) == 0 {
 		return
 	}
-	var names []string
-	for _, st := range g.module.Structs {
-		if g.isValueStruct(st.Name) {
-			names = append(names, st.Name)
-		}
+	names := make([]string, 0, len(g.valueStructs))
+	for name := range g.valueStructs {
+		names = append(names, name)
 	}
-	if len(names) == 0 {
-		return
-	}
+	sort.Strings(names)
 	for _, n := range names {
 		g.output.WriteString(fmt.Sprintf("typedef struct %s %s;\n", valueStructCType(n), valueStructCType(n)))
 	}
@@ -6602,7 +6413,7 @@ func (g *CGenerator) writeStructTypes() {
 		st := g.valueStructs[name]
 		for _, f := range st.Fields {
 			if g.isValueStruct(f.Type) {
-				emit(f.Type)
+				emit(types.Canonical(f.Type))
 			}
 		}
 		g.output.WriteString(fmt.Sprintf("struct %s {\n", valueStructCType(name)))
@@ -6610,10 +6421,6 @@ func (g *CGenerator) writeStructTypes() {
 			g.output.WriteString("  char _unused;\n")
 		}
 		for _, f := range st.Fields {
-			if strings.Contains(f.Type, ") -> ") {
-				g.output.WriteString("  " + g.mapFunctionTypeWithName(f.Type, f.Name) + ";\n")
-				continue
-			}
 			g.output.WriteString(fmt.Sprintf("  %s %s;\n", g.mapType(f.Type), f.Name))
 		}
 		g.output.WriteString("};\n")
@@ -6631,7 +6438,7 @@ func (g *CGenerator) structFieldType(st, field string) (string, bool) {
 	if !g.isValueStruct(st) {
 		return "", false
 	}
-	for _, f := range g.valueStructs[strings.TrimSpace(st)].Fields {
+	for _, f := range g.valueStructs[types.Canonical(st)].Fields {
 		if f.Name == field {
 			return f.Type, true
 		}

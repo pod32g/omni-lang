@@ -392,46 +392,6 @@ func TestCGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("MapFunctionTypeWithName", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test mapping function type with name
-		result := generator.mapFunctionTypeWithName("func(int): int", "test")
-		if result == "" {
-			t.Error("Expected non-empty function type mapping with name")
-		}
-	})
-
-	t.Run("MapFunctionReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test mapping function return type
-		result := generator.mapFunctionReturnType("int")
-		if result == "" {
-			t.Error("Expected non-empty function return type mapping")
-		}
-	})
-
-	t.Run("GenerateFunctionPointerReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test generating function pointer return type
-		result := generator.generateFunctionPointerReturnType("int", "test")
-		if result == "" {
-			t.Error("Expected non-empty function pointer return type")
-		}
-	})
-
-	t.Run("GenerateCompleteFunctionSignature", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test generating complete function signature
-		result := generator.generateCompleteFunctionSignature("func(int): int", "test", []mir.Param{})
-		if result == "" {
-			t.Error("Expected non-empty complete function signature")
-		}
-	})
-
 	t.Run("MapFunctionName", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
@@ -585,25 +545,6 @@ func TestCGenerator(t *testing.T) {
 		}
 		if !strings.Contains(result, "(*)") {
 			t.Error("Expected function pointer syntax")
-		}
-	})
-
-	t.Run("MapFunctionTypeWithName", func(t *testing.T) {
-		generator := NewCGenerator(module)
-		result := generator.mapFunctionTypeWithName("(int) -> int", "fn")
-		if result == "" {
-			t.Error("Expected non-empty function type mapping with name")
-		}
-		if !strings.Contains(result, "fn") {
-			t.Error("Expected function name in result")
-		}
-	})
-
-	t.Run("MapFunctionReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-		result := generator.mapFunctionReturnType("(int, string) -> bool")
-		if result == "" {
-			t.Error("Expected non-empty function return type mapping")
 		}
 	})
 
@@ -1576,62 +1517,6 @@ func TestCGenerator(t *testing.T) {
 			result := generator.convertOperandToString(tc.operand)
 			if !strings.Contains(result, tc.expectedContains) {
 				t.Errorf("convertOperandToString for literal %s: expected to contain %s, got %s", tc.operand.Literal, tc.expectedContains, result)
-			}
-		}
-	})
-
-	t.Run("GenerateFunctionPointerReturnType", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		testCases := []struct {
-			funcType string
-			expected string
-		}{
-			{"(int) -> int", "int (*)()"},
-			{"(int, int) -> string", "const char* (*)()"},
-			{"(string) -> void", "void (*)()"},
-			{"() -> bool", "int32_t (*)()"},
-		}
-
-		for _, tc := range testCases {
-			result := generator.generateFunctionPointerReturnType(tc.funcType, "testFunc")
-			// The function includes the function name and parameters, so check for key parts
-			if !strings.Contains(result, "(*") || !strings.Contains(result, ")(") {
-				t.Errorf("generateFunctionPointerReturnType(%s): expected function pointer syntax, got %s", tc.funcType, result)
-			}
-		}
-	})
-
-	t.Run("GenerateCompleteFunctionSignature", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		testCases := []struct {
-			name             string
-			params           []mir.Param
-			returnType       string
-			expectedContains string
-		}{
-			{
-				name:             "simple",
-				params:           []mir.Param{{Name: "x", Type: "int", ID: 0}},
-				returnType:       "(int) -> int",
-				expectedContains: "int32_t (*simple(",
-			},
-			{
-				name: "multiple_params",
-				params: []mir.Param{
-					{Name: "a", Type: "int", ID: 0},
-					{Name: "b", Type: "string", ID: 1},
-				},
-				returnType:       "(int, string) -> void",
-				expectedContains: "void (*multiple_params(",
-			},
-		}
-
-		for _, tc := range testCases {
-			result := generator.generateCompleteFunctionSignature(tc.returnType, tc.name, tc.params)
-			if !strings.Contains(result, tc.expectedContains) {
-				t.Errorf("generateCompleteFunctionSignature: expected to contain %s, got %s", tc.expectedContains, result)
 			}
 		}
 	})
@@ -2882,8 +2767,8 @@ func TestCGenerator(t *testing.T) {
 		}
 
 		result := generator.output.String()
-		if !strings.Contains(result, "(*fn)") {
-			t.Error("Expected function pointer parameter syntax")
+		if want := "(__typeof__(int32_t (*)(int32_t)) fn)"; !strings.Contains(result, want) {
+			t.Errorf("expected the parameter list %s in:\n%s", want, result)
 		}
 	})
 

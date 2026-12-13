@@ -95,6 +95,27 @@ func Func(t string) (params []string, result string, ok bool) {
 	return nil, "", false
 }
 
+// Parts returns the types t is directly made of: the arguments of a generic
+// type, the parameters and result of a function, the members of a union, the
+// type behind a pointer or an optional. A plain name has none.
+func Parts(t string) []string {
+	t = strings.TrimSpace(t)
+	if params, result, ok := Func(t); ok {
+		return append(params, result)
+	}
+	if members := splitTopLevel(t, '|'); len(members) > 1 {
+		return members
+	}
+	if strings.HasPrefix(t, "*") {
+		return []string{t[1:]}
+	}
+	if strings.HasSuffix(t, "?") {
+		return []string{t[:len(t)-1]}
+	}
+	_, args, _ := Generic(t)
+	return args
+}
+
 // IsFunc reports whether t is a function type.
 func IsFunc(t string) bool {
 	_, _, ok := Func(t)
