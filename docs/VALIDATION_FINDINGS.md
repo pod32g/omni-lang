@@ -21,9 +21,11 @@ Each status comes from running the repro, not from commit messages.
 | Status | Count | IDs |
 |---|---|---|
 | fixed (both backends) | 27 | V01–V23, V27, V29, V30, V33 |
+| fixed on the VM, a clear error on C | 1 | V28 |
+| documentation fixed, rule kept | 2 | V31, V32 |
 | fixed after re-verification | 3 | V25, V35, V36 |
 | partially fixed | 1 | V26 |
-| still open | 5 | V24, V28, V31, V32, V34 |
+| still open | 2 | V24, V34 |
 
 All six projects now pass on both backends (`omni/examples/projects/run_all.sh`
 exits 0). Most workarounds were removed and the intended code restored, with
@@ -76,9 +78,9 @@ Line numbers refer to files under `omni/`.
 | V23 | missing feature | both | fixed (both backends); `K.B`, `k == K.A` and enum-typed fields work | `enum K {` ⏎ `A` ⏎ `B` ⏎ `}` ⏎ `func main():int { let k:K = K.B; return 0 }` | `undefined identifier "K"`. Expected: compiles. Enums can be declared but none of their members can be referenced. | The checker registers enum types (`checker.go:337`) but not the enum name as a value or namespace. |
 | V24 | missing feature | both | still open (same error on both backends) | `func w(x:int):string { match x {` ⏎ `0 => "zero"` ⏎ `_ => "other"` ⏎ `} }` ⏎ `func main():int { std.io.println(w(0)); return 0 }` | `[syntax] unexpected token FAT_ARROW`. The language tour documents `match`. | Not implemented in the parser. |
 | V25 | missing feature | both | fixed (both backends) after re-verification: `{}` takes the declared map type in `let`/`var`, assignment, `return` and `=>` bodies (corpus `empty_map_literal`) | `func main():int { var m:map<string,int> = {}; return 0 }` | `cannot assign <empty_map> to map<string, int>`. The tour shows `let empty_map:map<int,string> = {}`. | No contextual typing of the `<empty_map>` literal. |
-| V26 | missing feature | both | partially fixed (both backends): `a = std.array.append(a, x)` grows arrays, including from a literal. Still open: `a + [x]` is rejected; there is no runtime-size allocation; `arr.append` through an import alias fails (V28); growing from `[]` now works (V36 fixed) | `func main():int { var a:array<int> = [1, 2]; a = a + [3]; return 0 }` | `operator + requires numeric or string operands`. There is no way to grow an array or allocate one of runtime size: no `append`/`push`, and `std.array.append` and friends are stubs (`std/array/array.omni` header). The std's own `split` uses `result + [x]`. | Arrays are fixed-size literals. |
+| V26 | missing feature | both | partially fixed (both backends): `a = std.array.append(a, x)` grows arrays, including from a literal. Still open: `a + [x]` is rejected; there is no runtime-size allocation; growing from `[]` now works (V36 fixed) | `func main():int { var a:array<int> = [1, 2]; a = a + [3]; return 0 }` | `operator + requires numeric or string operands`. There is no way to grow an array or allocate one of runtime size: no `append`/`push`, and `std.array.append` and friends are stubs (`std/array/array.omni` header). The std's own `split` uses `result + [x]`. | Arrays are fixed-size literals. |
 | V27 | missing feature | both | fixed (both backends); `(int)c`, `(char)n`, `println(c)` and `"x" + c` work | `func main():int { let c:char = 'a'; let n:int = (int)c; return 0 }` | `cannot cast char to int`. There is no char↔int or char→string conversion, and `println(c)` is rejected. Character-level code has to use `substring(s, i, i+1)` and `index_of` lookup tables. | `canCastBetweenTypes` allows numeric↔numeric only, and `char` is not numeric (`checker.go:2515`). |
-| V28 | missing feature | both | still open (same error on both backends). It now also blocks `import std.array as arr` ⏎ `a = arr.append(a, 3)` ("expects array<T>, got array<int>"); the fully qualified `std.array.append` works | `func first<T>(a:array<T>):T { return a[0] }` ⏎ `func main():int { std.io.println(first([7, 8])); return 0 }` | `argument 1 expects array<T>, got []<int>`. Generic parameters of the form `array<T>` never unify, which also makes `std.array.*` unusable. | Generic inference does not look inside `array<…>`, and literals are typed `[]<int>`. |
+| V28 | missing feature | both | fixed on the VM: `first([7, 8])` prints 7, and `arr.append` works through an import alias on both backends (corpus `generic_import_alias`). C reports `the generic function first is not supported by the C backend` with its position | `func first<T>(a:array<T>):T { return a[0] }` ⏎ `func main():int { std.io.println(first([7, 8])); return 0 }` | `argument 1 expects array<T>, got []<int>`. Generic parameters of the form `array<T>` never unify, which also makes `std.array.*` unusable. | Generic inference does not look inside `array<…>`, and literals are typed `[]<int>`. |
 | V29 | missing feature | both | fixed (both backends); multi-line `"""` strings work | `func main():int { let s:string = """a` ⏎ `b"""; std.io.println(s); return 0 }` | `unterminated string literal`. The tour documents multi-line `"""` strings. | Not supported by the lexer. |
 | V30 | diagnostic | C vs VM | fixed (both backends); both backends accept the repro and agree on errors | `import std.string as str` ⏎ `func main():int { let c:char = str.char_at("ab", 0); return 0 }` | C: `cannot assign string to char`. VM: accepted. The two backends type-check the same program differently. Also, `arr.append(...)` gives `module arr has no function "append"` on C but a generic-mismatch error on the VM. | On C, aliased std calls are typed by name heuristics (`checker.go:1233-1256`: every `string.*` function except a few is assumed to return `string`). The VM loads the real std signatures (`compiler.go:230`). |
 | V31 | diagnostic | both | docs fixed (tour now uses interpolation; `int + string` stays a type error by design); was: still rejected on both backends, and the tour (`docs/spec/language-tour.md:599`) still documents it | `func main():int { let n:int = 3; std.io.println(n + " items"); return 0 }` | `string concatenation requires a string on the left-hand side`. The tour says `count + " items found"` works. The workaround is `"" + n + ...`. | Doc/implementation mismatch. |
@@ -104,9 +106,6 @@ Line numbers refer to files under `omni/`.
 1. ~~V35~~, ~~V36~~, ~~V25~~: fixed after re-verification (see the table).
    wordfreq's string-based counting workaround is no longer required (not yet removed).
 2. The rest of **V26** (`a + [x]`, runtime-size allocation).
-3. **V28** (generic `array<T>` parameters, which also breaks `std.array.*`
-   through an import alias).
+3. Generic functions on the C backend (the rest of **V28**).
 4. **V24** (`match`).
-5. **V31/V32**. Either implement `int + string` and `.length`, or correct the
-   language tour.
-6. **V34** (omnir ignores SIGALRM). Tooling only.
+5. **V34** (omnir ignores SIGALRM). Tooling only.

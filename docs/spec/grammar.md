@@ -272,12 +272,9 @@ Notes:
   without `->` are errors; `(T)` is just `T`.
 - `T?` (optional) may follow a named or generic type, once (`int??` is an
   error). `[]int?` is an array of `int?`.
-- `>>` closing nested generics is split into two `>` in declarations,
-  parameter lists and struct literal type arguments
-  (`let a: array<array<int>> = …`, `Box<array<int>>{v: …}`); everywhere else
-  it is the shift operator.
-- **[checker]** Unknown type names are not always reported directly; they show
-  up as assignment or cast mismatches.
+- `>>` is two tokens `>` `>` to the parser, which takes them as the shift
+  operator only where an expression can continue and the two touch. So
+  `array<array<int>>` needs no space, and `a < b >> 1` is a shift.
 
 ## Limits
 

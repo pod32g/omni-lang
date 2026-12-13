@@ -1,4 +1,4 @@
-// Spec 5b: a map stores values of any type, by value; a missing key reads as
+// Spec 5c: a map stores values of any type, by value; a missing key reads as
 // the zero value; overwriting an entry leaves earlier copies alone.
 import std
 

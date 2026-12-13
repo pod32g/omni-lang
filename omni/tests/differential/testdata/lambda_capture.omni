@@ -1,5 +1,5 @@
 // A lambda bound with let may read variables around it, of any type; it sees
-// their values at the time of the call (docs/spec/semantics.md section 5c).
+// their values at the time of the call (docs/spec/semantics.md section 5d).
 import std
 
 struct P { a:int b:string }

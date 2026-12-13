@@ -165,7 +165,7 @@ async func main():int {
 }
 ```
 
-Async I/O operations are available in the standard library:
+Async I/O operations are available in the standard library, on the VM only:
 
 ```omni
 import std
@@ -207,15 +207,11 @@ import std.io as io
 import std.math as math
 import std.string as str
 
-// Local file imports
-import math_utils
-import string_utils as str_util
-
 // Using imported functions
 func main():int {
     std.io.println("Hello from std.io!")
-    let result:int = std.math.max(10, 20)
-    let combined:string = std.string.concat("Hello", "World")
+    io.println(math.max(10, 20))
+    io.println(str.concat("Hello", "World"))
     return 0
 }
 ```
@@ -529,8 +525,8 @@ func main():int {
     let filename:string = "test.txt"
     let content:string = "Hello, OmniLang!"
     
-    // Check if file exists
-    if std.file.exists(filename) {
+    // Check if file exists (the functions of std.file return C-like ints)
+    if std.file.exists(filename) == 1 {
         std.io.println("File exists")
         let size:int = std.file.size(filename)
         std.io.println("File size: " + size)
@@ -539,19 +535,13 @@ func main():int {
     // Write to file
     let handle:int = std.file.open(filename, "w")
     if handle >= 0 {
-        let written:int = std.file.write(handle, content)
+        let written:int = std.file.write(handle, content, std.string.length(content))
         std.file.close(handle)
         std.io.println("Written " + written + " bytes")
     }
     
-    // Read from file
-    let read_handle:int = std.file.open(filename, "r")
-    if read_handle >= 0 {
-        let buffer:string = "                "  // 16 character buffer
-        let read_bytes:int = std.file.read(read_handle, buffer)
-        std.file.close(read_handle)
-        std.io.println("Read: " + buffer)
-    }
+    // Read it back
+    std.io.println("Read: " + std.os.read_file(filename))
     
     return 0
 }
@@ -606,12 +596,12 @@ func main():int {
     let func_var:(int, int) -> int = add
     
     // Lambda expressions
-    let square = |x:int| x * x
+    let square = |x| x * x
     let result1:int = square(5)  // 25
     
     // Closures with variable capture
     let multiplier:int = 3
-    let multiply = |x:int| x * multiplier
+    let multiply = |x| x * multiplier
     let result2:int = multiply(4)  // 12
     
     // Function calls through variables
@@ -635,21 +625,21 @@ func add(a:int, b:int):int {
 }
 
 func main():int {
-    test.start("Math Functions")
+    std.test.start("Math Functions")
     
     // Basic assertions
-    assert.true(add(2, 3) == 5, "Addition should work")
-    assert.false(add(1, 1) == 3, "Wrong addition should fail")
+    std.assert.true(add(2, 3) == 5, "Addition should work")
+    std.assert.false(add(1, 1) == 3, "Wrong addition should fail")
     
     // Equality assertions
-    assert.eq(add(5, 5), 10, "5 + 5 should equal 10")
-    assert.eq(std.string.length("hello"), 5, "String length should be 5")
+    std.assert.eq(add(5, 5), 10, "5 + 5 should equal 10")
+    std.assert.eq(std.string.length("hello"), 5, "String length should be 5")
     
     // Type conversion testing
-    assert.eq(std.int_to_string(42), "42", "Int to string conversion")
-    assert.eq(std.string_to_int("123"), 123, "String to int conversion")
+    std.assert.eq(std.int_to_string(42), "42", "Int to string conversion")
+    std.assert.eq(std.string_to_int("123"), 123, "String to int conversion")
     
-    test.end()
+    std.test.end("Math Functions", true)
     
     return 0
 }
@@ -1060,16 +1050,17 @@ enumDecl       := "enum" ident "{" { ident } "}"
 
 The memory model is not finished; see
 [ADR-004](docs/adr/ADR-004-memory-model.md) for verified current behaviour and
-the plan (value structs, length-carrying arrays, reference counting for hosted
-heap objects, no implicit allocation in freestanding code). Today the hosted
-runtime allocates strings and collections on the heap and mostly does not free
-them.
+the open decision. Structs are values and arrays carry their length; there is no
+implicit allocation in freestanding code. The hosted runtime allocates strings
+and collections on the heap and mostly does not free them.
 
 ## Examples
 
 ### Fibonacci Sequence
 
 ```omni
+import std
+
 func fibonacci(n:int):int {
     if n <= 1 {
         return n
@@ -1092,6 +1083,8 @@ func main():int {
 ### Prime Number Sieve
 
 ```omni
+import std
+
 func is_prime(n:int):bool {
     if n < 2 {
         return false
@@ -1130,7 +1123,7 @@ func main():int {
 ### File I/O Example
 
 ```omni
-import std.os
+import std
 
 func main():int {
     let filename:string = "output.txt"

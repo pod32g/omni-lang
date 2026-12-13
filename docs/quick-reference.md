@@ -32,8 +32,8 @@ async func fetch_data():int {
     return 42
 }
 
-// Use await to get the result from a Promise
-func main():int {
+// Use await, in another async function, to get the result from a Promise
+async func main():int {
     let result = await fetch_data()
     return result
 }
@@ -290,14 +290,14 @@ let new_arr:array<T> = std.array.append(arr, value)
 ```omni
 import std.file
 
-let handle:int = std.file.open("file.txt", "r")
-let content:int = std.file.read(handle, buffer)
-std.file.write(handle, "Hello")
-std.file.close(handle)
-let exists:bool = std.file.exists("file.txt")
-let size:int = std.file.size("file.txt")
+let handle:int = std.file.open("file.txt", "w")
+std.file.write(handle, "Hello", 5)
+std.file.seek(handle, 0, 0)                // 0: from the start, 1: from here, 2: from the end
 let pos:int = std.file.tell(handle)
-std.file.seek(handle, 0)
+std.file.close(handle)
+let exists:int = std.file.exists("file.txt")  // 1 or 0
+let size:int = std.file.size("file.txt")
+let text:string = std.os.read_file("file.txt")  // read a whole file
 ```
 
 ### Type Conversion

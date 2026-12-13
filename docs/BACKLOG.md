@@ -52,14 +52,38 @@ maturity, P3 = engineering quality. Status: done / in progress / todo / blocked.
 | Async: currently synchronous; document or implement a real executor | todo | README overstates |
 | Memory model / ownership of strings and arrays | todo | runtime leaks; no documented ownership |
 | Double-printed diagnostics | done | repo-wide regression test (`a6273a2`) |
-| Std library: no silent stubs; per-backend inventory | done | `docs/STDLIB.md`, `TestNoSilentStubs`; `@unimplemented` tags give compile errors. Hosted C still dispatches std calls by name (about 6k lines of special cases) |
+| Std library: no silent stubs; per-backend inventory | done | `docs/STDLIB.md`, `TestNoSilentStubs`; `@unimplemented` tags give compile errors, also for C runtime functions that ignore a parameter |
 
 | Exceptions: try/catch/finally/throw on VM and hosted C | done | 7 differential programs incl. C -O2; runtime panics not catchable; frees skipped on unwind (leak) |
 | Enums, char casts, multi-line strings, int->float widening as explicit casts | done | differential corpus |
 | Source formatter `omnifmt` | done | idempotent, AST- and comment-preserving, fuzzed; repository not yet reformatted (226 files would change) |
 
-| Bugs found by the docs refresh (Dec 2026): unknown std function passes the checker (`math.nope(1)`); `len(map)` passes the checker but fails in both backends; struct field of alias type → invalid C; union-typed params/vars → invalid C; nested maps broken; `T?`/`null` unusable; `std.os.args_count()` off by one on C; `positional_arg` after a flag differs VM vs C; `std.math.mean`/`median` wrong (int division inside std) | todo | repros in the docs-refresh merge commit message and agent report | checker should reject what backends cannot compile |
-| `docs/spec/language-tour.md` still shows `match`, `Result`, multiple `catch`, overloading | todo | — | docs |
+| Bugs found by the docs refresh (Dec 2026) | done | unknown std functions, `len(map)`, alias fields, nested maps, `std.os` arguments, `mean`/`median`; each has a differential fixture |
+| `docs/spec/language-tour.md` showed `match`, `Result`, multiple `catch`, overloading | done | rewritten; `TestDocPrograms` compiles every documented program |
+
+### Known gaps, each one a compile error today
+
+| Gap | Today | What it needs |
+|---|---|---|
+| Generic functions on the C backend | `the generic function f is not supported by the C backend` | monomorphization; the checker already infers the type arguments |
+| `any` and unions on the C backend | `storing values of type … is not supported by the C backend` | a tagged representation |
+| Optionals | `T?` is a synonym of `T`; `null` is refused | a representation of "no value", and narrowing |
+| Lambdas that capture | can be called, not stored or passed | an environment, and who frees it (memory model) |
+| Runtime-size arrays, `a + [x]` | `std.array.append` copies the array each time | capacity, or a builder |
+| `m["k"]++`, `xs[i]++` | `++` takes a variable; there is no `+=` | lowering of a place that is evaluated once |
+| Float literals as `double` | `let d:double = 1.5` needs a cast | contextual typing, as for integer literals |
+| Modules: variables in an imported module | refused | initialization order |
+| Modules: two modules with the same file name in one program | refused | full module paths in names, below |
+| Modules: a module known by two names has two sets of types (`t.Duration`, `std.time.Duration`) | refused as a mismatch | the same |
+| Name resolution | imported declarations are copied under the importer's alias, and std aliases are rewritten afterwards | one step that resolves every name to its full module path |
+| `std.web` | no server; the functions that need one are tagged | sockets on both backends, HTTP parsing, then routes |
+| `std.collections` set, queue, stack, tree types | tagged | generic structs of std on both backends |
+| `std.time` conversions, `std.array.shuffle`, `std.file.read` | tagged | a calendar; random numbers; a byte buffer type |
+| Async | runs synchronously; async I/O on the VM only | a real executor, or removal |
+
+Dead code to remove with the next change there: MIR operations `file.*`,
+`test.*`, `assert.*` and `std.log.*`, which the builder does not emit but both
+backends and their unit tests still have.
 
 ## P3: engineering quality
 

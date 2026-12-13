@@ -1,4 +1,4 @@
-// Spec 5b: a function type has no zero value, so reading a missing key is a
+// Spec 5c: a function type has no zero value, so reading a missing key is a
 // panic, not a call through a null pointer.
 // exit: 101
 import std

@@ -4,7 +4,7 @@ import "strings"
 
 // The compiler passes types around as strings. These helpers take them apart;
 // splitting on "," or "<" by hand breaks on nested types. MIR uses the one
-// spelling Canonical returns (docs/spec/mir.md section 2): array<T>, map<K,V>
+// spelling Canonical returns (docs/spec/mir.md section 1): array<T>, map<K,V>
 // and Name<A,B> with no space after the commas, (A, B) -> R for functions.
 
 // splitTopLevel splits s at every sep outside <>, () and [], trimming the

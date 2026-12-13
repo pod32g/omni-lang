@@ -23,8 +23,8 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 
 | Backend | runtime | omnilang | stub | unimplemented | missing |
 |---|---|---|---|---|---|
-| VM (omnir) | 163 | 148 | 0 | 109 | 0 |
-| C (omnic) | 230 | 115 | 0 | 75 | 0 |
+| VM (omnir) | 158 | 136 | 0 | 126 | 0 |
+| C (omnic) | 161 | 119 | 0 | 140 | 0 |
 
 ## std
 
@@ -54,7 +54,7 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 | `binary_search` | `(arr:array<int>, target:int):int` | omnilang | omnilang |  |
 | `reverse` | `(arr:array<T>):array<T>` | omnilang | unimplemented | generic OmniLang std functions are not compiled to C yet |
 | `rotate` | `(arr:array<T>, k:int):array<T>` | omnilang | unimplemented | generic OmniLang std functions are not compiled to C yet |
-| `shuffle` | `(arr:array<T>):array<T>` | omnilang | unimplemented | generic OmniLang std functions are not compiled to C yet |
+| `shuffle` | `(arr:array<T>):array<T>` | unimplemented | unimplemented | std has no random number generator yet |
 | `euclidean_distance` | `(x1:float, y1:float, x2:float, y2:float):float` | omnilang | omnilang |  |
 | `manhattan_distance` | `(x1:float, y1:float, x2:float, y2:float):float` | omnilang | omnilang |  |
 | `levenshtein_distance` | `(s1:string, s2:string):int` | omnilang | omnilang |  |
@@ -163,7 +163,7 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 |---|---|---|---|---|
 | `open` | `(filename:string, mode:string):int` | runtime | runtime `omni_file_open` |  |
 | `close` | `(file_handle:int):int` | runtime | runtime `omni_file_close` |  |
-| `read` | `(file_handle:int, buffer:string, size:int):int` | runtime | runtime `omni_file_read` |  |
+| `read` | `(file_handle:int, buffer:string, size:int):int` | unimplemented | unimplemented | strings are immutable, so there is no buffer to read into; use std.os.read_file |
 | `write` | `(file_handle:int, buffer:string, size:int):int` | runtime | runtime `omni_file_write` |  |
 | `seek` | `(file_handle:int, offset:int, whence:int):int` | runtime | runtime `omni_file_seek` |  |
 | `tell` | `(file_handle:int):int` | runtime | runtime `omni_file_tell` |  |
@@ -279,10 +279,10 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 | Function | Signature | VM | C | Notes |
 |---|---|---|---|---|
 | `args` | `():array<string>` | runtime | runtime `omni_args_slice` |  |
-| `args_count` | `():int` | runtime | runtime `omni_args_count` |  |
-| `has_flag` | `(name:string):bool` | runtime | runtime `omni_args_has_flag` |  |
-| `get_flag` | `(name:string, default_value:string):string` | runtime | runtime `omni_args_get_flag` |  |
-| `positional_arg` | `(index:int, default_value:string):string` | runtime | runtime `omni_args_positional` |  |
+| `args_count` | `():int` | omnilang | omnilang |  |
+| `has_flag` | `(name:string):bool` | omnilang | omnilang |  |
+| `get_flag` | `(name:string, default_value:string):string` | omnilang | omnilang |  |
+| `positional_arg` | `(index:int, default_value:string):string` | omnilang | omnilang |  |
 | `exit` | `(code:int):void` | runtime | runtime `omni_exit` |  |
 | `getenv` | `(name:string):string` | runtime | runtime `omni_getenv` |  |
 | `setenv` | `(name:string, value:string):bool` | runtime | runtime `omni_setenv` |  |
@@ -418,9 +418,9 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 | `time_create` | `(year:int, month:int, day:int, hour:int, minute:int, second:int):Time` | omnilang | omnilang |  |
 | `time_from_unix` | `(timestamp:int):Time` | omnilang | omnilang |  |
 | `time_from_string` | `(time_str:string):Time` | unimplemented | unimplemented | time parsing has no implementation yet |
-| `time_to_unix` | `(t:Time):int` | unimplemented | runtime | only available in compiled programs not probed (argument types) |
-| `time_to_string` | `(t:Time):string` | unimplemented | runtime | only available in compiled programs not probed (argument types) |
-| `time_to_unix_nano` | `(t:Time):int` | unimplemented | runtime | only available in compiled programs not probed (argument types) |
+| `time_to_unix` | `(t:Time):int` | unimplemented | unimplemented | conversions of Time and Duration have no implementation yet |
+| `time_to_string` | `(t:Time):string` | unimplemented | unimplemented | conversions of Time and Duration have no implementation yet |
+| `time_to_unix_nano` | `(t:Time):int` | unimplemented | unimplemented | conversions of Time and Duration have no implementation yet |
 | `time_equal` | `(t1:Time, t2:Time):bool` | omnilang | omnilang | not probed (argument types) |
 | `time_before` | `(t1:Time, t2:Time):bool` | omnilang | omnilang | not probed (argument types) |
 | `time_after` | `(t1:Time, t2:Time):bool` | omnilang | omnilang | not probed (argument types) |
@@ -438,7 +438,7 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 | `duration_to_minutes` | `(d:Duration):float` | omnilang | omnilang | not probed (argument types) |
 | `duration_to_hours` | `(d:Duration):float` | omnilang | omnilang | not probed (argument types) |
 | `duration_to_days` | `(d:Duration):float` | omnilang | omnilang | not probed (argument types) |
-| `duration_to_string` | `(d:Duration):string` | unimplemented | runtime | only available in compiled programs not probed (argument types) |
+| `duration_to_string` | `(d:Duration):string` | unimplemented | unimplemented | conversions of Time and Duration have no implementation yet |
 | `duration_add` | `(d1:Duration, d2:Duration):Duration` | omnilang | omnilang | not probed (argument types) |
 | `duration_sub` | `(d1:Duration, d2:Duration):Duration` | omnilang | omnilang | not probed (argument types) |
 | `duration_mul` | `(d:Duration, scalar:float):Duration` | omnilang | omnilang | not probed (argument types) |
@@ -458,70 +458,70 @@ The probe only checks that a call compiles and links. Behaviour is covered by
 
 | Function | Signature | VM | C | Notes |
 |---|---|---|---|---|
-| `server_create` | `(port:int, options:map<string,any>):Server` | omnilang | runtime `omni_server_create` | not probed (argument types) |
-| `server_listen` | `(server:Server):bool` | unimplemented | runtime `omni_server_listen` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `server_listen_tls` | `(server:Server, cert_file:string, key_file:string):bool` | unimplemented | runtime `omni_server_listen_tls` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `server_close` | `(server:Server):void` | unimplemented | runtime `omni_server_close` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `server_graceful_shutdown` | `(server:Server, timeout:int):void` | unimplemented | runtime `omni_server_graceful_shutdown` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `server_get` | `(server:Server, pattern:string, handler:Handler):void` | omnilang | runtime `omni_server_get` | not probed (argument types) |
-| `server_post` | `(server:Server, pattern:string, handler:Handler):void` | omnilang | runtime `omni_server_post` | not probed (argument types) |
-| `server_put` | `(server:Server, pattern:string, handler:Handler):void` | omnilang | runtime `omni_server_put` | not probed (argument types) |
-| `server_delete` | `(server:Server, pattern:string, handler:Handler):void` | omnilang | runtime `omni_server_delete` | not probed (argument types) |
-| `server_patch` | `(server:Server, pattern:string, handler:Handler):void` | omnilang | runtime `omni_server_patch` | not probed (argument types) |
-| `server_all` | `(server:Server, pattern:string, handler:Handler):void` | omnilang | runtime `omni_server_all` | not probed (argument types) |
-| `server_route` | `(server:Server, method:string, pattern:string, handler:Handler):void` | omnilang | runtime `omni_server_route` | not probed (argument types) |
-| `server_group` | `(server:Server, prefix:string):RouteGroup` | omnilang | runtime `omni_server_group` | not probed (argument types) |
-| `group_get` | `(group:RouteGroup, pattern:string, handler:Handler):void` | omnilang | runtime `omni_group_get` | not probed (argument types) |
-| `group_post` | `(group:RouteGroup, pattern:string, handler:Handler):void` | omnilang | runtime `omni_group_post` | not probed (argument types) |
-| `group_use` | `(group:RouteGroup, middleware:Middleware):void` | unimplemented | runtime `omni_group_use` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `context_param` | `(ctx:Context, name:string):string` | omnilang | runtime `omni_context_param` | not probed (argument types) |
-| `context_query` | `(ctx:Context, name:string):string` | omnilang | runtime `omni_context_query` | not probed (argument types) |
-| `context_query_all` | `(ctx:Context):map<string,string>` | omnilang | runtime `omni_context_query_all` | not probed (argument types) |
-| `context_header` | `(ctx:Context, name:string):string` | omnilang | runtime `omni_context_header` | not probed (argument types) |
-| `context_set_header` | `(ctx:Context, name:string, value:string):void` | omnilang | runtime `omni_context_set_header` | not probed (argument types) |
-| `context_status` | `(ctx:Context, code:int):void` | omnilang | runtime `omni_context_status` | not probed (argument types) |
-| `context_json` | `(ctx:Context, data:any):Context` | omnilang | runtime `omni_context_json` | not probed (argument types) |
-| `context_text` | `(ctx:Context, text:string):Context` | omnilang | runtime `omni_context_text` | not probed (argument types) |
-| `context_html` | `(ctx:Context, html:string):Context` | omnilang | runtime `omni_context_html` | not probed (argument types) |
-| `context_file` | `(ctx:Context, path:string):Context` | unimplemented | runtime `omni_context_file` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `context_redirect` | `(ctx:Context, url:string, code:int):Context` | omnilang | runtime `omni_context_redirect` | not probed (argument types) |
-| `context_cookie` | `(ctx:Context, name:string, value:string, options:map<string,any>):Context` | omnilang | runtime `omni_context_cookie` | not probed (argument types) |
-| `context_get_cookie` | `(ctx:Context, name:string):string` | omnilang | runtime `omni_context_get_cookie` | not probed (argument types) |
-| `context_body` | `(ctx:Context):string` | omnilang | runtime `omni_context_body` | not probed (argument types) |
-| `context_body_json` | `(ctx:Context):any` | unimplemented | runtime `omni_context_body_json` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `context_body_form` | `(ctx:Context):map<string,string>` | unimplemented | runtime `omni_context_body_form` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `context_files` | `(ctx:Context):array<UploadedFile>` | unimplemented | runtime `omni_context_files` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `context_set_state` | `(ctx:Context, key:string, value:any):Context` | unimplemented | runtime `omni_context_set_state` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `context_get_state` | `(ctx:Context, key:string):any` | unimplemented | runtime `omni_context_get_state` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `server_use` | `(server:Server, middleware:Middleware):void` | unimplemented | runtime `omni_server_use` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `server_use_before` | `(server:Server, middleware:Middleware):void` | unimplemented | runtime `omni_server_use_before` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `server_use_after` | `(server:Server, middleware:Middleware):void` | unimplemented | runtime `omni_server_use_after` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `middleware_logger` | `(ctx:Context):Context` | omnilang | runtime `omni_middleware_logger` | not probed (argument types) |
-| `middleware_cors` | `(ctx:Context, options:map<string,any>):Context` | omnilang | runtime `omni_middleware_cors` | not probed (argument types) |
-| `middleware_json_parser` | `(ctx:Context):Context` | omnilang | runtime `omni_middleware_json_parser` | not probed (argument types) |
-| `middleware_form_parser` | `(ctx:Context):Context` | omnilang | runtime `omni_middleware_form_parser` | not probed (argument types) |
-| `middleware_multipart_parser_impl` | `(ctx:Context):Context` | omnilang | runtime `omni_middleware_multipart_parser_impl` | not probed (argument types) |
-| `middleware_multipart_parser` | `(ctx:Context, max_size:int):Middleware` | omnilang | runtime `omni_middleware_multipart_parser` | not probed (argument types) |
-| `middleware_static_impl` | `(ctx:Context):Context` | unimplemented | runtime `omni_middleware_static_impl` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `middleware_static` | `(server:Server, path:string, dir:string, options:map<string,any>):Middleware` | omnilang | runtime `omni_middleware_static` | not probed (argument types) |
-| `template_render` | `(template:string, data:map<string,any>):string` | omnilang | runtime `omni_template_render` | not probed (argument types) |
+| `server_create` | `(port:int, options:map<string,any>):Server` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_listen` | `(server:Server):bool` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_listen_tls` | `(server:Server, cert_file:string, key_file:string):bool` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_close` | `(server:Server):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_graceful_shutdown` | `(server:Server, timeout:int):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_get` | `(server:Server, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_post` | `(server:Server, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_put` | `(server:Server, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_delete` | `(server:Server, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_patch` | `(server:Server, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_all` | `(server:Server, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_route` | `(server:Server, method:string, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_group` | `(server:Server, prefix:string):RouteGroup` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `group_get` | `(group:RouteGroup, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `group_post` | `(group:RouteGroup, pattern:string, handler:Handler):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `group_use` | `(group:RouteGroup, middleware:Middleware):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `context_param` | `(ctx:Context, name:string):string` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_query` | `(ctx:Context, name:string):string` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_query_all` | `(ctx:Context):map<string,string>` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_header` | `(ctx:Context, name:string):string` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_set_header` | `(ctx:Context, name:string, value:string):void` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_status` | `(ctx:Context, code:int):void` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_json` | `(ctx:Context, data:any):Context` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `context_text` | `(ctx:Context, text:string):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_html` | `(ctx:Context, html:string):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_file` | `(ctx:Context, path:string):Context` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `context_redirect` | `(ctx:Context, url:string, code:int):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_cookie` | `(ctx:Context, name:string, value:string, options:map<string,any>):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_get_cookie` | `(ctx:Context, name:string):string` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_body` | `(ctx:Context):string` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `context_body_json` | `(ctx:Context):any` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `context_body_form` | `(ctx:Context):map<string,string>` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `context_files` | `(ctx:Context):array<UploadedFile>` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `context_set_state` | `(ctx:Context, key:string, value:any):Context` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `context_get_state` | `(ctx:Context, key:string):any` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_use` | `(server:Server, middleware:Middleware):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_use_before` | `(server:Server, middleware:Middleware):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `server_use_after` | `(server:Server, middleware:Middleware):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `middleware_logger` | `(ctx:Context):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `middleware_cors` | `(ctx:Context, options:map<string,any>):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `middleware_json_parser` | `(ctx:Context):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `middleware_form_parser` | `(ctx:Context):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `middleware_multipart_parser_impl` | `(ctx:Context):Context` | omnilang | unimplemented | no web server runs yet: nothing accepts connections not probed (argument types) |
+| `middleware_multipart_parser` | `(ctx:Context, max_size:int):Middleware` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `middleware_static_impl` | `(ctx:Context):Context` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `middleware_static` | `(server:Server, path:string, dir:string, options:map<string,any>):Middleware` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `template_render` | `(template:string, data:map<string,any>):string` | unimplemented | unimplemented | nothing is substituted in the template |
 | `template_load` | `(path:string):string` | omnilang | runtime `omni_template_load` |  |
-| `template_cache_enable` | `(enable:bool):void` | unimplemented | runtime `omni_template_cache_enable` | the web server runtime is only available in compiled programs |
-| `server_websocket` | `(server:Server, pattern:string, handler:(Context, WebSocket) -> void):void` | unimplemented | runtime `omni_server_websocket` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `websocket_send` | `(ws:WebSocket, data:string):void` | unimplemented | runtime `omni_websocket_send` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `websocket_receive` | `(ws:WebSocket):string` | unimplemented | runtime `omni_websocket_receive` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `websocket_close` | `(ws:WebSocket, code:int, reason:string):void` | unimplemented | runtime `omni_websocket_close` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `validate_string` | `(value:string, pattern:string, min_len:int, max_len:int):bool` | unimplemented | runtime `omni_validate_string` | the web server runtime is only available in compiled programs |
-| `validate_int` | `(value:string, min:int, max:int):bool` | unimplemented | runtime `omni_validate_int` | the web server runtime is only available in compiled programs |
-| `validate_email` | `(email:string):bool` | unimplemented | runtime `omni_validate_email` | the web server runtime is only available in compiled programs |
-| `validate_url` | `(url:string):bool` | unimplemented | runtime `omni_validate_url` | the web server runtime is only available in compiled programs |
-| `sanitize_html` | `(html:string):string` | unimplemented | runtime `omni_sanitize_html` | the web server runtime is only available in compiled programs |
-| `sanitize_sql` | `(sql:string):string` | unimplemented | runtime `omni_sanitize_sql` | the web server runtime is only available in compiled programs |
-| `validate_request` | `(ctx:Context, rules:map<string,map<string,any>>):map<string,string>` | omnilang | runtime | not probed (argument types) |
-| `test_client_create` | `(server:Server):any` | unimplemented | runtime `omni_test_client_create` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `test_client_get` | `(client:any, path:string, headers:map<string,string>):any` | unimplemented | runtime `omni_test_client_get` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `test_client_post` | `(client:any, path:string, body:string, headers:map<string,string>):any` | unimplemented | runtime `omni_test_client_post` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `test_response_status` | `(resp:any):int` | unimplemented | runtime `omni_test_response_status` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `test_response_body` | `(resp:any):string` | unimplemented | runtime `omni_test_response_body` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `test_response_headers` | `(resp:any):map<string,string>` | unimplemented | runtime `omni_test_response_headers` | the web server runtime is only available in compiled programs not probed (argument types) |
-| `test_response_json` | `(resp:any):any` | unimplemented | runtime `omni_test_response_json` | the web server runtime is only available in compiled programs not probed (argument types) |
+| `template_cache_enable` | `(enable:bool):void` | unimplemented | unimplemented | templates are not cached |
+| `server_websocket` | `(server:Server, pattern:string, handler:(Context, WebSocket) -> void):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `websocket_send` | `(ws:WebSocket, data:string):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `websocket_receive` | `(ws:WebSocket):string` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `websocket_close` | `(ws:WebSocket, code:int, reason:string):void` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `validate_string` | `(value:string, pattern:string, min_len:int, max_len:int):bool` | unimplemented | runtime `omni_validate_string` | only available in compiled programs |
+| `validate_int` | `(value:string, min:int, max:int):bool` | unimplemented | runtime `omni_validate_int` | only available in compiled programs |
+| `validate_email` | `(email:string):bool` | unimplemented | runtime `omni_validate_email` | only available in compiled programs |
+| `validate_url` | `(url:string):bool` | unimplemented | runtime `omni_validate_url` | only available in compiled programs |
+| `sanitize_html` | `(html:string):string` | unimplemented | runtime `omni_sanitize_html` | only available in compiled programs |
+| `sanitize_sql` | `(sql:string):string` | unimplemented | runtime `omni_sanitize_sql` | only available in compiled programs |
+| `validate_request` | `(ctx:Context, rules:map<string,map<string,any>>):map<string,string>` | omnilang | unimplemented | the rules are not checked yet not probed (argument types) |
+| `test_client_create` | `(server:Server):any` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `test_client_get` | `(client:any, path:string, headers:map<string,string>):any` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `test_client_post` | `(client:any, path:string, body:string, headers:map<string,string>):any` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `test_response_status` | `(resp:any):int` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `test_response_body` | `(resp:any):string` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `test_response_headers` | `(resp:any):map<string,string>` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |
+| `test_response_json` | `(resp:any):any` | unimplemented | unimplemented | no web server runs yet: nothing accepts connections |

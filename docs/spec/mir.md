@@ -24,10 +24,15 @@ Terminator  { Op string; Operands []Operand }
 Operand     { Kind (Value|Literal); Value ValueID; Literal, Type string }
 ```
 
-* Types and ops are plain strings. Types are OmniLang type spellings
-  (`int`, `string`, `array<int>`, `map<string,int>`, `Point`,
-  `(int, int) -> int`, `Promise<int>`, `void`) plus `<infer>` when the builder
-  could not determine a type (e.g. `func.call` results).
+* Types and ops are plain strings. A type has one **canonical** spelling
+  (`types.Canonical`): `int`, `array<int>`, `map<string,int>`, `Pair<int,string>`
+  with no space after the commas, `(int, int) -> int`, `*int`,
+  `Promise<int>`, `void`. Two types are the same if their spellings are. Type
+  aliases are replaced by what they stand for, an enum by `int`, `T?` by `T`,
+  and structs of imported modules have their qualified name
+  (`std.time.Duration`). Only `internal/types/typestring.go` takes type strings
+  apart. `<infer>` stands for a type that the builder could not determine; the
+  hosted C backend rejects it, and any other type that it has no C type for.
 * `ValueID`s are per-function integers. Parameters get `0..n-1`; instructions
   get IDs from a per-function counter in allocation order, which is **not**
   necessarily textual order (a call's ID is allocated before its arguments are
@@ -123,16 +128,16 @@ is the instruction's `Type`.
 | `strcat` | 2 | `+` when either side is `string`; also string interpolation |
 | `cast` | 1 | `(T) e`; also the identity copy of §3 rule 3 |
 | `assign` | v register, v/lit value | §3 |
-| `call` | lit callee, args... | direct call by (possibly qualified) name; `std.*` names are runtime intrinsics. `len` is the array-length builtin. `new T` lowers to `call malloc, 1` + `cast *T`; `delete p` to `call free, p` |
+| `call` | lit callee, args... | direct call by (possibly qualified) name; `std.*` names are runtime intrinsics. `len` is the builtin for arrays, maps and strings. `new T` lowers to `call omni.malloc` of its `sizeof` + `cast *T`; `delete p` to `call omni.free, p` |
 | `func.ref` | lit function name | function value; lambdas become module functions `lambda_<n>` |
-| `func.call` | v callee, args..., captured... | call through a function value; type `<infer>` |
+| `func.call` | v callee, args..., captured... | call through a function value; type = its result type |
 | `struct.init` | lit type, (lit field, v value)* | |
 | `member` | v struct, lit field | type = the field's declared type (generic arguments substituted); `int` only when the struct is unknown to the builder (e.g. structs of modules that were not merged) |
 | `member.assign` | v struct, lit field, v value | store into the field of the struct held in the register; type = the field's declared type |
 | `array.init` | v elements... | |
 | `map.init` | (v key, v value)* | |
-| `index` | v array/map, v index/key | |
-| `index.assign` | v array/map, v index, v value | in-place element store |
+| `index` | v array/map, v index/key | a missing key gives the zero value, or a panic (semantics.md 5c) |
+| `index.assign` | v array/map, v index, v value | in-place element store; adds a missing key |
 | `await` | v promise | result type = `T` of `Promise<T>` |
 | `global.load` | lit global name | reads a module global; printed `global.load.int @name`; type = the global's type |
 | `global.store` | lit global name, v value | writes a `var` global; no result (`ID` = invalid); printed `global.store.int @name, %v` |
@@ -155,17 +160,10 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
 4. **range for** (`for x in arr`): index register `%i = const 0`, length
    constant, `range_loop_header` (`cmp.lt %i, len`), `range_loop_body`
    (`%x = index arr, %i`), `range_loop_latch` (`assign %i, %i+1`),
-   `range_loop_exit`. `continue` → latch, `break` → exit (previously rejected
-   as "outside of loop"). The length is a `const` (the operand count) when
-   the iterable is an `array.init` in the same block, otherwise
-   `%len = call.int len, %arr` (it used to be the literal `1`, so ranging over
-   a parameter iterated once). The VM knows every array's length. **Limitation
-   (hosted C):** arrays are bare pointers (ADR-004), so `len` is only known
-   for arrays whose `array.init` the generator saw in the same function; for
-   a parameter it emits a warning and `omni_len` yields -1, so the loop runs
-   zero times. Fixing this needs ADR-004 item 2 (fat arrays carrying their
-   length) or an explicit length parameter. Ranging over non-array values
-   (maps, strings) is not implemented and still iterates once.
+   `range_loop_exit`. `continue` → latch, `break` → exit. The length is a
+   `const` (the operand count) when the iterable is an `array.init` in the same
+   block, otherwise `%len = call.int len, %arr`; it is read once, before the
+   loop. The checker rejects iterables that are not arrays.
 5. **`&&` / `||`** short-circuit via control flow, with a result register:
 
    ```
@@ -192,18 +190,17 @@ operators are lowered to `op.<tok>`, which the verifier rejects.
    (`cast.T`, as for scalars, even for `let` because fields are assignable),
    and a nested store `a.b.c = v` is lowered as `%t = member %a, b;
    member.assign %t, c, v; member.assign %a, b, %t` so the update is not lost
-   in the copy. Backends with reference structs (hosted C, VM) store the same
-   reference back, which is harmless; the freestanding emitter implements
-   C value semantics.
-8. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique;
-   it used to be per enclosing function, so two functions' lambdas collided)
-   whose parameters are the lambda parameters followed by `_captured_<name>`
-   parameters (all typed `int` — **Limitation**). The enclosing function gets
-   `%f = func.ref lambda_<n>`. A call through a variable bound to a known
-   lambda appends exactly that lambda's captured registers; otherwise the
-   builder falls back to appending every non-function variable in scope
-   (sorted by name) — **Ambiguity**: the fallback is not meaningful for
-   lambdas passed across functions.
+   in the copy. The VM, where a struct is a reference, stores the same
+   reference back, which is harmless; both C backends have struct values. The same goes for structs in arrays and maps:
+   `m[k].f = v` is `index`, `member.assign`, `index.assign`.
+8. **closures**: `|a| body` becomes a function `lambda_<n>` (module-unique)
+   whose parameters are the lambda parameters followed by one
+   `_captured_<name>` parameter, with its own type, per captured variable. The
+   enclosing function gets `%f = func.ref lambda_<n>`. A call through the `let`
+   variable bound to the lambda appends the registers of the captured
+   variables, so the lambda sees their values at the time of the call. There is
+   no other way to pass them: the builder rejects any other use of a lambda that
+   captures something (`checkCaptures`).
 9. **async/await**: an `async` function's `ReturnType` is `Promise<T>`, but its
    `ret` carries a `T`; backends wrap it. `await p` is an instruction.
    **Limitation:** `async` functions without an explicit `return` fail to
@@ -291,7 +288,8 @@ pointer → `ptr.field` + load/store; `&g` → `global.addr`; `&p[i]` / `&p.f`
 every subexpression is evaluated once, target before value. `x.f++` through
 memory is load/add/store. Casts between integers and pointers and between
 pointer types stay `cast` (`cast.*T %n`, `cast.long %p`); null is
-`cast.*T` of `0`. `new T` is `sizeof` + `call malloc` + `cast`. Pointer
+`cast.*T` of `0`. `new T` is `sizeof` + `call omni.malloc` + `cast`
+(the dot keeps the name apart from a function `malloc` of the program). Pointer
 globals have an integer `Init` (the address).
 
 Verifier (`verifyPointerOps`, run per function with the module's structs):
