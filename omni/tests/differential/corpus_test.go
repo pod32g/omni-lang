@@ -253,14 +253,20 @@ func TestExamplesCompile(t *testing.T) {
 		}
 		t.Run(strings.TrimSuffix(rel, ".omni"), func(t *testing.T) {
 			t.Parallel()
-			out := filepath.Join(t.TempDir(), "out")
-			res, err := execute(omniRoot, omnicBin, "-backend", "c", "-emit", "exe", "-o", out, path)
-			if err != nil || res.Exit != 0 {
-				t.Errorf("C backend (%v):\n%s", err, res)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			res, err = execute(omniRoot, omnicBin, "-backend", "vm", "-emit", "mir", "-o", out+".mir", path)
-			if err != nil || res.Exit != 0 && !strings.Contains(res.Stderr, "only available in compiled programs") {
-				t.Errorf("VM (%v):\n%s", err, res)
+			wantErr, refused := directive(string(src), "error")
+			out := filepath.Join(t.TempDir(), "out")
+			for _, args := range [][]string{
+				{"-backend", "c", "-emit", "exe", "-o", out, path},
+				{"-backend", "vm", "-emit", "mir", "-o", out + ".mir", path},
+			} {
+				res, err := execute(omniRoot, omnicBin, args...)
+				if err != nil || res.Exit != 0 != refused || !strings.Contains(res.Stderr, wantErr) {
+					t.Errorf("omnic %s (%v), want error %q:\n%s", strings.Join(args, " "), err, wantErr, res)
+				}
 			}
 		})
 		return nil

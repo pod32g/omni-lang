@@ -611,7 +611,7 @@ func newGlobalStore(globals []mir.Global) (*globalStore, error) {
 
 // zeroValue returns the zero value of typ: 0, "", false, an empty array or
 // map, a struct of zero values. Functions have none, and so neither do structs
-// that hold one (docs/spec/semantics.md 5b).
+// that hold one (docs/spec/semantics.md 5c).
 func zeroValue(typ string, structs map[string]*mir.Struct) (Result, bool) {
 	switch typ {
 	case "int", "long", "byte", "char":
@@ -885,7 +885,7 @@ blocks:
 
 // ExceptionError is an OmniLang exception (throw) propagating out of a
 // function. Execute turns one that reaches the entry function into the
-// uncaught-exception panic (docs/spec/semantics.md, section 7).
+// uncaught-exception panic (docs/spec/semantics.md, section 6a).
 type ExceptionError struct {
 	Msg string
 }
@@ -3153,21 +3153,6 @@ func execIntrinsic(callee string, operands []mir.Operand, fr *frame) (Result, bo
 		promiseID := newPromise()
 		rejectPromise(promiseID, fmt.Errorf("invalid arguments"))
 		return Result{Type: "Promise", Value: promiseID}, true
-	case "std.file.read":
-		if len(operands) == 3 {
-			handle, errHandle := toInt(operandValue(fr, operands[0]))
-			// buffer operand ignored in VM; present for parity
-			_ = operandValue(fr, operands[1])
-			size, errSize := toInt(operandValue(fr, operands[2]))
-			if errHandle == nil && errSize == nil {
-				read, readErr := vmFileRead(handle, size)
-				if readErr != nil {
-					return Result{Type: "int", Value: -1}, true
-				}
-				return Result{Type: "int", Value: read}, true
-			}
-		}
-		return Result{Type: "int", Value: -1}, true
 	case "std.file.seek":
 		if len(operands) == 3 {
 			handle, errHandle := toInt(operandValue(fr, operands[0]))

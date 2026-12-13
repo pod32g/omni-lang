@@ -1021,9 +1021,6 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			// Return the full function type
 			return buildFunctionType(sig.Params, sig.Return)
 		}
-		if c.imports["std"] && backendFuncs[e.Name] {
-			return typeVoid
-		}
 		// Provide better suggestions based on common patterns
 		var hint string
 		if strings.HasPrefix(e.Name, "std.") && len(c.processedImports) == 0 {
@@ -1211,10 +1208,6 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 					return sig.Return
 				}
 
-				if c.imports["std"] && backendFuncs["std."+qualifiedName] {
-					return typeVoid
-				}
-
 				c.report(e.Span(), fmt.Sprintf("module %s has no function %q", ident.Name, e.Member), "check the function name and module import")
 				return typeError
 			}
@@ -1308,7 +1301,7 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	case *ast.LambdaExpr:
 		// Lambda expression: |a, b| a + b
 		// Nothing here says what the parameters are, so they are int (contexts
-		// that do say call checkLambdaWithTypes; docs/spec/semantics.md 5c).
+		// that do say call checkLambdaWithTypes; docs/spec/semantics.md 5d).
 		paramTypes := make([]string, len(e.Params))
 		for i := range e.Params {
 			paramTypes[i] = "int"
@@ -1382,6 +1375,7 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 // comparesElements lists the generic std functions that compare two values of
 // their type parameter.
 var comparesElements = map[string]bool{
+	"std.assert.eq":                    true,
 	"std.assert_eq":                    true,
 	"std.array.contains":               true,
 	"std.array.index_of":               true,
@@ -1393,7 +1387,7 @@ const optionalHint = "T? is only accepted as another name for T; return a struct
 
 const equalityHint = "compare the parts that matter (fields, elements) yourself"
 
-// hasEquality reports whether == is defined on t (docs/spec/semantics.md 5d).
+// hasEquality reports whether == is defined on t (docs/spec/semantics.md 5e).
 func (c *Checker) hasEquality(t string) bool {
 	switch t {
 	case "bool", "char", "string", typeInfer, typeError:
@@ -2343,7 +2337,7 @@ func (c *Checker) checkIndex(e *ast.IndexExpr, targetType string) string {
 // checkMapKey reports types that cannot be map keys. Keys are compared by
 // value, and only these types have an equality that works for lookups: a NaN
 // key would never be found again, and arrays, maps, structs and functions have
-// no == at all (docs/spec/semantics.md 5b).
+// no == at all (docs/spec/semantics.md 5c).
 func (c *Checker) checkMapKey(span lexer.Span, keyType string) {
 	switch keyType {
 	case "string", "int", "long", "byte", "char", "bool", typeInfer, typeError:
@@ -3425,6 +3419,9 @@ func (c *Checker) processImport(imp *ast.ImportDecl, bind bool) {
 		}
 
 		c.imports["std"] = true
+		for name, sig := range assertFuncs {
+			c.functions[name] = sig
+		}
 		return
 	}
 
@@ -3440,11 +3437,12 @@ func (c *Checker) processImport(imp *ast.ImportDecl, bind bool) {
 	}
 }
 
-// backendFuncs are the std functions that the backends provide themselves: no
-// std module declares them.
-var backendFuncs = map[string]bool{
-	"std.assert.eq": true, "std.assert.true": true, "std.assert.false": true,
-	"std.test.start": true, "std.test.end": true, "std.test.summary": true,
+// assertFuncs are the std functions that no module declares: true and false are
+// keywords, so the functions with those names cannot be written in OmniLang.
+var assertFuncs = map[string]FunctionSignature{
+	"std.assert.eq":    {Params: []string{"T", "T", "string"}, Return: typeVoid, TypeParams: []ast.TypeParam{{Name: "T"}}},
+	"std.assert.true":  {Params: []string{"bool", "string"}, Return: typeVoid},
+	"std.assert.false": {Params: []string{"bool", "string"}, Return: typeVoid},
 }
 
 // moduleTypeNames returns the unqualified names of the types mod declares under

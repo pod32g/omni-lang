@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/omni-lang/omni/internal/compiler"
 	"github.com/omni-lang/omni/tools/coverage"
 )
 
@@ -106,43 +107,43 @@ func TestAllStdModules(t *testing.T) {
 	})
 
 	t.Run("std.web", func(t *testing.T) {
-		// Test that std.web module compiles
-		compileProgram(t, "std_web_simple.omni")
+		// Test that programs using the std.web module type-check
+		typeChecksOnly(t, "std_web_simple.omni", "no web server runs yet")
 	})
 
 	t.Run("std.web comprehensive", func(t *testing.T) {
 		// Test comprehensive std.web features
-		compileProgram(t, "std_web_comprehensive.omni")
+		typeChecksOnly(t, "std_web_comprehensive.omni", "no web server runs yet")
 	})
 
 	t.Run("std.web type checking", func(t *testing.T) {
 		// Test Handler and Middleware type alias matching
-		compileProgram(t, "std_web_type_checking.omni")
+		typeChecksOnly(t, "std_web_type_checking.omni", "no web server runs yet")
 	})
 
 	t.Run("std.web context", func(t *testing.T) {
 		// Test Context API: params, query, body, headers, state
-		compileProgram(t, "std_web_context.omni")
+		typeChecksOnly(t, "std_web_context.omni", "no web server runs yet")
 	})
 
 	t.Run("std.web routing", func(t *testing.T) {
 		// Test routing features: route groups, path parameters, method routing
-		compileProgram(t, "std_web_routing.omni")
+		typeChecksOnly(t, "std_web_routing.omni", "no web server runs yet")
 	})
 
 	t.Run("std.web middleware", func(t *testing.T) {
 		// Test middleware features: chaining, conditional middleware, error middleware
-		compileProgram(t, "std_web_middleware.omni")
+		typeChecksOnly(t, "std_web_middleware.omni", "no web server runs yet")
 	})
 
 	t.Run("std.web static files", func(t *testing.T) {
 		// Test static file serving and file uploads
-		compileProgram(t, "std_web_static_files.omni")
+		typeChecksOnly(t, "std_web_static_files.omni", "no web server runs yet")
 	})
 
 	t.Run("std.web validation", func(t *testing.T) {
 		// Test validation and sanitization features
-		compileProgram(t, "std_web_validation.omni")
+		typeChecksOnly(t, "std_web_validation.omni", "no web server runs yet")
 	})
 
 	t.Run("std.testing", func(t *testing.T) {
@@ -200,6 +201,18 @@ func compileProgram(t *testing.T, file string) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("omnic %s: %v\n%s", file, err, out)
+	}
+}
+
+// typeChecksOnly checks that a program has no type errors but is refused for
+// using std functions that are not implemented, and that it says why.
+func typeChecksOnly(t *testing.T, file, reason string) {
+	t.Helper()
+	for _, backend := range []string{"vm", "c"} {
+		_, err := compiler.BuildMIR(filepath.Join("..", "..", "tests", "std", file), backend, false)
+		if err == nil || !strings.Contains(err.Error(), "is not implemented yet") || !strings.Contains(err.Error(), reason) {
+			t.Errorf("%s on %s: want an error that says %q, got %v", file, backend, reason, err)
+		}
 	}
 }
 

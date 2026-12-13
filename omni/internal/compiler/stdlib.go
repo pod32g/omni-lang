@@ -210,9 +210,11 @@ func checkUnimplementedStd(mod *mir.Module, tags map[string]moduleloader.Unimple
 	}
 	sort.Strings(used)
 	var msgs []string
+	given := map[string]bool{} // reasons: many functions share one
 	for _, name := range used {
 		msg := fmt.Sprintf("%s is not implemented yet%s (used by %s)", name, backendNote(tags[name].Backend), caller[name])
-		if r := unimplemented[name]; r != "" {
+		if r := unimplemented[name]; r != "" && !given[r] {
+			given[r] = true
 			msg += ": " + r
 		}
 		msgs = append(msgs, msg)

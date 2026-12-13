@@ -144,3 +144,21 @@ func (g *CGenerator) emitStdRuntimeCall(funcName string, inst *mir.Instruction) 
 	}
 	return true
 }
+
+// emitAssertEq lowers std.assert.eq(expected, actual, message) to the runtime
+// function for the type being compared.
+func (g *CGenerator) emitAssertEq(expected, actual, message mir.Operand) {
+	t := g.operandType(expected)
+	if t == "" || t == inferTypePlaceholder {
+		t = g.operandType(actual)
+	}
+	helper := "omni_assert_eq_int"
+	switch t {
+	case "string":
+		helper = "omni_assert_eq_string"
+	case "float", "double":
+		helper = "omni_assert_eq_float"
+	}
+	g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", helper,
+		g.getOperandValue(expected), g.getOperandValue(actual), g.getOperandValue(message)))
+}

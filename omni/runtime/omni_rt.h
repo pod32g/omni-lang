@@ -455,74 +455,22 @@ void omni_http_parse_query(const char* query_string, omni_map_t* params);
 int32_t omni_http_match_path(const char* pattern, const char* path, omni_map_t* params);
 
 // Context functions (for std.web framework)
-const char* omni_context_param(omni_struct_t* ctx, const char* name);
-const char* omni_context_query(omni_struct_t* ctx, const char* name);
-omni_map_t* omni_context_query_all(omni_struct_t* ctx);
-const char* omni_context_header(omni_struct_t* ctx, const char* name);
-void omni_context_set_header(omni_struct_t* ctx, const char* name, const char* value);
-void omni_context_status(omni_struct_t* ctx, int32_t code);
-omni_struct_t* omni_context_html(omni_struct_t* ctx, const char* html);
-omni_struct_t* omni_context_redirect(omni_struct_t* ctx, const char* url, int32_t code);
-omni_struct_t* omni_context_cookie(omni_struct_t* ctx, const char* name, const char* value, omni_map_t* options);
-const char* omni_context_get_cookie(omni_struct_t* ctx, const char* name);
-const char* omni_context_body(omni_struct_t* ctx);
-omni_struct_t* omni_context_set_state(omni_struct_t* ctx, const char* key, void* value, int32_t value_type);
-void* omni_context_get_state(omni_struct_t* ctx, const char* key, int32_t* value_type);
 void* omni_context_body_json(omni_struct_t* ctx);
-omni_struct_t* omni_context_text(omni_struct_t* ctx, const char* text);
 omni_struct_t* omni_context_json(omni_struct_t* ctx, void* data);
 omni_struct_t* omni_context_file(omni_struct_t* ctx, const char* path);
-omni_map_t* omni_context_body_form(omni_struct_t* ctx);
-omni_slice_t omni_context_files(omni_struct_t* ctx);
 
 // WebSocket functions (stubs)
-void omni_server_websocket(omni_server_t* server, const char* pattern, void* handler);
-int32_t omni_websocket_send(void* conn, const char* data, int32_t len);
-int32_t omni_websocket_receive(void* conn, char* buf, int32_t max_len);
-void omni_websocket_close(void* conn);
 
 // Server routing functions (for std.web framework)
-void omni_server_get(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_post(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_put(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_delete(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_patch(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_all(omni_server_t* server, const char* pattern, void* handler);
-void omni_server_route(omni_server_t* server, const char* method, const char* pattern, void* handler);
-omni_struct_t* omni_server_group(omni_server_t* server, const char* prefix);
-void omni_server_use(omni_server_t* server, void* middleware);
-void omni_server_use_before(omni_server_t* server, void* middleware);
-void omni_server_use_after(omni_server_t* server, void* middleware);
-void omni_group_get(omni_struct_t* group, const char* pattern, void* handler);
-void omni_group_post(omni_struct_t* group, const char* pattern, void* handler);
-void omni_group_use(omni_struct_t* group, void* middleware);
 
 // Middleware functions
-omni_struct_t* omni_middleware_logger(omni_struct_t* ctx);
-omni_struct_t* omni_middleware_cors(omni_struct_t* ctx, omni_map_t* options);
-omni_struct_t* omni_middleware_json_parser(omni_struct_t* ctx);
-omni_struct_t* omni_middleware_form_parser(omni_struct_t* ctx);
-omni_struct_t* omni_middleware_multipart_parser_impl(omni_struct_t* ctx);
-void* omni_middleware_multipart_parser(omni_struct_t* ctx, int32_t max_size);
-omni_struct_t* omni_middleware_static_impl(omni_struct_t* ctx);
-void* omni_middleware_static(omni_server_t* server, const char* path, const char* dir, omni_map_t* options);
 
 // Template functions
-char* omni_template_render(const char* template, omni_map_t* data);
 char* omni_template_load(const char* path);
-void omni_template_cache_enable(int32_t enable);
 
 // Validation functions
-omni_map_t* omni_validate_request(omni_struct_t* ctx, omni_map_t* rules);
 
 // Test client functions
-void* omni_test_client_create(omni_server_t* server);
-void* omni_test_client_get(void* client, const char* path, omni_map_t* headers);
-void* omni_test_client_post(void* client, const char* path, const char* body, omni_map_t* headers);
-int32_t omni_test_response_status(void* resp);
-const char* omni_test_response_body(void* resp);
-omni_map_t* omni_test_response_headers(void* resp);
-void* omni_test_response_json(void* resp);
 
 // Memory management functions
 void omni_panic(const char* message);
@@ -572,7 +520,6 @@ omni_thread_pool_t* omni_server_thread_pool_create(int32_t num_threads);
 void omni_server_thread_pool_submit(omni_thread_pool_t* pool, void (*task)(void*), void* arg);
 
 // Server timeouts and limits
-void omni_server_set_timeout(int32_t socket, int32_t timeout_seconds);
 void omni_server_set_max_request_size(int32_t max_size);
 void omni_server_set_max_headers_size(int32_t max_size);
 
@@ -697,7 +644,7 @@ int32_t omni_append_file(const char* path, const char* content);
 void omni_test_start(const char* test_name);
 void omni_test_end(const char* test_name, int32_t passed);
 void omni_assert(int32_t condition, const char* message);
-void omni_assert_eq_int(int32_t expected, int32_t actual, const char* message);
+void omni_assert_eq_int(int64_t expected, int64_t actual, const char* message);
 void omni_assert_eq_string(const char* expected, const char* actual, const char* message);
 void omni_assert_eq_float(double expected, double actual, const char* message);
 void omni_assert_true(int32_t condition, const char* message);
@@ -777,7 +724,7 @@ void omni_coverage_reset(void);
 int32_t omni_coverage_is_enabled(void);
 void omni_coverage_set_enabled(int32_t enabled);
 
-// Exceptions (docs/spec/semantics.md section 7). Every try region registers
+// Exceptions (docs/spec/semantics.md section 6a). Every try region registers
 // a jmp_buf with omni_try_push after setjmp; omni_throw longjmps to the
 // innermost one (popping it), or reports an uncaught exception as a panic
 // (exit status 101) when there is none. The handler stack is per thread.

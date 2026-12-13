@@ -74,21 +74,17 @@ func testAssertEq(expected, actual Result, message string) {
 	}
 }
 
-// assertInt converts like the C helper's int32_t parameters: bools are 0/1.
-func assertInt(r Result) int32 {
+// assertInt is the integer that stands for a value: 0 or 1 for a bool, the code
+// point for a char.
+func assertInt(r Result) int64 {
 	if b, ok := r.Value.(bool); ok {
 		if b {
 			return 1
 		}
 		return 0
 	}
-	if n, err := toInt(r); err == nil {
-		return int32(n)
-	}
-	if f, err := toFloat(r); err == nil {
-		return int32(f)
-	}
-	return 0
+	n, _ := toInt(r)
+	return int64(n)
 }
 
 func testSummary() int {

@@ -76,7 +76,7 @@ func (g *CGenerator) emitMapStore(mapType, target, key string, value mir.Operand
 }
 
 // emitMapLoad emits result = m[key]. A missing key reads as the zero value of
-// the value type; if that has none, it is a panic (docs/spec/semantics.md 5b).
+// the value type; if that has none, it is a panic (docs/spec/semantics.md 5c).
 func (g *CGenerator) emitMapLoad(mapType, result, target, key string) {
 	keyType, valueType := g.extractMapTypes(mapType)
 	if get := g.getMapGetFunction(keyType, valueType); get != "" {

@@ -960,10 +960,12 @@ int32_t omni_file_read(intptr_t file_handle, char* buffer, int32_t size) {
 
 int32_t omni_file_write(intptr_t file_handle, const char* buffer, int32_t size) {
     FILE* file = omni_file_get(file_handle);
-    if (!file || buffer == NULL || size <= 0) {
+    if (!file || buffer == NULL) {
         return -1;
     }
-    return (int32_t)fwrite(buffer, 1, (size_t)size, file);
+    // Never more than the string has.
+    size_t len = size > 0 ? strnlen(buffer, (size_t)size) : 0;
+    return (int32_t)fwrite(buffer, 1, len, file);
 }
 
 int32_t omni_file_seek(intptr_t file_handle, int32_t offset, int32_t whence) {
@@ -1025,9 +1027,10 @@ void omni_assert(int32_t condition, const char* message) {
     }
 }
 
-void omni_assert_eq_int(int32_t expected, int32_t actual, const char* message) {
+void omni_assert_eq_int(int64_t expected, int64_t actual, const char* message) {
     if (expected != actual) {
-        printf("  ASSERTION FAILED: %s (expected: %d, actual: %d)\n", message, expected, actual);
+        printf("  ASSERTION FAILED: %s (expected: %lld, actual: %lld)\n", message,
+               (long long)expected, (long long)actual);
         current_test_passed = 0;
     }
 }
@@ -4362,26 +4365,11 @@ int32_t omni_http_match_path(const char* pattern, const char* path, omni_map_t* 
     return (*p == '\0' && (*s == '\0' || *s == '?'));
 }
 
-// Context functions (for std.web framework)
-const char* omni_context_param(omni_struct_t* ctx, const char* name) {
-    if (!ctx || !name) return "";
-    // Stub implementation - would extract from ctx.params map
-    (void)ctx;
-    return "";
-}
-
 void* omni_context_body_json(omni_struct_t* ctx) {
     if (!ctx) return NULL;
     const char* body = omni_struct_get_string_field(ctx, "body");
     if (!body || !*body) return NULL;
     return omni_json_parse(body);
-}
-
-omni_struct_t* omni_context_text(omni_struct_t* ctx, const char* text) {
-    if (!ctx || !text) return ctx;
-    // Stub implementation - would set response body and headers
-    (void)text;
-    return ctx;
 }
 
 omni_struct_t* omni_context_json(omni_struct_t* ctx, void* data) {
@@ -4399,250 +4387,8 @@ omni_struct_t* omni_context_file(omni_struct_t* ctx, const char* path) {
     return ctx;
 }
 
-// Additional context functions (stubs)
-const char* omni_context_query(omni_struct_t* ctx, const char* name) {
-    (void)ctx; (void)name;
-    return "";
-}
-
-omni_map_t* omni_context_query_all(omni_struct_t* ctx) {
-    (void)ctx;
-    return omni_map_create();
-}
-
-const char* omni_context_header(omni_struct_t* ctx, const char* name) {
-    (void)ctx; (void)name;
-    return "";
-}
-
-void omni_context_set_header(omni_struct_t* ctx, const char* name, const char* value) {
-    (void)ctx; (void)name; (void)value;
-}
-
-void omni_context_status(omni_struct_t* ctx, int32_t code) {
-    (void)ctx; (void)code;
-}
-
-omni_struct_t* omni_context_html(omni_struct_t* ctx, const char* html) {
-    (void)html;
-    return ctx;
-}
-
-omni_struct_t* omni_context_redirect(omni_struct_t* ctx, const char* url, int32_t code) {
-    (void)url; (void)code;
-    return ctx;
-}
-
-omni_struct_t* omni_context_cookie(omni_struct_t* ctx, const char* name, const char* value, omni_map_t* options) {
-    (void)name; (void)value; (void)options;
-    return ctx;
-}
-
-const char* omni_context_get_cookie(omni_struct_t* ctx, const char* name) {
-    (void)ctx; (void)name;
-    return "";
-}
-
-const char* omni_context_body(omni_struct_t* ctx) {
-    (void)ctx;
-    return "";
-}
-
-omni_struct_t* omni_context_set_state(omni_struct_t* ctx, const char* key, void* value, int32_t value_type) {
-    (void)key; (void)value; (void)value_type;
-    return ctx;
-}
-
-void* omni_context_get_state(omni_struct_t* ctx, const char* key, int32_t* value_type) {
-    (void)ctx; (void)key;
-    if (value_type) *value_type = OMNI_TYPE_ANY;
-    return NULL;
-}
-
-// Parse request body as form-urlencoded data. Stub returns empty map.
-omni_map_t* omni_context_body_form(omni_struct_t* ctx) {
-    (void)ctx;
-    return omni_map_create();
-}
-
-// Uploaded files stub. Returns empty array.
-// Uploads are not parsed yet (docs/BACKLOG.md): there are never any files.
-omni_slice_t omni_context_files(omni_struct_t* ctx) {
-    (void)ctx;
-    return omni_slice_new(0, sizeof(void*));
-}
-
-// WebSocket stubs
-void omni_server_websocket(omni_server_t* server, const char* pattern, void* handler) {
-    (void)server; (void)pattern; (void)handler;
-}
-
-int32_t omni_websocket_send(void* conn, const char* data, int32_t len) {
-    (void)conn; (void)data; (void)len;
-    return 0;
-}
-
-int32_t omni_websocket_receive(void* conn, char* buf, int32_t max_len) {
-    (void)conn; (void)buf; (void)max_len;
-    return 0;
-}
-
-void omni_websocket_close(void* conn) {
-    (void)conn;
-}
-
-// Server routing functions (for std.web framework)
-void omni_server_get(omni_server_t* server, const char* pattern, void* handler) {
-    (void)server; (void)pattern; (void)handler;
-}
-
-void omni_server_post(omni_server_t* server, const char* pattern, void* handler) {
-    (void)server; (void)pattern; (void)handler;
-}
-
-void omni_server_put(omni_server_t* server, const char* pattern, void* handler) {
-    (void)server; (void)pattern; (void)handler;
-}
-
-void omni_server_delete(omni_server_t* server, const char* pattern, void* handler) {
-    (void)server; (void)pattern; (void)handler;
-}
-
-void omni_server_patch(omni_server_t* server, const char* pattern, void* handler) {
-    (void)server; (void)pattern; (void)handler;
-}
-
-void omni_server_all(omni_server_t* server, const char* pattern, void* handler) {
-    (void)server; (void)pattern; (void)handler;
-}
-
-void omni_server_route(omni_server_t* server, const char* method, const char* pattern, void* handler) {
-    (void)server; (void)method; (void)pattern; (void)handler;
-}
-
-omni_struct_t* omni_server_group(omni_server_t* server, const char* prefix) {
-    (void)server; (void)prefix;
-    return omni_struct_create();
-}
-
-void omni_server_use(omni_server_t* server, void* middleware) {
-    (void)server; (void)middleware;
-}
-
-void omni_server_use_before(omni_server_t* server, void* middleware) {
-    (void)server; (void)middleware;
-}
-
-void omni_server_use_after(omni_server_t* server, void* middleware) {
-    (void)server; (void)middleware;
-}
-
-void omni_group_get(omni_struct_t* group, const char* pattern, void* handler) {
-    (void)group; (void)pattern; (void)handler;
-}
-
-void omni_group_post(omni_struct_t* group, const char* pattern, void* handler) {
-    (void)group; (void)pattern; (void)handler;
-}
-
-void omni_group_use(omni_struct_t* group, void* middleware) {
-    (void)group; (void)middleware;
-}
-
-// Middleware functions (stubs)
-omni_struct_t* omni_middleware_logger(omni_struct_t* ctx) {
-    return ctx;
-}
-
-omni_struct_t* omni_middleware_cors(omni_struct_t* ctx, omni_map_t* options) {
-    (void)options;
-    return ctx;
-}
-
-omni_struct_t* omni_middleware_json_parser(omni_struct_t* ctx) {
-    return ctx;
-}
-
-omni_struct_t* omni_middleware_form_parser(omni_struct_t* ctx) {
-    return ctx;
-}
-
-omni_struct_t* omni_middleware_multipart_parser_impl(omni_struct_t* ctx) {
-    return ctx;
-}
-
-void* omni_middleware_multipart_parser(omni_struct_t* ctx, int32_t max_size) {
-    (void)ctx; (void)max_size;
-    return (void*)omni_middleware_multipart_parser_impl;
-}
-
-omni_struct_t* omni_middleware_static_impl(omni_struct_t* ctx) {
-    return ctx;
-}
-
-void* omni_middleware_static(omni_server_t* server, const char* path, const char* dir, omni_map_t* options) {
-    (void)server; (void)path; (void)dir; (void)options;
-    return (void*)omni_middleware_static_impl;
-}
-
-// Template functions (stubs)
-char* omni_template_render(const char* template, omni_map_t* data) {
-    (void)data;
-    if (!template) return NULL;
-    size_t len = strlen(template);
-    char* result = (char*)malloc(len + 1);
-    if (result) strcpy(result, template);
-    return result;
-}
-
 char* omni_template_load(const char* path) {
     return omni_read_file(path);
-}
-
-void omni_template_cache_enable(int32_t enable) {
-    (void)enable;
-}
-
-// Validation functions (stubs)
-omni_map_t* omni_validate_request(omni_struct_t* ctx, omni_map_t* rules) {
-    (void)ctx; (void)rules;
-    return omni_map_create();
-}
-
-// Test client functions (stubs)
-void* omni_test_client_create(omni_server_t* server) {
-    (void)server;
-    return NULL;
-}
-
-void* omni_test_client_get(void* client, const char* path, omni_map_t* headers) {
-    (void)client; (void)path; (void)headers;
-    return NULL;
-}
-
-void* omni_test_client_post(void* client, const char* path, const char* body, omni_map_t* headers) {
-    (void)client; (void)path; (void)body; (void)headers;
-    return NULL;
-}
-
-int32_t omni_test_response_status(void* resp) {
-    (void)resp;
-    return 0;
-}
-
-const char* omni_test_response_body(void* resp) {
-    (void)resp;
-    return "";
-}
-
-omni_map_t* omni_test_response_headers(void* resp) {
-    (void)resp;
-    return omni_map_create();
-}
-
-void* omni_test_response_json(void* resp) {
-    (void)resp;
-    return NULL;
 }
 
 // Memory management functions (stubs)
@@ -5792,13 +5538,6 @@ void omni_server_thread_pool_submit(omni_thread_pool_t* pool, void (*task)(void*
 // Server timeouts and limits
 static int32_t global_max_request_size = 10 * 1024 * 1024; // 10MB default
 static int32_t global_max_headers_size = 8192; // 8KB default
-
-void omni_server_set_timeout(int32_t socket, int32_t timeout_seconds) {
-    if (socket < 0 || timeout_seconds < 0) return;
-    
-    // Set socket timeout (simplified - would use setsockopt)
-    // Full implementation would use setsockopt with SO_RCVTIMEO and SO_SNDTIMEO
-}
 
 void omni_server_set_max_request_size(int32_t max_size) {
     if (max_size > 0) {

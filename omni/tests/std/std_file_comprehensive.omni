@@ -23,8 +23,9 @@ func main():int {
         return -3
     }
 
-    let read_result:int = std.file.read(handle, "buffer", expected)
-    if read_result != expected {
+    // To the end: seek(handle, 0, SEEK_END).
+    let end_result:int = std.file.seek(handle, 0, 2)
+    if end_result != 0 {
         std.file.close(handle)
         std.os.remove(path)
         return -4

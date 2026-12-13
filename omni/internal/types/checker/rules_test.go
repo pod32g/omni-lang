@@ -36,6 +36,11 @@ func main():int {
 		{`"a" < "b"`, "", ""},
 		{"true < false", "operator < is not defined on bool", ""},
 		{"E.A < E.B", "operator < is not defined on enum values", ""},
+		{`std.assert.eq(1, 1, "m")`, "", ""},
+		{`std.assert.eq(1, "x", "m")`, "type parameter T inferred as both int and string", ""},
+		{`std.assert.eq(p, p, "m")`, "compares values with ==, which is not defined on P", ""},
+		{"std.assert.eq(1, 1)", "expects 3 arguments, got 2", ""},
+		{`std.assert.true(1, "m")`, "argument 1 expects bool, got int", ""},
 		// Strings.
 		{`"${p}"`, "P has no conversion to string", ""},
 		{`"${xs}"`, "has no conversion to string", ""},
