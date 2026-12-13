@@ -1,0 +1,5 @@
+var count:int = 0
+func next():int {
+    count = count + 1
+    return count
+}

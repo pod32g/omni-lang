@@ -1,0 +1,2 @@
+import std
+func println(s:string) { std.io.println("<" + s + ">") }

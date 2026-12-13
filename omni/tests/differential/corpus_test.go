@@ -79,7 +79,8 @@ var curated = []string{
 	"tests/std/std_testing_failures.omni",
 }
 
-// TestCorpus runs testdata/*.omni and the curated programs on every backend.
+// TestCorpus runs testdata/*.omni, the programs of several modules in
+// testdata/*/main.omni and the curated programs on every backend.
 //
 // A testdata program may come with <name>.stdout (and optionally
 // <name>.stderr plus a `// exit: N` directive) holding the outcome required by
@@ -92,7 +93,8 @@ var curated = []string{
 // by design (pointers): the VM must refuse to run it with an error naming
 // <text>, and the C backends must produce the expected outcome.
 // `// error: <text>` marks a program no backend may compile: every one must
-// report an error containing <text> at a position in the program. If the
+// report an error containing <text> at a position in the program, or in a
+// module of it. If the
 // program has a .stdout, it is what the program would print if the feature
 // existed: once the error goes away, drop the directive. `// error(c): <text>`
 // says that of the C backends only; the VM must produce the expected outcome.
@@ -101,13 +103,18 @@ func TestCorpus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	programs, err := filepath.Glob("testdata/*/main.omni")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, programs...)
 	sort.Strings(files)
 	for _, rel := range curated {
 		files = append(files, filepath.Join(omniRoot, rel))
 	}
 	for _, file := range files {
 		file := file
-		name := strings.TrimSuffix(filepath.Base(file), ".omni")
+		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(file, "testdata/"), ".omni"), "/main")
 		if !strings.HasPrefix(file, "testdata") {
 			name = "curated/" + strings.TrimSuffix(strings.TrimPrefix(file, omniRoot+"/"), ".omni")
 		}
@@ -179,7 +186,11 @@ func TestCorpus(t *testing.T) {
 // program. It returns "" when all of them did.
 func notRejected(src string, outs map[string]outcome, errs map[string]error, text string) string {
 	var b strings.Builder
-	positioned := regexp.MustCompile(regexp.QuoteMeta(src) + `:\d+:\d+: error: .*` + regexp.QuoteMeta(text))
+	file := regexp.QuoteMeta(src)
+	if filepath.Base(src) == "main.omni" {
+		file = regexp.QuoteMeta(filepath.Dir(src)) + `/\w+\.omni`
+	}
+	positioned := regexp.MustCompile(file + `:\d+:\d+: error: .*` + regexp.QuoteMeta(text))
 	for _, be := range backends {
 		got := ""
 		if o, ran := outs[be.name]; ran {

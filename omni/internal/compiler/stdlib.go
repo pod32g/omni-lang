@@ -137,7 +137,7 @@ func newStdImports() *stdImports {
 	return &stdImports{aliases: map[string]string{}, unimplemented: map[string]moduleloader.Unimplemented{}}
 }
 
-// checkUnimplementedStd rejects programs that use a std function tagged
+// checkUnimplementedStd rejects programs that use a std function or type tagged
 // @unimplemented for this backend ("vm" or "c"; its body is a placeholder),
 // directly or through other std functions, instead of silently running the
 // placeholder. Only code reachable from the program's own functions counts.
@@ -173,18 +173,29 @@ func checkUnimplementedStd(mod *mir.Module, tags map[string]moduleloader.Unimple
 		if fn == nil {
 			continue
 		}
+		use := func(target string) bool {
+			if _, bad := unimplemented[target]; !bad {
+				return false
+			}
+			if _, dup := caller[target]; !dup {
+				caller[target] = name
+				used = append(used, target)
+			}
+			return true
+		}
 		for _, b := range fn.Blocks {
 			for _, inst := range b.Instructions {
+				types.Rewrite(inst.Type, func(t string) string {
+					base, _, _ := types.Generic(t)
+					use("type " + base)
+					return t
+				})
 				for _, op := range inst.Operands {
 					if op.Kind != mir.OperandLiteral {
 						continue
 					}
 					target := op.Literal
-					if _, bad := unimplemented[target]; bad {
-						if _, dup := caller[target]; !dup {
-							caller[target] = name
-							used = append(used, target)
-						}
+					if use(target) {
 						continue
 					}
 					if byName[target] != nil && !seen[target] {

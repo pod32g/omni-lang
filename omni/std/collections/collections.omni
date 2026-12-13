@@ -82,11 +82,17 @@ func merge(a:map<string, int>, b:map<string, int>):map<string, int> {
 // Other collections: declared, but not implemented yet (see the tags below)
 // ============================================================================
 
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 struct set<T> {}
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 struct queue<T> {}
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 struct stack<T> {}
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 struct priority_queue<T> {}
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 struct linked_list<T> {}
+// @unimplemented: sets, queues, stacks, priority queues, linked lists and trees have no implementation yet
 struct binary_tree<T> {}
 
 // ============================================================================

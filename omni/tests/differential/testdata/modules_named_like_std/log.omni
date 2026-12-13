@@ -1,0 +1,1 @@
+func info(s:string):int { return 7 }

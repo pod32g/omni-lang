@@ -1,10 +1,12 @@
 package moduleloader
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/omni-lang/omni/internal/ast"
@@ -163,8 +165,11 @@ func (ml *ModuleLoader) findModuleFile(importPath []string) (string, error) {
 	// For std.io, we want std/io/print.omni
 	// For local modules, we want module.omni
 
+	if len(importPath) == 0 {
+		return "", errors.New("empty import path")
+	}
 	var fileName string
-	if len(importPath) > 0 && importPath[0] == "std" {
+	if importPath[0] == "std" {
 		if len(importPath) == 1 {
 			// For "import std", look for std/std.omni
 			fileName = filepath.Join("std", "std") + ".omni"
@@ -188,8 +193,14 @@ func (ml *ModuleLoader) findModuleFile(importPath []string) (string, error) {
 		fileName = moduleName + ".omni"
 	}
 
-	// Search in each search path
-	for _, searchPath := range ml.searchPaths {
+	// The directory of the program comes last in searchPaths (AddSearchPath),
+	// but first for its own modules: one of the same name in the current
+	// directory is another program's.
+	searchPaths := slices.Clone(ml.searchPaths)
+	if importPath[0] != "std" {
+		slices.Reverse(searchPaths)
+	}
+	for _, searchPath := range searchPaths {
 		fullPath := filepath.Join(searchPath, fileName)
 		if _, err := os.Stat(fullPath); err == nil {
 			return fullPath, nil

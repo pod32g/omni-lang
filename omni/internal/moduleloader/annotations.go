@@ -11,7 +11,7 @@ import (
 //	func format(template:string, args:array<string>):string { ... }
 //
 // `@unimplemented(vm)` or `@unimplemented(c)` limits the tag to one backend.
-// Calling such a function is a compile-time error (see
+// Calling such a function, or using such a struct, is a compile-time error (see
 // internal/compiler/stdlib.go) instead of silently running the placeholder.
 const UnimplementedTag = "@unimplemented"
 
@@ -26,11 +26,12 @@ func (u Unimplemented) Applies(backend string) bool {
 	return u.Backend == "" || u.Backend == backend
 }
 
-var funcDeclLine = regexp.MustCompile(`^\s*(?:async\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)`)
+var declLine = regexp.MustCompile(`^\s*(?:(?:async\s+)?func|(struct))\s+([A-Za-z_][A-Za-z0-9_]*)`)
 
-// ParseUnimplemented returns the functions of a module source tagged with
+// ParseUnimplemented returns the functions and structs of a module source tagged with
 // UnimplementedTag in the comment block directly above their declaration,
-// mapped to the tag's reason (possibly empty).
+// mapped to the tag's reason (possibly empty). The name of a struct follows
+// "type ".
 func ParseUnimplemented(src string) map[string]Unimplemented {
 	out := map[string]Unimplemented{}
 	var tag Unimplemented
@@ -52,8 +53,12 @@ func ParseUnimplemented(src string) map[string]Unimplemented {
 			}
 			continue
 		}
-		if m := funcDeclLine.FindStringSubmatch(line); m != nil && tagged {
-			out[m[1]] = tag
+		if m := declLine.FindStringSubmatch(line); m != nil && tagged {
+			name := m[2]
+			if m[1] != "" {
+				name = "type " + name // std.collections has both a type set and a function set
+			}
+			out[name] = tag
 		}
 		if trimmed != "" {
 			tagged = false
@@ -62,13 +67,17 @@ func ParseUnimplemented(src string) map[string]Unimplemented {
 	return out
 }
 
-// Unimplemented returns the std functions tagged UnimplementedTag in the
+// Unimplemented returns the std declarations tagged UnimplementedTag in the
 // modules loaded so far, by qualified name (e.g. "std.string.format").
 func (ml *ModuleLoader) Unimplemented() map[string]Unimplemented {
 	out := map[string]Unimplemented{}
 	for module, fns := range ml.unimplemented {
 		for name, tag := range fns {
-			out[module+"."+name] = tag
+			if typ, ok := strings.CutPrefix(name, "type "); ok {
+				out["type "+module+"."+typ] = tag
+			} else {
+				out[module+"."+name] = tag
+			}
 		}
 	}
 	return out

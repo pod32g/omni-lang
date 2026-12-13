@@ -191,7 +191,7 @@ func buildMIR(inputPath, backend string, debugModules, freestanding bool) (*mir.
 			return fmt.Errorf("%s: %w", inputPath, err)
 		}
 		// Merge locally imported modules' functions into the main module so the VM can resolve them
-		return mergeImportedModules(mod, filepath.Dir(inputPath), debugModules, target, std)
+		return mergeImportedModules(mod, inputPath, string(src), debugModules, target, std)
 	})
 	if err != nil {
 		return nil, err
@@ -260,18 +260,19 @@ func runFrontendSafe(path, src string, target checker.Target, mergeImports func(
 // imports, directly or through other modules, to mod, under namespaced names
 // (add in a module imported as math_utils becomes math_utils.add). Imported
 // local modules are type-checked for the given backend first.
-func MergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, backend string) error {
+func MergeImportedModules(mod *ast.Module, path, src string, debugModules bool, backend string) error {
 	std := newStdImports()
 	target := checker.Target{C: backend == "c", StdNames: std.aliases}
-	return mergeImportedModules(mod, baseDir, debugModules, target, std)
+	return mergeImportedModules(mod, path, src, debugModules, target, std)
 }
 
 // mergeImportedModules is MergeImportedModules that also records std import
 // information in std: every namespace under which a std module's
 // declarations were cloned (e.g. "str" or "string" for std.string) and the
 // std functions tagged @unimplemented; see stdlib.go.
-func mergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, target checker.Target, std *stdImports) error {
+func mergeImportedModules(mod *ast.Module, path, src string, debugModules bool, target checker.Target, std *stdImports) error {
 	loader := NewModuleLoader()
+	baseDir := filepath.Dir(path)
 	if baseDir != "" {
 		if abs, err := filepath.Abs(baseDir); err == nil {
 			loader.AddSearchPath(abs)
@@ -282,8 +283,8 @@ func mergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ta
 	if debugModules {
 		logging.Logger().DebugString(loader.DebugInfo())
 	}
-	m := &merger{loader: loader, target: target, aliases: std.aliases, checked: map[*ast.Module]bool{}, debug: debugModules}
-	err := m.merge(mod, mod, map[string]bool{})
+	m := &merger{loader: loader, target: target, names: map[string]string{}, aliases: std.aliases, checked: map[*ast.Module]bool{}, debug: debugModules}
+	err := m.merge(mod, source{path, src, false}, mod, map[string]bool{})
 	for name, tag := range loader.Unimplemented() {
 		std.unimplemented[name] = tag
 	}
@@ -294,24 +295,32 @@ func mergeImportedModules(mod *ast.Module, baseDir string, debugModules bool, ta
 type merger struct {
 	loader  *ModuleLoader
 	target  checker.Target
-	aliases map[string]string    // see stdImports
+	names   map[string]string    // module name -> module, in all files
+	aliases map[string]string    // the names of std modules (see stdImports)
 	checked map[*ast.Module]bool // local modules that were type-checked
 	debug   bool
 }
 
-// merge appends the declarations of the modules that mod imports to into.
-// merged holds the imports that into already has.
-func (m *merger) merge(mod, into *ast.Module, merged map[string]bool) error {
+// source is the text of a module, for diagnostics.
+type source struct {
+	file, text string
+	std        bool // a std module
+}
+
+func (src source) errorf(span lexer.Span, hint, format string, args ...any) error {
+	return lexer.NewDiagnostic(src.file, strings.Split(src.text, "\n"), span, fmt.Sprintf(format, args...), hint, lexer.Error, "")
+}
+
+// merge appends the declarations of the modules that mod imports to into, each
+// under the names the import gives the module. merged holds the names that
+// into already has.
+func (m *merger) merge(mod *ast.Module, src source, into *ast.Module, merged map[string]bool) error {
 	for _, imp := range importsOf(mod) {
 		// core modules are compiler-provided (see processCoreImports).
 		if len(imp.Path) == 0 || imp.Path[0] == "core" {
 			continue
 		}
 		path := strings.Join(imp.Path, ".")
-		if merged[path+" as "+imp.Alias] {
-			continue
-		}
-		merged[path+" as "+imp.Alias] = true
 		if m.debug {
 			logging.Logger().DebugFields("Loading module", logging.String("path", path))
 		}
@@ -320,26 +329,48 @@ func (m *merger) merge(mod, into *ast.Module, merged map[string]bool) error {
 			return fmt.Errorf("load import %s: %w", path, err)
 		}
 
-		names := []string{imp.Alias}
-		if imp.Alias == "" {
-			names[0] = imp.Path[len(imp.Path)-1]
+		// The alias or the last part of the path, and for std the path too. The
+		// std modules themselves only use full paths: what they import takes no
+		// names from the program.
+		name := imp.Alias
+		if name == "" {
+			name = imp.Path[len(imp.Path)-1]
 		}
-		if imp.Path[0] == "std" {
-			if names[0] != path {
-				names = append(names, path)
+		names := []string{name}
+		if src.std {
+			names = []string{path}
+		} else if imp.Path[0] == "std" && name != path {
+			names = append(names, path)
+		}
+		for _, name := range names {
+			// The merged program has one table of names, not one per file.
+			if other := m.names[name]; other != "" && other != path {
+				return src.errorf(imp.Span(), fmt.Sprintf("give it another name: import %s as <name>", path),
+					"module name %s already stands for %s in this program", name, other)
 			}
-			for _, name := range names {
+			m.names[name] = path
+			if imp.Path[0] == "std" {
 				m.aliases[name] = path
 			}
 		}
 		if err := m.check(imp.Path, imported); err != nil {
 			return err
 		}
-		if err := m.merge(imported, into, merged); err != nil {
-			return err
+		if !merged["from "+path] {
+			merged["from "+path] = true
+			file, text, err := m.loader.Source(imp.Path)
+			if err != nil {
+				return err
+			}
+			if err := m.merge(imported, source{file, text, imp.Path[0] == "std"}, into, merged); err != nil {
+				return err
+			}
 		}
 		for _, name := range names {
-			appendNamespaced(into, imported, name)
+			if !merged[name] {
+				merged[name] = true
+				appendNamespaced(into, imported, name)
+			}
 		}
 	}
 	return nil
@@ -357,9 +388,19 @@ func (m *merger) check(path []string, mod *ast.Module) error {
 	if err != nil {
 		return err
 	}
+	text := source{file, src, path[0] == "std"}
+	for _, d := range mod.Decls {
+		switch d.(type) {
+		case *ast.LetDecl, *ast.VarDecl:
+			if !text.std {
+				return text.errorf(d.Span(), "declare a function that returns the value, or move the variable to the main file",
+					"module-level variables are not supported in imported modules")
+			}
+		}
+	}
 	// Imports are merged into a copy: a program gets them once, from merge.
 	self := &ast.Module{Imports: mod.Imports, Decls: append([]ast.Decl(nil), mod.Decls...)}
-	if err := m.merge(mod, self, map[string]bool{}); err != nil {
+	if err := m.merge(mod, text, self, map[string]bool{}); err != nil {
 		return err
 	}
 	target := m.target

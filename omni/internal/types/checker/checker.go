@@ -1033,6 +1033,8 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		var hint string
 		if strings.HasPrefix(e.Name, "std.") && len(c.processedImports) == 0 {
 			hint = "add `import std` at the top of the file"
+		} else if c.processedImports["std."+e.Name] {
+			hint = fmt.Sprintf("write std.%s, or import std.%s", e.Name, e.Name)
 		} else if i := strings.LastIndex(e.Name, "."); i > 0 && c.processedImports[e.Name[:i]] {
 			hint = "see docs/STDLIB.md for the functions of " + e.Name[:i]
 		} else if i > 0 {
@@ -3385,18 +3387,20 @@ func min(a, b, c int) int {
 func (c *Checker) processImports(mod *ast.Module) {
 	// Process imports from module.Imports
 	for _, imp := range mod.Imports {
-		c.processImport(imp)
+		c.processImport(imp, true)
 	}
 
 	// Also check decls for imports (backward compatibility)
 	for _, decl := range mod.Decls {
 		if imp, ok := decl.(*ast.ImportDecl); ok {
-			c.processImport(imp)
+			c.processImport(imp, true)
 		}
 	}
 }
 
-func (c *Checker) processImport(imp *ast.ImportDecl) {
+// processImport registers what imp brings in. Only the imports of the file
+// itself (bind) give names to modules; a std module's own do not.
+func (c *Checker) processImport(imp *ast.ImportDecl, bind bool) {
 	if len(imp.Path) == 0 {
 		c.report(imp.Span(), "empty import path", "provide a valid import path")
 		return
@@ -3407,7 +3411,7 @@ func (c *Checker) processImport(imp *ast.ImportDecl) {
 	// Handle std imports
 	if imp.Path[0] == "std" {
 		// Bind alias or top-level module name into the current scope first
-		if len(c.scopes) > 0 {
+		if bind && len(c.scopes) > 0 {
 			scope := c.scopes[len(c.scopes)-1]
 			local := imp.Alias
 			if local == "" {
@@ -3442,11 +3446,11 @@ func (c *Checker) processImport(imp *ast.ImportDecl) {
 		// Process nested imports recursively (but don't process function declarations)
 		// Only process imports, not function declarations
 		for _, nestedImp := range module.Imports {
-			c.processImport(nestedImp)
+			c.processImport(nestedImp, false)
 		}
 		for _, decl := range module.Decls {
 			if nestedImp, ok := decl.(*ast.ImportDecl); ok {
-				c.processImport(nestedImp)
+				c.processImport(nestedImp, false)
 			}
 		}
 
@@ -3618,15 +3622,6 @@ func (c *Checker) registerModuleStructFields(mod *ast.Module, importPath []strin
 			c.structFields[qualifiedName] = fields
 			if len(structDecl.TypeParams) > 0 {
 				c.structTypeParams[qualifiedName] = structDecl.TypeParams
-			}
-			// The unqualified name works too, unless the program declares a
-			// struct of that name itself.
-			if _, taken := c.structFields[structDecl.Name]; !taken {
-				c.knownTypes[structDecl.Name] = struct{}{}
-				c.structFields[structDecl.Name] = fields
-				if len(structDecl.TypeParams) > 0 {
-					c.structTypeParams[structDecl.Name] = structDecl.TypeParams
-				}
 			}
 		}
 	}

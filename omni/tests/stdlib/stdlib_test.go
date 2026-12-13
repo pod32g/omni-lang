@@ -465,6 +465,7 @@ func TestUnimplementedIsACompileError(t *testing.T) {
 		contains string
 	}{
 		{"import std\nfunc main():int {\n  let s = std.collections.set_create()\n  return 0\n}\n", true, true, "std.collections.set_create is not implemented yet"},
+		{"import std\nfunc main():int {\n  let q = std.collections.queue<int>{}\n  return 0\n}\n", true, true, "type std.collections.queue is not implemented yet"},
 		{"import std.string as str\nfunc main():int {\n  let ok:bool = str.matches(\"a\", \"a\")\n  return 0\n}\n", true, true, "std.string.matches is not implemented yet"},
 		{"import std\nfunc main():int {\n  std.web.server_close(std.web.server_create(8080, {}))\n  return 0\n}\n", true, false, "on the VM"},
 		{"import std\nfunc main():int {\n  std.io.println(std.string.repeat(\"ab\", 2))\n  return 0\n}\n", false, false, ""},

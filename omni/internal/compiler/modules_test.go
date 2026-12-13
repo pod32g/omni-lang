@@ -58,3 +58,22 @@ func TestImportedModulesAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// TestModuleNextToTheProgram: a module comes from the directory of the program,
+// also when the current directory has one of the same name.
+func TestModuleNextToTheProgram(t *testing.T) {
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	for path, src := range map[string]string{
+		filepath.Join(dir, "main.omni"):         "import helper\nfunc main():int { return helper.mine() }\n",
+		filepath.Join(dir, "helper.omni"):       "func mine():int { return 1 }\n",
+		filepath.Join(elsewhere, "helper.omni"): "func other():int { return 2 }\n",
+	} {
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(elsewhere)
+	if _, err := BuildMIR(filepath.Join(dir, "main.omni"), "vm", false); err != nil {
+		t.Error(err)
+	}
+}

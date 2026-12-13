@@ -1,0 +1,29 @@
+// Imported modules are programs of their own: their names mean their own
+// declarations, and values are converted in them as anywhere else.
+import std
+import shapes
+import units as u
+
+// The program's own Point, Kind and describe have nothing to do with those of
+// shapes.
+struct Point { name:string }
+enum Kind { Good Bad }
+func describe(p:Point):string { return p.name }
+func scale():int { return 1 }
+
+func main():int {
+    let mine = Point{name: "mine"}
+    let p = shapes.moved(shapes.origin(), 12)
+    std.io.println("${describe(mine)} ${shapes.describe(p)} ${shapes.describe(shapes.origin())}")
+    std.io.println("${Kind.Bad} ${shapes.kind(p)}")
+    std.io.println("${shapes.half(3) / 2.0} ${shapes.fixed()}")
+    let q:shapes.Point = shapes.Point{x: 2, y: 3}
+    std.io.println("${shapes.apply(|v| v * 10.0, q).y}")
+    let b = shapes.boxed(7)
+    std.io.println("${b.label}${b.value} ${shapes.metres(2)} ${u.metres(3)} ${scale()}")
+    let t = shapes.table()
+    var ps:array<shapes.Point> = [t["a"], t["b"]]
+    ps[0] = q
+    std.io.println("${ps[0].x} ${ps[1].y} ${len(t)}")
+    return 0
+}

@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"fmt"
-	"path/filepath"
 
 	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/mir/builder"
@@ -29,7 +28,7 @@ func Analyze(path, src string) (err error) {
 	if err := processCoreImports(mod, importsCore(mod)); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	if err := MergeImportedModules(mod, filepath.Dir(path), false, "vm"); err != nil {
+	if err := MergeImportedModules(mod, path, src, false, "vm"); err != nil {
 		return err
 	}
 	if err := checker.Check(path, src, mod); err != nil {

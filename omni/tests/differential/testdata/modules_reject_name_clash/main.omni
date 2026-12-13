@@ -1,0 +1,4 @@
+// error: module name m already stands for std.math in this program
+import helper
+import std.string as m
+func main():int { return helper.f() + m.length("x") }
