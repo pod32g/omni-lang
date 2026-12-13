@@ -1526,7 +1526,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			} else if isWebContextFilesFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
 				varName := g.getVariableName(inst.ID)
 				ctx := g.getOperandValue(inst.Operands[1])
-				returnType := "omni_array_t*"
+				returnType := "omni_slice_t"
 				if cFuncName == "omni_context_body_form" {
 					returnType = "omni_map_t*"
 				}
@@ -2318,7 +2318,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 								g.valueTypes[inst.ID] = "const char*"
 							} else if isWebContextFilesFunc && len(inst.Operands) >= 1 {
 								ctx := g.getOperandValue(inst.Operands[0])
-								returnType := "omni_array_t*"
+								returnType := "omni_slice_t"
 								if cFuncName == "omni_context_body_form" {
 									returnType = "omni_map_t*"
 								}

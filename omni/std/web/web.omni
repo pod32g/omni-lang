@@ -363,8 +363,8 @@ func context_body_form(ctx:Context):map<string, string> {
     return {}
 }
 
-// context_files gets uploaded files
-// [IMPLEMENTED] Implemented in runtime
+// context_files gets uploaded files. Uploads are not parsed yet, so the array is
+// always empty (docs/BACKLOG.md).
 // @unimplemented(vm): the web server runtime is only available in compiled programs
 func context_files(ctx:Context):array<UploadedFile> {
     // This is an intrinsic function that will be wired to the runtime

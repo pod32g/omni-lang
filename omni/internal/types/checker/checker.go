@@ -413,7 +413,9 @@ func (c *Checker) buildFunctionSignature(decl *ast.FuncDecl) FunctionSignature {
 func (c *Checker) checkModule(mod *ast.Module) {
 	// Aliases first: they may be used before their declaration.
 	for _, decl := range mod.Decls {
-		if d, ok := decl.(*ast.TypeAliasDecl); ok {
+		// Aliases of imported modules (std.web.Handler) are registered already;
+		// their declarations name the module's types without the prefix.
+		if d, ok := decl.(*ast.TypeAliasDecl); ok && !strings.Contains(d.Name, ".") {
 			c.checkTypeAliasDecl(d)
 		}
 	}
@@ -3483,6 +3485,45 @@ func (c *Checker) mapAliasToStd(qualifiedName string) string {
 	}
 }
 
+// moduleTypeNames returns the unqualified names of the types mod declares under
+// prefix: "" for a module's own AST, "std.web." for one merged into a program.
+func moduleTypeNames(mod *ast.Module, prefix string) map[string]bool {
+	names := make(map[string]bool)
+	for _, decl := range mod.Decls {
+		var name string
+		switch d := decl.(type) {
+		case *ast.StructDecl:
+			name = d.Name
+		case *ast.TypeAliasDecl:
+			name = d.Name
+		default:
+			continue
+		}
+		if strings.HasPrefix(name, prefix) {
+			names[name[len(prefix):]] = true
+		}
+	}
+	return names
+}
+
+// qualifyType prefixes the names in t that are types of the module, at any
+// depth: with Context in std.web, (Context) -> Promise<Context> becomes
+// (std.web.Context) -> Promise<std.web.Context>.
+func qualifyType(t, modulePrefix string, moduleTypes map[string]bool) string {
+	found := false
+	qualified := types.Rewrite(t, func(name string) string {
+		if base, _, _ := types.Generic(name); moduleTypes[base] {
+			found = true
+			return modulePrefix + "." + name
+		}
+		return name
+	})
+	if !found {
+		return t
+	}
+	return qualified
+}
+
 // registerMergedFunctionSignatures registers function signatures for imported modules
 // that were merged into the AST by the compiler (e.g., math_utils.add)
 func (c *Checker) registerMergedFunctionSignatures(mod *ast.Module) {
@@ -3497,39 +3538,7 @@ func (c *Checker) registerMergedFunctionSignatures(mod *ast.Module) {
 				}
 				modulePrefix := strings.Join(parts[:len(parts)-1], ".")
 
-				// Collect types defined in this module for qualification
-				moduleTypes := make(map[string]bool)
-				for _, d := range mod.Decls {
-					if structDecl, ok := d.(*ast.StructDecl); ok {
-						if strings.HasPrefix(structDecl.Name, modulePrefix+".") {
-							// Extract the unqualified name
-							typeName := structDecl.Name[len(modulePrefix)+1:]
-							moduleTypes[typeName] = true
-							// Also register the qualified name
-							moduleTypes[structDecl.Name] = true
-						}
-					}
-					if typeAlias, ok := d.(*ast.TypeAliasDecl); ok {
-						if strings.HasPrefix(typeAlias.Name, modulePrefix+".") {
-							typeName := typeAlias.Name[len(modulePrefix)+1:]
-							moduleTypes[typeName] = true
-							moduleTypes[typeAlias.Name] = true
-						}
-					}
-				}
-
-				// Helper to qualify types
-				qualifyType := func(typeStr string) string {
-					// If already qualified with module prefix, return as-is
-					if strings.HasPrefix(typeStr, modulePrefix+".") {
-						return typeStr
-					}
-					// Check if this is a simple type name that exists in the module
-					if moduleTypes[typeStr] {
-						return modulePrefix + "." + typeStr
-					}
-					return typeStr
-				}
+				moduleTypes := moduleTypeNames(mod, modulePrefix+".")
 
 				// Enter type parameter scope for this function
 				c.enterTypeParams(fn.TypeParams)
@@ -3538,7 +3547,7 @@ func (c *Checker) registerMergedFunctionSignatures(mod *ast.Module) {
 				if fn.Return != nil {
 					// Use typeExprToString to avoid error reporting during signature registration
 					resolvedType := c.typeExprToString(fn.Return)
-					sig.Return = qualifyType(resolvedType)
+					sig.Return = qualifyType(resolvedType, modulePrefix, moduleTypes)
 				}
 				// If function is async, wrap return type in Promise<T>
 				if fn.IsAsync {
@@ -3552,7 +3561,7 @@ func (c *Checker) registerMergedFunctionSignatures(mod *ast.Module) {
 				for i, param := range fn.Params {
 					// Use typeExprToString to avoid error reporting during signature registration
 					resolvedType := c.typeExprToString(param.Type)
-					sig.Params[i] = qualifyType(resolvedType)
+					sig.Params[i] = qualifyType(resolvedType, modulePrefix, moduleTypes)
 				}
 				sig.TypeParams = fn.TypeParams
 
@@ -3583,112 +3592,7 @@ func (c *Checker) registerMergedTypeAliases(mod *ast.Module) {
 				underlyingType := c.typeExprToString(typeAlias.Type)
 
 				// Qualify types in the underlying type that belong to this module
-				moduleTypes := make(map[string]bool)
-				for _, d := range mod.Decls {
-					if structDecl, ok := d.(*ast.StructDecl); ok {
-						if strings.HasPrefix(structDecl.Name, modulePrefix+".") {
-							typeName := structDecl.Name[len(modulePrefix)+1:]
-							moduleTypes[typeName] = true
-							moduleTypes[structDecl.Name] = true
-						}
-					}
-					if ta, ok := d.(*ast.TypeAliasDecl); ok {
-						if strings.HasPrefix(ta.Name, modulePrefix+".") {
-							typeName := ta.Name[len(modulePrefix)+1:]
-							moduleTypes[typeName] = true
-							moduleTypes[ta.Name] = true
-						}
-					}
-				}
-
-				// Helper to recursively qualify types in function types and union types
-				var qualifyTypeRecursive func(string) string
-				qualifyTypeRecursive = func(typeStr string) string {
-					// If already qualified with module prefix, return as-is
-					if strings.HasPrefix(typeStr, modulePrefix+".") {
-						return typeStr
-					}
-
-					// Handle function types: (A) -> B
-					if strings.Contains(typeStr, ") -> ") {
-						arrowIdx := strings.Index(typeStr, ") -> ")
-						paramPart := typeStr[1:arrowIdx]   // Remove opening (
-						returnPart := typeStr[arrowIdx+5:] // After ") -> "
-
-						// Qualify parameters
-						var qualifiedParams string
-						if paramPart != "" {
-							params := strings.Split(paramPart, ", ")
-							qualifiedParamsList := make([]string, len(params))
-							for i, param := range params {
-								qualifiedParamsList[i] = qualifyTypeRecursive(strings.TrimSpace(param))
-							}
-							qualifiedParams = strings.Join(qualifiedParamsList, ", ")
-						}
-
-						// Qualify return type (may be a union)
-						qualifiedReturn := qualifyTypeRecursive(returnPart)
-
-						return "(" + qualifiedParams + ") -> " + qualifiedReturn
-					}
-
-					// Handle union types: A | B
-					if strings.Contains(typeStr, " | ") {
-						members := strings.Split(typeStr, " | ")
-						qualifiedMembers := make([]string, len(members))
-						for i, member := range members {
-							qualifiedMembers[i] = qualifyTypeRecursive(strings.TrimSpace(member))
-						}
-						return strings.Join(qualifiedMembers, " | ")
-					}
-
-					// Handle generic types: A<T>
-					if idx := strings.Index(typeStr, "<"); idx > 0 {
-						baseType := typeStr[:idx]
-						argsPart := typeStr[idx+1 : len(typeStr)-1]
-
-						// Split arguments by comma, handling nested generics
-						var args []string
-						var current strings.Builder
-						depth := 0
-						for _, char := range argsPart {
-							if char == '<' {
-								depth++
-								current.WriteRune(char)
-							} else if char == '>' {
-								depth--
-								current.WriteRune(char)
-							} else if char == ',' && depth == 0 {
-								args = append(args, strings.TrimSpace(current.String()))
-								current.Reset()
-							} else {
-								current.WriteRune(char)
-							}
-						}
-						if current.Len() > 0 {
-							args = append(args, strings.TrimSpace(current.String()))
-						}
-
-						// Recursively qualify each argument
-						qualifiedArgs := make([]string, len(args))
-						for i, arg := range args {
-							qualifiedArgs[i] = qualifyTypeRecursive(arg)
-						}
-
-						// Qualify base type
-						qualifiedBase := qualifyTypeRecursive(baseType)
-
-						return qualifiedBase + "<" + strings.Join(qualifiedArgs, ", ") + ">"
-					}
-
-					// Simple type - check if it's a module type
-					if moduleTypes[typeStr] {
-						return modulePrefix + "." + typeStr
-					}
-					return typeStr
-				}
-
-				qualifiedUnderlying := qualifyTypeRecursive(underlyingType)
+				qualifiedUnderlying := qualifyType(underlyingType, modulePrefix, moduleTypeNames(mod, modulePrefix+"."))
 
 				// Register the type alias (recursive aliases would make
 				// alias resolution loop forever)
@@ -3743,77 +3647,7 @@ func (c *Checker) registerModuleTypeAliases(mod *ast.Module, importPath []string
 	// Create the module prefix (e.g., "std.math" for importPath ["std", "math"])
 	modulePrefix := strings.Join(importPath, ".")
 
-	// Collect types defined in this module (for qualification)
-	moduleTypes := make(map[string]bool)
-	for _, decl := range mod.Decls {
-		if structDecl, ok := decl.(*ast.StructDecl); ok {
-			moduleTypes[structDecl.Name] = true
-		}
-		if typeAlias, ok := decl.(*ast.TypeAliasDecl); ok {
-			moduleTypes[typeAlias.Name] = true
-		}
-	}
-
-	// Helper function to qualify types defined in this module
-	var qualifyType func(string) string
-	qualifyType = func(typeStr string) string {
-		// Check if this is a simple type name that exists in the module
-		if moduleTypes[typeStr] {
-			return modulePrefix + "." + typeStr
-		}
-		// For generic types, check the base type
-		if idx := strings.Index(typeStr, "<"); idx > 0 {
-			baseType := typeStr[:idx]
-			if moduleTypes[baseType] {
-				return modulePrefix + "." + typeStr
-			}
-		}
-		// For function types, recursively qualify parameter and return types
-		// Check this BEFORE union types to avoid splitting on " | " inside function return types
-		if strings.Contains(typeStr, ") -> ") {
-			arrowIdx := strings.Index(typeStr, ") -> ")
-			if arrowIdx == -1 {
-				return typeStr
-			}
-			paramPart := typeStr[1:arrowIdx]   // Remove opening (
-			returnPart := typeStr[arrowIdx+5:] // After ") -> "
-
-			// Safety check: ensure returnPart is not empty
-			if returnPart == "" {
-				return typeStr // Return original if return type is empty (shouldn't happen)
-			}
-
-			// Qualify parameters
-			if paramPart != "" {
-				params := strings.Split(paramPart, ", ")
-				qualifiedParams := make([]string, len(params))
-				for i, param := range params {
-					qualifiedParams[i] = qualifyType(strings.TrimSpace(param))
-				}
-				paramPart = strings.Join(qualifiedParams, ", ")
-			}
-
-			// Qualify return type (which may be a union)
-			returnType := qualifyType(returnPart)
-
-			// Safety check: ensure returnType is not empty
-			if returnType == "" {
-				returnType = returnPart // Fallback to original if qualification failed
-			}
-
-			return "(" + paramPart + ") -> " + returnType
-		}
-		// For union types, qualify each member (check AFTER function types)
-		if strings.Contains(typeStr, " | ") {
-			members := strings.Split(typeStr, " | ")
-			qualifiedMembers := make([]string, len(members))
-			for i, member := range members {
-				qualifiedMembers[i] = qualifyType(strings.TrimSpace(member))
-			}
-			return strings.Join(qualifiedMembers, " | ")
-		}
-		return typeStr
-	}
+	moduleTypes := moduleTypeNames(mod, "")
 
 	for _, decl := range mod.Decls {
 		if typeAlias, ok := decl.(*ast.TypeAliasDecl); ok {
@@ -3843,7 +3677,7 @@ func (c *Checker) registerModuleTypeAliases(mod *ast.Module, importPath []string
 			}
 
 			// Qualify types in the underlying type (after leaving type param scope)
-			qualifiedUnderlying := qualifyType(underlyingType)
+			qualifiedUnderlying := qualifyType(underlyingType, modulePrefix, moduleTypes)
 
 			// Register the type alias (recursive aliases would make alias
 			// resolution loop forever)
@@ -3861,94 +3695,7 @@ func (c *Checker) registerModuleFunctionSignatures(mod *ast.Module, importPath [
 	// Create the module prefix (e.g., "std.math" for importPath ["std", "math"])
 	modulePrefix := strings.Join(importPath, ".")
 
-	// Collect types defined in this module (structs, type aliases, etc.)
-	moduleTypes := make(map[string]bool)
-	for _, decl := range mod.Decls {
-		if structDecl, ok := decl.(*ast.StructDecl); ok {
-			moduleTypes[structDecl.Name] = true
-		}
-		if typeAlias, ok := decl.(*ast.TypeAliasDecl); ok {
-			moduleTypes[typeAlias.Name] = true
-		}
-	}
-
-	// Helper function to qualify types defined in this module
-	var qualifyType func(string) string
-	qualifyType = func(typeStr string) string {
-		// Check if this is a simple type name that exists in the module
-		if moduleTypes[typeStr] {
-			return modulePrefix + "." + typeStr
-		}
-		// For generic types, check the base type and recursively qualify type arguments
-		if idx := strings.Index(typeStr, "<"); idx > 0 {
-			baseType := typeStr[:idx]
-			// Extract type arguments (handle nested generics)
-			argsPart := typeStr[idx+1 : len(typeStr)-1] // Remove < and >
-			// Split arguments by comma, but be careful with nested generics
-			var args []string
-			var current strings.Builder
-			depth := 0
-			for _, char := range argsPart {
-				if char == '<' {
-					depth++
-					current.WriteRune(char)
-				} else if char == '>' {
-					depth--
-					current.WriteRune(char)
-				} else if char == ',' && depth == 0 {
-					args = append(args, strings.TrimSpace(current.String()))
-					current.Reset()
-				} else {
-					current.WriteRune(char)
-				}
-			}
-			if current.Len() > 0 {
-				args = append(args, strings.TrimSpace(current.String()))
-			}
-			// Recursively qualify each argument
-			qualifiedArgs := make([]string, len(args))
-			for i, arg := range args {
-				qualifiedArgs[i] = qualifyType(arg)
-			}
-			qualifiedArgsStr := strings.Join(qualifiedArgs, ", ")
-			// Check if base type should be qualified
-			if moduleTypes[baseType] {
-				return modulePrefix + "." + baseType + "<" + qualifiedArgsStr + ">"
-			}
-			return baseType + "<" + qualifiedArgsStr + ">"
-		}
-		// For function types, recursively qualify parameter and return types
-		if strings.Contains(typeStr, ") -> ") {
-			arrowIdx := strings.Index(typeStr, ") -> ")
-			paramPart := typeStr[1:arrowIdx]   // Remove opening (
-			returnPart := typeStr[arrowIdx+5:] // After ") -> "
-
-			// Qualify parameters
-			if paramPart != "" {
-				params := strings.Split(paramPart, ", ")
-				qualifiedParams := make([]string, len(params))
-				for i, param := range params {
-					qualifiedParams[i] = qualifyType(strings.TrimSpace(param))
-				}
-				paramPart = strings.Join(qualifiedParams, ", ")
-			}
-
-			// Qualify return type
-			returnType := qualifyType(returnPart)
-
-			return "(" + paramPart + ") -> " + returnType
-		}
-		// For union types, qualify each member
-		if strings.Contains(typeStr, " | ") {
-			members := strings.Split(typeStr, " | ")
-			qualifiedMembers := make([]string, len(members))
-			for i, member := range members {
-				qualifiedMembers[i] = qualifyType(strings.TrimSpace(member))
-			}
-			return strings.Join(qualifiedMembers, " | ")
-		}
-		return typeStr
-	}
+	moduleTypes := moduleTypeNames(mod, "")
 
 	for _, decl := range mod.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok {
@@ -3962,7 +3709,7 @@ func (c *Checker) registerModuleFunctionSignatures(mod *ast.Module, importPath [
 			sig := FunctionSignature{Return: "void"}
 			if fn.Return != nil {
 				resolvedType := c.resolveTypeExpr(fn.Return)
-				sig.Return = qualifyType(resolvedType)
+				sig.Return = qualifyType(resolvedType, modulePrefix, moduleTypes)
 			}
 			// If function is async, wrap return type in Promise<T>
 			if fn.IsAsync {
@@ -3975,7 +3722,7 @@ func (c *Checker) registerModuleFunctionSignatures(mod *ast.Module, importPath [
 			sig.Params = make([]string, len(fn.Params))
 			for i, param := range fn.Params {
 				resolvedType := c.resolveTypeExpr(param.Type)
-				sig.Params[i] = qualifyType(resolvedType)
+				sig.Params[i] = qualifyType(resolvedType, modulePrefix, moduleTypes)
 			}
 			sig.TypeParams = fn.TypeParams
 

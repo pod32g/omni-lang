@@ -5440,9 +5440,10 @@ omni_map_t* omni_context_body_form(omni_struct_t* ctx) {
 }
 
 // Uploaded files stub. Returns empty array.
-omni_array_t* omni_context_files(omni_struct_t* ctx) {
+// Uploads are not parsed yet (docs/BACKLOG.md): there are never any files.
+omni_slice_t omni_context_files(omni_struct_t* ctx) {
     (void)ctx;
-    return omni_array_create();
+    return omni_slice_new(0, sizeof(void*));
 }
 
 // WebSocket stubs

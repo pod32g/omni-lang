@@ -57,60 +57,18 @@ func TestMathFunctions(t *testing.T) {
 }
 
 func TestStdMathIntegration(t *testing.T) {
-	// Test std.math library integration - type checking only
-	cmd := exec.Command("go", "run", "../../cmd/omnic", "std_math_integration.omni")
-	cmd.Dir = "."
-	output, _ := cmd.CombinedOutput()
-	outputStr := string(output)
-	// Clean up generated C files
-	os.Remove("std_math_integration.c")
-	os.Remove("std_math_integration.h")
-	// Check for type checking errors (not C compilation errors)
-	if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-		if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-			t.Fatalf("Type checking failed: %s", outputStr)
-		}
-	}
-	// C compilation errors are expected since runtime functions aren't fully implemented
-	t.Logf("Type checking passed (C compilation errors expected)")
+	// Test std.math library integration
+	compileProgram(t, "std_math_integration.omni")
 }
 
 func TestStdMathComprehensive(t *testing.T) {
-	// Test comprehensive std.math functions - type checking only
-	cmd := exec.Command("go", "run", "../../cmd/omnic", "std_math_comprehensive.omni")
-	cmd.Dir = "."
-	output, _ := cmd.CombinedOutput()
-	outputStr := string(output)
-	// Clean up generated C files
-	os.Remove("std_math_comprehensive.c")
-	os.Remove("std_math_comprehensive.h")
-	// Check for type checking errors (not C compilation errors)
-	if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-		if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-			t.Fatalf("Type checking failed: %s", outputStr)
-		}
-	}
-	// C compilation errors are expected since runtime functions aren't fully implemented
-	t.Logf("Type checking passed (C compilation errors expected)")
+	// Test comprehensive std.math functions
+	compileProgram(t, "std_math_comprehensive.omni")
 }
 
 func TestStdLibraryComprehensive(t *testing.T) {
-	// Test that std library modules can be imported and basic functions called - type checking only
-	cmd := exec.Command("go", "run", "../../cmd/omnic", "std_comprehensive_test.omni")
-	cmd.Dir = "."
-	output, _ := cmd.CombinedOutput()
-	outputStr := string(output)
-	// Clean up generated C files
-	os.Remove("std_comprehensive_test.c")
-	os.Remove("std_comprehensive_test.h")
-	// Check for type checking errors (not C compilation errors)
-	if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-		if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-			t.Fatalf("Type checking failed: %s", outputStr)
-		}
-	}
-	// C compilation errors are expected since runtime functions aren't fully implemented
-	t.Logf("Type checking passed (C compilation errors expected)")
+	// Test that std library modules can be imported and basic functions called
+	compileProgram(t, "std_comprehensive_test.omni")
 }
 
 func TestAllStdModules(t *testing.T) {
@@ -118,239 +76,73 @@ func TestAllStdModules(t *testing.T) {
 	// Most functions are placeholders, but we test that the import system works
 
 	t.Run("std.string", func(t *testing.T) {
-		// Test that std.string module can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_string_comprehensive.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_string_comprehensive.c")
-		os.Remove("std_string_comprehensive.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.string module compiles
+		compileProgram(t, "std_string_comprehensive.omni")
 	})
 
 	t.Run("std.array", func(t *testing.T) {
-		// Test that std.array module can be imported and type-checked
-		// Note: std.array.length has no runtime implementation, so we only test compilation
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_array_simple.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		// Clean up generated C files
-		os.Remove("std_array_simple.c")
-		os.Remove("std_array_simple.h")
-		// Check for type checking errors (not C compilation errors)
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			// Check if it's a type error (not C compilation error)
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		// C compilation errors are expected since std.array.length isn't fully implemented
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.array module compiles
+		compileProgram(t, "std_array_simple.omni")
 	})
 
 	t.Run("std.collections", func(t *testing.T) {
-		// Test that std.collections module can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_collections_simple.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_collections_simple.c")
-		os.Remove("std_collections_simple.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.collections module compiles
+		compileProgram(t, "std_collections_simple.omni")
 	})
 
 	t.Run("std.os", func(t *testing.T) {
-		// Test that std.os module can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_os_comprehensive.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_os_comprehensive.c")
-		os.Remove("std_os_comprehensive.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.os module compiles
+		compileProgram(t, "std_os_comprehensive.omni")
 	})
 
 	t.Run("std.file", func(t *testing.T) {
-		// Test that std.file module can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_file_comprehensive.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_file_comprehensive.c")
-		os.Remove("std_file_comprehensive.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.file module compiles
+		compileProgram(t, "std_file_comprehensive.omni")
 	})
 
 	t.Run("std.network", func(t *testing.T) {
-		// Test that std.network module can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_network_comprehensive.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_network_comprehensive.c")
-		os.Remove("std_network_comprehensive.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.network module compiles
+		compileProgram(t, "std_network_comprehensive.omni")
 	})
 
 	t.Run("std.web", func(t *testing.T) {
-		// Test that std.web module can be imported and type-checked
-		// We use omnic to check type checking only (not runtime execution)
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_simple.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		// Clean up generated C files
-		os.Remove("std_web_simple.c")
-		os.Remove("std_web_simple.h")
-		// Check for type checking errors (not C compilation errors)
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			// Check if it's a type error (not C compilation error)
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		// C compilation errors are expected since runtime functions aren't fully implemented
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.web module compiles
+		compileProgram(t, "std_web_simple.omni")
 	})
 
 	t.Run("std.web comprehensive", func(t *testing.T) {
-		// Test comprehensive std.web features - type checking only
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_comprehensive.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		// Clean up generated C files
-		os.Remove("std_web_comprehensive.c")
-		os.Remove("std_web_comprehensive.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test comprehensive std.web features
+		compileProgram(t, "std_web_comprehensive.omni")
 	})
 
 	t.Run("std.web type checking", func(t *testing.T) {
 		// Test Handler and Middleware type alias matching
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_type_checking.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		// Clean up generated C files
-		os.Remove("std_web_type_checking.c")
-		os.Remove("std_web_type_checking.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		compileProgram(t, "std_web_type_checking.omni")
 	})
 
 	t.Run("std.web context", func(t *testing.T) {
 		// Test Context API: params, query, body, headers, state
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_context.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_web_context.c")
-		os.Remove("std_web_context.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		compileProgram(t, "std_web_context.omni")
 	})
 
 	t.Run("std.web routing", func(t *testing.T) {
 		// Test routing features: route groups, path parameters, method routing
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_routing.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_web_routing.c")
-		os.Remove("std_web_routing.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		compileProgram(t, "std_web_routing.omni")
 	})
 
 	t.Run("std.web middleware", func(t *testing.T) {
 		// Test middleware features: chaining, conditional middleware, error middleware
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_middleware.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_web_middleware.c")
-		os.Remove("std_web_middleware.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		compileProgram(t, "std_web_middleware.omni")
 	})
 
 	t.Run("std.web static files", func(t *testing.T) {
 		// Test static file serving and file uploads
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_static_files.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_web_static_files.c")
-		os.Remove("std_web_static_files.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		compileProgram(t, "std_web_static_files.omni")
 	})
 
 	t.Run("std.web validation", func(t *testing.T) {
 		// Test validation and sanitization features
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_web_validation.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_web_validation.c")
-		os.Remove("std_web_validation.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		compileProgram(t, "std_web_validation.omni")
 	})
 
 	t.Run("std.testing", func(t *testing.T) {
@@ -380,55 +172,54 @@ func TestAllStdModules(t *testing.T) {
 	})
 
 	t.Run("std.os.args", func(t *testing.T) {
-		// Test that std.os.args can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_os_args.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_os_args.c")
-		os.Remove("std_os_args.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.os.args compiles
+		compileProgram(t, "std_os_args.omni")
 	})
 
 	t.Run("std.io.read_line", func(t *testing.T) {
-		// Test that std.io.read_line can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_io_read_line.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_io_read_line.c")
-		os.Remove("std_io_read_line.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.io.read_line compiles
+		compileProgram(t, "std_io_read_line.omni")
 	})
 
 	t.Run("std.os flag helpers", func(t *testing.T) {
-		// Test that std.os flag helpers can be imported and type-checked
-		cmd := exec.Command("go", "run", "../../cmd/omnic", "std_os_flag_helpers.omni")
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-		os.Remove("std_os_flag_helpers.c")
-		os.Remove("std_os_flag_helpers.h")
-		if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-			if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-				t.Fatalf("Type checking failed: %s", outputStr)
-			}
-		}
-		t.Logf("Type checking passed (C compilation errors expected)")
+		// Test that std.os flag helpers compiles
+		compileProgram(t, "std_os_flag_helpers.omni")
 	})
 }
 
+// compileProgram compiles a program to an executable with omnic and the default
+// (C) backend, and fails the test if that does not succeed.
+func compileProgram(t *testing.T, file string) {
+	t.Helper()
+	omnicOnce.Do(func() { omnicPath, omnicErr = buildCommand("omnic") })
+	if omnicErr != nil {
+		t.Fatal(omnicErr)
+	}
+	cmd := exec.Command(omnicPath, "-o", filepath.Join(t.TempDir(), "program"), filepath.Join("tests", "std", file))
+	cmd.Dir = filepath.Join("..", "..") // omnic looks for std/ in the working directory
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("omnic %s: %v\n%s", file, err, out)
+	}
+}
+
+// buildCommand builds cmd/<name> into a temporary directory.
+func buildCommand(name string) (string, error) {
+	dir, err := os.MkdirTemp("", name+"-std-test-")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name)
+	if out, err := exec.Command("go", "build", "-o", path, "../../cmd/"+name).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build %s: %v: %s", name, err, out)
+	}
+	return path, nil
+}
+
 var (
+	omnicOnce sync.Once
+	omnicPath string
+	omnicErr  error
 	omnirOnce sync.Once
 	omnirPath string
 	omnirErr  error
@@ -437,19 +228,9 @@ var (
 // omnirBinary builds cmd/omnir once per test run and returns its path.
 func omnirBinary(t *testing.T) string {
 	t.Helper()
-	omnirOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "omnir-std-test-")
-		if err != nil {
-			omnirErr = err
-			return
-		}
-		omnirPath = filepath.Join(dir, "omnir")
-		if out, err := exec.Command("go", "build", "-o", omnirPath, "../../cmd/omnir").CombinedOutput(); err != nil {
-			omnirErr = fmt.Errorf("%v: %s", err, out)
-		}
-	})
+	omnirOnce.Do(func() { omnirPath, omnirErr = buildCommand("omnir") })
 	if omnirErr != nil {
-		t.Fatalf("build omnir: %v", omnirErr)
+		t.Fatal(omnirErr)
 	}
 	return omnirPath
 }
@@ -540,21 +321,7 @@ func runVMWithCoverage(testFile string, cliArgs ...string) (string, string, erro
 func TestCoverageGeneration(t *testing.T) {
 	// For now, just check that the file compiles (type checking only)
 	// Coverage generation requires full VM execution which may fail for some std functions
-	cmd := exec.Command("go", "run", "../../cmd/omnic", "std_io_comprehensive.omni")
-	cmd.Dir = "."
-	output, _ := cmd.CombinedOutput()
-	outputStr := string(output)
-	// Clean up generated C files
-	os.Remove("std_io_comprehensive.c")
-	os.Remove("std_io_comprehensive.h")
-	// Check for type checking errors (not C compilation errors)
-	if strings.Contains(outputStr, "[ERROR]") && strings.Contains(outputStr, "error:") {
-		if !strings.Contains(outputStr, ".c:") && !strings.Contains(outputStr, "failed to compile C code") {
-			t.Fatalf("Type checking failed: %s", outputStr)
-		}
-	}
-	// C compilation errors are expected since runtime functions aren't fully implemented
-	t.Logf("Type checking passed (C compilation errors expected)")
+	compileProgram(t, "std_io_comprehensive.omni")
 }
 
 // TestCoverageThreshold tests that coverage meets the 60% threshold

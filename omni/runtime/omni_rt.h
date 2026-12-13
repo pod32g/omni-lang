@@ -466,7 +466,7 @@ omni_struct_t* omni_context_text(omni_struct_t* ctx, const char* text);
 omni_struct_t* omni_context_json(omni_struct_t* ctx, void* data);
 omni_struct_t* omni_context_file(omni_struct_t* ctx, const char* path);
 omni_map_t* omni_context_body_form(omni_struct_t* ctx);
-omni_array_t* omni_context_files(omni_struct_t* ctx);
+omni_slice_t omni_context_files(omni_struct_t* ctx);
 
 // WebSocket functions (stubs)
 void omni_server_websocket(omni_server_t* server, const char* pattern, void* handler);
