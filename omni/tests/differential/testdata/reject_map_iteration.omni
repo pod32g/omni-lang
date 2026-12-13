@@ -1,0 +1,9 @@
+// Used to run the body once with an int loop variable.
+// error: cannot iterate over a map
+import std
+
+func main():int {
+    let m:map<string,int> = {"a": 1, "b": 2}
+    for v in m { std.io.println(v) }
+    return 0
+}

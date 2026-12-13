@@ -1,0 +1,19 @@
+// A lambda bound with let may read variables around it, of any type; it sees
+// their values at the time of the call (docs/spec/semantics.md section 5c).
+import std
+
+struct P { a:int b:string }
+
+func main():int {
+    let words:array<string> = ["x", "y"]
+    let p = P{a: 2, b: "z"}
+    let sep = "-"
+    var n = 10
+    let f = |i| words[i] + sep + p.b + "${p.a * n}"
+    std.io.println(f(0))
+    n = 20
+    std.io.println(f(1))
+    let same = f
+    std.io.println(same(1))
+    return 0
+}

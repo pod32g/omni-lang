@@ -542,6 +542,9 @@ type LambdaExpr struct {
 	SpanInfo lexer.Span
 	Params   []Param
 	Body     Expr
+	// FuncType is the lambda's function type as determined by the type
+	// checker from its context and body ("" before checking).
+	FuncType string
 }
 
 func (e *LambdaExpr) Span() lexer.Span { return e.SpanInfo }

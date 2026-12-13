@@ -14,6 +14,7 @@ import (
 	"github.com/omni-lang/omni/internal/ast"
 	cbackend "github.com/omni-lang/omni/internal/backend/c"
 	"github.com/omni-lang/omni/internal/backend/cranelift"
+	"github.com/omni-lang/omni/internal/lexer"
 	"github.com/omni-lang/omni/internal/logging"
 	"github.com/omni-lang/omni/internal/mir"
 	"github.com/omni-lang/omni/internal/mir/builder"
@@ -226,6 +227,10 @@ func runFrontend(path, src string, mergeImports func(*ast.Module) error) (*mir.M
 
 	mirMod, err := builder.BuildModule(mod)
 	if err != nil {
+		var e *builder.Error
+		if errors.As(err, &e) && !strings.Contains(e.Func, ".") {
+			return nil, lexer.NewDiagnostic(path, strings.Split(src, "\n"), e.Span, e.Message, e.Hint, lexer.Error, "")
+		}
 		return nil, err
 	}
 

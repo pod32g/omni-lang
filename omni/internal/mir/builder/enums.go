@@ -2,10 +2,10 @@ package builder
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 // Enum values are int32 ordinals (docs/spec/semantics.md): an enum type is
@@ -31,44 +31,43 @@ func (mb *moduleBuilder) collectEnums(mod *ast.Module) {
 	}
 }
 
-// typeString renders a type expression for MIR, with enum types lowered to
-// their representation, int.
-func (mb *moduleBuilder) typeString(t *ast.TypeExpr) string {
-	return mb.eraseEnums(typeExprToString(t))
+// collectAliases records the module's type aliases.
+func (mb *moduleBuilder) collectAliases(mod *ast.Module) {
+	mb.aliases = make(map[string]mir.Struct)
+	for _, decl := range mod.Decls {
+		if a, ok := decl.(*ast.TypeAliasDecl); ok && a.Type != nil {
+			mb.aliases[a.Name] = mir.Struct{Name: a.Name, TypeParams: a.TypeParams,
+				Fields: []mir.StructField{{Type: typeExprToString(a.Type)}}}
+		}
+	}
 }
 
-// eraseEnums replaces every enum type name in a type string by int
-// (Color -> int, array<Color> -> array<int>).
-func (mb *moduleBuilder) eraseEnums(typ string) string {
-	if len(mb.enums) == 0 {
-		return typ
+// typeString renders a type expression for MIR (see mirType).
+func (mb *moduleBuilder) typeString(t *ast.TypeExpr) string {
+	return mb.mirType(typeExprToString(t))
+}
+
+// mirType converts a type as the program writes it to the type MIR uses: in
+// canonical spelling, with type aliases expanded and enum types lowered to
+// their representation, int (array<Color> -> array<int>).
+func (mb *moduleBuilder) mirType(typ string) string {
+	return mb.expandType(typ, 0)
+}
+
+func (mb *moduleBuilder) expandType(typ string, depth int) string {
+	if depth > 32 {
+		return typ // a recursive alias; the checker reports those
 	}
-	var b strings.Builder
-	start := -1
-	flush := func(end int) {
-		if start < 0 {
-			return
+	return types.Rewrite(typ, func(t string) string {
+		if _, isEnum := mb.enums[t]; isEnum {
+			return "int"
 		}
-		word := typ[start:end]
-		if _, isEnum := mb.enums[word]; isEnum {
-			word = "int"
+		base, args, _ := types.Generic(t)
+		if a, isAlias := mb.aliases[base]; isAlias && len(a.TypeParams) == len(args) {
+			return mb.expandType(types.Substitute(a.Fields[0].Type, a.TypeParams, args), depth+1)
 		}
-		b.WriteString(word)
-		start = -1
-	}
-	for i := 0; i < len(typ); i++ {
-		c := typ[i]
-		if c == '_' || c == '.' || c >= 0x80 || (c >= '0' && c <= '9') || (c|0x20 >= 'a' && c|0x20 <= 'z') {
-			if start < 0 {
-				start = i
-			}
-			continue
-		}
-		flush(i)
-		b.WriteByte(c)
-	}
-	flush(len(typ))
-	return b.String()
+		return t
+	})
 }
 
 // enumMember resolves `E.Member` for a declared enum E that is not shadowed

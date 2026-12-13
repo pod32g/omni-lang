@@ -1,7 +1,6 @@
 package builder
 
 import (
-	"fmt"
 	"reflect"
 
 	"github.com/omni-lang/omni/internal/ast"
@@ -105,22 +104,21 @@ func (fb *functionBuilder) lowerThrowStmt(stmt *ast.ThrowStmt) error {
 		return nil
 	}
 	if v.Type != "string" {
-		return fmt.Errorf("mir builder: %d:%d: throw requires a string, got %s (exceptions carry a string message)", stmt.SpanInfo.Start.Line, stmt.SpanInfo.Start.Column, v.Type)
+		return unsupported(stmt.SpanInfo, "exceptions carry a string message", "throw requires a string, got %s", v.Type)
 	}
 	fb.emitThrow(v)
 	return nil
 }
 
 func (fb *functionBuilder) lowerTryStmt(stmt *ast.TryStmt) error {
-	pos := stmt.SpanInfo.Start
 	if len(stmt.CatchClauses) > 1 {
-		return fmt.Errorf("mir builder: %d:%d: only one catch clause is supported (exceptions are untyped strings, so a second clause could never run)", pos.Line, pos.Column)
+		return unsupported(stmt.SpanInfo, "exceptions are untyped strings, so a second clause could never run", "only one catch clause is supported")
 	}
 	var catch *ast.CatchClause
 	if len(stmt.CatchClauses) == 1 {
 		catch = stmt.CatchClauses[0]
 		if catch.ExceptionType != "" && catch.ExceptionType != "string" {
-			return fmt.Errorf("mir builder: %d:%d: catch clause type %s is not supported: exceptions are strings", pos.Line, pos.Column, catch.ExceptionType)
+			return unsupported(stmt.SpanInfo, "exceptions are strings", "catch clause type %s is not supported", catch.ExceptionType)
 		}
 	}
 	finally := stmt.FinallyBlock
@@ -247,19 +245,16 @@ func checkFinallyExits(finally *ast.BlockStmt) error {
 			}
 			switch n := v.Interface().(type) {
 			case *ast.ReturnStmt:
-				p := n.SpanInfo.Start
-				err = fmt.Errorf("mir builder: %d:%d: return inside a finally block is not supported", p.Line, p.Column)
+				err = unsupported(n.SpanInfo, "return after the try statement", "return inside a finally block is not supported")
 				return
 			case *ast.BreakStmt:
 				if loops == 0 {
-					p := n.SpanInfo.Start
-					err = fmt.Errorf("mir builder: %d:%d: break out of a finally block is not supported", p.Line, p.Column)
+					err = unsupported(n.SpanInfo, "break after the try statement", "break out of a finally block is not supported")
 				}
 				return
 			case *ast.ContinueStmt:
 				if loops == 0 {
-					p := n.SpanInfo.Start
-					err = fmt.Errorf("mir builder: %d:%d: continue out of a finally block is not supported", p.Line, p.Column)
+					err = unsupported(n.SpanInfo, "continue after the try statement", "continue out of a finally block is not supported")
 				}
 				return
 			case *ast.ForStmt, *ast.WhileStmt:

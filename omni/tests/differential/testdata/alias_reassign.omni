@@ -1,0 +1,38 @@
+// Copying an array, map or function variable copies the handle: assigning a
+// new value to one variable never changes the other, while writes to elements
+// stay shared (docs/spec/semantics.md section 5a).
+import std
+
+func inc(n:int):int { return n + 1 }
+func dbl(n:int):int { return n * 2 }
+
+func swapped(xs:array<int>, ys:array<int>):int {
+    var a = xs
+    var b = ys
+    let t = a
+    a = b
+    b = t
+    return a[0] * 10 + b[0]
+}
+
+func main():int {
+    var a:array<int> = [1, 2]
+    let b = a
+    a[0] = 7
+    a = [9]
+    std.io.println("${len(a)} ${len(b)} ${b[0]}")
+
+    var m:map<string,int> = {"k": 1}
+    let n = m
+    m["k"] = 5
+    m = {"k": 2}
+    std.io.println("${m["k"]} ${n["k"]}")
+
+    var f:(int) -> int = inc
+    let g = f
+    f = dbl
+    std.io.println("${f(10)} ${g(10)}")
+
+    std.io.println(swapped([1], [2]))
+    return 0
+}

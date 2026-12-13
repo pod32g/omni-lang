@@ -1,8 +1,10 @@
 package differential
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -89,6 +91,10 @@ var curated = []string{
 // `// vm-unsupported: <text>` marks a program using a feature the VM rejects
 // by design (pointers): the VM must refuse to run it with an error naming
 // <text>, and the C backends must produce the expected outcome.
+// `// error: <text>` marks a program no backend may compile: every one must
+// report an error containing <text> at a position in the program. If the
+// program has a .stdout, it is what the program would print if the feature
+// existed: once the error goes away, drop the directive.
 func TestCorpus(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.omni")
 	if err != nil {
@@ -117,6 +123,12 @@ func TestCorpus(t *testing.T) {
 			src := string(srcBytes)
 			want := expectedOutcome(t, abs, src)
 			outs, errs := runAll(t, abs)
+			if text, ok := directive(src, "error"); ok {
+				if diff := notRejected(abs, outs, errs, text); diff != "" {
+					t.Error(diff)
+				}
+				return
+			}
 			issue, known := directive(src, "known-issue")
 			if unsupported, ok := directive(src, "vm-unsupported"); ok {
 				vmOuts, vmErrs := splitBackends(outs, errs, "vm")
@@ -153,6 +165,29 @@ func TestCorpus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// notRejected describes the backends that did not refuse to compile src with
+// a diagnostic that contains text and points into the program. It returns ""
+// when all of them did.
+func notRejected(src string, outs map[string]outcome, errs map[string]error, text string) string {
+	var b strings.Builder
+	positioned := regexp.MustCompile(regexp.QuoteMeta(src) + `:\d+:\d+: error: .*` + regexp.QuoteMeta(text))
+	for _, be := range backends {
+		got := ""
+		if o, ran := outs[be.name]; ran {
+			if got = o.Stderr; o.Exit == 0 || o.Stdout != "" {
+				fmt.Fprintf(&b, "[%s] ran the program instead of reporting %q:\n%s\n", be.name, text, o)
+				continue
+			}
+		} else {
+			got = errs[be.name].Error()
+		}
+		if !positioned.MatchString(got) {
+			fmt.Fprintf(&b, "[%s] expected a diagnostic at a source position containing %q, got:\n%s\n", be.name, text, got)
+		}
+	}
+	return b.String()
 }
 
 // splitBackends moves the results of backends whose name starts with prefix

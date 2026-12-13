@@ -1,0 +1,12 @@
+// A variable that could hold another function has no access to the values the
+// lambda captured.
+// error: this lambda captures k, so it cannot be used as a value
+import std
+
+func main():int {
+    let k = 10
+    var f = |x| x * k
+    f = |x| x + k
+    std.io.println(f(1))
+    return 0
+}

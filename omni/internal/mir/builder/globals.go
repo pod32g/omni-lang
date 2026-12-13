@@ -45,14 +45,13 @@ func (mb *moduleBuilder) collectGlobals(mod *ast.Module) error {
 				return fmt.Errorf("mir builder: global %s %s needs a type or an initializer", declKind, name)
 			}
 			if !isGlobalType(declared) {
-				return fmt.Errorf("mir builder: global %s %s has type %s; globals must have type int, long, byte, bool, float, double or string", declKind, name, declared)
+				return unsupported(span.Span(), "globals must have type int, long, byte, bool, float, double or string", "global %s %s cannot have type %s", declKind, name, declared)
 			}
 			g.Type = declared
 		} else {
 			t, lit, err := constInitializer(value, declared)
 			if err != nil {
-				pos := span.Span().Start
-				return fmt.Errorf("mir builder: %d:%d: initializer of global %s %s: %w", pos.Line, pos.Column, declKind, name, err)
+				return unsupported(span.Span(), "", "initializer of global %s %s: %v", declKind, name, err)
 			}
 			g.Type, g.Init = t, lit
 		}

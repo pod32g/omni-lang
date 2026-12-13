@@ -127,9 +127,6 @@ type Checker struct {
 
 	processedImports map[string]bool
 
-	// Expected map type context for map literal type inference
-	expectedMapType string
-
 	// enums maps each enum declared in the module to its members, in order.
 	enums map[string][]string
 	// enumNamesUsed lists enums whose values are converted to strings (see
@@ -217,8 +214,8 @@ func (c *Checker) inferTypeParametersFromGeneric(expected, argType string, typeP
 
 	// Handle multiple type parameters: TypeName<K,V> vs TypeName<string,int>
 	// Split by comma, but be careful of nested generics
-	expectedParts := c.splitGenericArgs(expectedInner)
-	argParts := c.splitGenericArgs(argInner)
+	_, expectedParts, _ := types.Generic("_<" + expectedInner + ">")
+	_, argParts, _ := types.Generic("_<" + argInner + ">")
 
 	if len(expectedParts) == len(argParts) {
 		for i := 0; i < len(expectedParts); i++ {
@@ -252,39 +249,6 @@ func (c *Checker) findMatchingGreater(typeStr string, lessPos int) int {
 		}
 	}
 	return -1 // No matching >
-}
-
-// splitGenericArgs splits generic arguments by comma, handling nested generics
-func (c *Checker) splitGenericArgs(s string) []string {
-	var parts []string
-	var current strings.Builder
-	depth := 0
-
-	for _, r := range s {
-		switch r {
-		case '<':
-			depth++
-			current.WriteRune(r)
-		case '>':
-			depth--
-			current.WriteRune(r)
-		case ',':
-			if depth == 0 {
-				parts = append(parts, current.String())
-				current.Reset()
-			} else {
-				current.WriteRune(r)
-			}
-		default:
-			current.WriteRune(r)
-		}
-	}
-
-	if current.Len() > 0 {
-		parts = append(parts, current.String())
-	}
-
-	return parts
 }
 
 // Symbol represents an entry in the scope stack.
@@ -447,6 +411,13 @@ func (c *Checker) buildFunctionSignature(decl *ast.FuncDecl) FunctionSignature {
 }
 
 func (c *Checker) checkModule(mod *ast.Module) {
+	// Aliases first: they may be used before their declaration.
+	for _, decl := range mod.Decls {
+		if d, ok := decl.(*ast.TypeAliasDecl); ok {
+			c.checkTypeAliasDecl(d)
+		}
+	}
+	c.expandDeclaredAliases()
 	for _, decl := range mod.Decls {
 		switch d := decl.(type) {
 		case *ast.LetDecl:
@@ -465,11 +436,64 @@ func (c *Checker) checkModule(mod *ast.Module) {
 			} else if !strings.Contains(d.Name, ".") {
 				c.checkFunc(d)
 			}
-		case *ast.TypeAliasDecl:
-			// Process both qualified and unqualified type aliases
-			c.checkTypeAliasDecl(d)
 		}
 	}
+}
+
+// expandDeclaredAliases replaces the aliases in the declarations collected so
+// far (checkTypeExpr resolves the ones in annotations it checks), so that the
+// rest of the checker compares the aliased types.
+func (c *Checker) expandDeclaredAliases() {
+	for name, typ := range c.typeAliases {
+		c.typeAliases[name] = c.expandAliases(typ)
+	}
+	for _, fields := range c.structFields {
+		for name, typ := range fields {
+			fields[name] = c.expandAliases(typ)
+		}
+	}
+	for name, sig := range c.functions {
+		params := make([]string, len(sig.Params))
+		for i, p := range sig.Params {
+			params[i] = c.expandAliases(p)
+		}
+		sig.Params, sig.Return = params, c.expandAliases(sig.Return)
+		c.functions[name] = sig
+	}
+	for _, scope := range c.scopes {
+		for name, sym := range scope {
+			sym.Type = c.expandAliases(sym.Type)
+			scope[name] = sym
+		}
+	}
+}
+
+// expandAliases returns t with the type aliases in it replaced by the types
+// they stand for, or t itself if it contains none.
+func (c *Checker) expandAliases(t string) string {
+	found := false
+	depth := 0
+	var rewrite func(string) string
+	rewrite = func(t string) string {
+		base, args, _ := types.Generic(t)
+		underlying, isAlias := c.typeAliases[base]
+		params := c.structTypeParams[base]
+		if !isAlias || len(params) != len(args) || depth > 32 {
+			return t
+		}
+		found = true
+		names := make([]string, len(params))
+		for i, p := range params {
+			names[i] = p.Name
+		}
+		depth++
+		defer func() { depth-- }()
+		return types.Rewrite(types.Substitute(underlying, names, args), rewrite)
+	}
+	if expanded := types.Rewrite(t, rewrite); found {
+		return expanded
+	}
+	return t
 }
 
 func (c *Checker) checkStruct(decl *ast.StructDecl) {
@@ -626,70 +650,14 @@ func (c *Checker) checkLet(decl *ast.LetDecl, mutable bool) {
 	}
 	valueType := typeInfer
 	if decl.Value != nil {
-		// Special handling for empty array literals with an annotated target type
-		if arrayType, ok := c.resolveEmptyArrayLiteral(decl.Value, expectedType); ok {
-			valueType = arrayType
-		} else if expectedType != typeInfer && expectedType != "" && strings.HasPrefix(expectedType, "map<") {
-			// Set expected map type context for map literal type inference
-			c.expectedMapType = expectedType
-			valueType = c.checkExpr(decl.Value)
-			c.expectedMapType = "" // Clear after use
-		} else if lambda, ok := decl.Value.(*ast.LambdaExpr); ok && expectedType != typeInfer && expectedType != "" {
-			// Check if expected type is a function type (contains ") -> ")
-			if strings.Contains(expectedType, ") -> ") {
-				// Parse expected function type to get parameter types
-				expectedParamTypes := c.parseFunctionTypeParams(expectedType)
-				if expectedParamTypes != nil && len(expectedParamTypes) == len(lambda.Params) {
-					// Check lambda with expected parameter types
-					valueType = c.checkLambdaWithTypes(lambda, expectedParamTypes)
-				} else {
-					// Parameter count mismatch or parsing failed
-					// If parsing failed (nil), try to check normally and let error be reported
-					// If count mismatch, report error
-					if expectedParamTypes == nil {
-						// Parsing failed - check normally (will likely fail)
-						valueType = c.checkExpr(decl.Value)
-					} else {
-						// Count mismatch - report error and check normally
-						c.report(decl.Span(), fmt.Sprintf("lambda expects %d parameters, but function type has %d", len(lambda.Params), len(expectedParamTypes)),
-							fmt.Sprintf("provide %d parameter(s) matching the function type", len(expectedParamTypes)))
-						valueType = c.checkExpr(decl.Value)
-					}
-				}
-			} else {
-				// Not a function type - check normally
-				valueType = c.checkExpr(decl.Value)
-			}
-		} else {
-			valueType = c.checkExprExpecting(&decl.Value, expectedType)
-		}
+		valueType = c.checkExprExpecting(&decl.Value, expectedType)
 	}
 
 	finalType := expectedType
 	if finalType == typeInfer {
 		finalType = valueType
 	} else if valueType != typeInfer && valueType != typeError {
-		// Special case: if expected type is map<*, any>, allow any inferred map type
-		if strings.HasPrefix(finalType, "map<") && strings.HasSuffix(finalType, ">") {
-			inner := finalType[4 : len(finalType)-1]
-			parts := strings.Split(inner, ",")
-			if len(parts) == 2 {
-				expectedValueType := strings.TrimSpace(parts[1])
-				expectedValueType = strings.TrimSpace(expectedValueType)
-				if expectedValueType == "any" {
-					// For map<*, any>, we allow any value type, so skip assignability check
-					// The valueType might be inferred as map<string, string> but that's okay
-					// We'll use the expected type instead
-					finalType = expectedType
-				} else if !c.isAssignable(valueType, finalType) {
-					c.report(decl.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, finalType),
-						fmt.Sprintf("convert the expression to %s or change the variable type to %s", finalType, valueType))
-				}
-			} else if !c.isAssignable(valueType, finalType) {
-				c.report(decl.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, finalType),
-					fmt.Sprintf("convert the expression to %s or change the variable type to %s", finalType, valueType))
-			}
-		} else if !c.isAssignable(valueType, finalType) {
+		if !c.isAssignable(valueType, finalType) {
 			c.report(decl.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, finalType),
 				fmt.Sprintf("convert the expression to %s or change the variable type to %s", finalType, valueType))
 		} else {
@@ -867,28 +835,7 @@ func (c *Checker) checkBindingStmt(stmt *ast.BindingStmt) {
 	}
 	valueType := typeInfer
 	if stmt.Value != nil {
-		// Handle empty array literals when a declared type is available
-		if arrayType, ok := c.resolveEmptyArrayLiteral(stmt.Value, declaredType); ok {
-			valueType = arrayType
-		} else if declaredType != typeInfer && declaredType != "" && strings.HasPrefix(declaredType, "map<") {
-			// Set expected map type context for map literal type inference
-			c.expectedMapType = declaredType
-			valueType = c.checkExpr(stmt.Value)
-			c.expectedMapType = "" // Clear after use
-		} else if lambda, ok := stmt.Value.(*ast.LambdaExpr); ok && declaredType != typeInfer && declaredType != "" {
-			if strings.Contains(declaredType, ") -> ") {
-				expectedParamTypes := c.parseFunctionTypeParams(declaredType)
-				if expectedParamTypes != nil && len(expectedParamTypes) == len(lambda.Params) {
-					valueType = c.checkLambdaWithTypes(lambda, expectedParamTypes)
-				} else {
-					valueType = c.checkExpr(stmt.Value)
-				}
-			} else {
-				valueType = c.checkExpr(stmt.Value)
-			}
-		} else {
-			valueType = c.checkExprExpecting(&stmt.Value, declaredType)
-		}
+		valueType = c.checkExprExpecting(&stmt.Value, declaredType)
 	}
 	finalType := declaredType
 	if declaredType == typeInfer {
@@ -900,64 +847,6 @@ func (c *Checker) checkBindingStmt(stmt *ast.BindingStmt) {
 		c.widenIntToFloat(&stmt.Value, valueType, declaredType)
 	}
 	c.declare(stmt.Name, finalType, stmt.Mutable, stmt.Span())
-}
-
-// resolveEmptyArrayLiteral allows empty array literals to take on an expected type context.
-func (c *Checker) resolveEmptyArrayLiteral(expr ast.Expr, expectedType string) (string, bool) {
-	if expectedType == "" || expectedType == typeInfer {
-		return "", false
-	}
-	arr, ok := expr.(*ast.ArrayLiteralExpr)
-	if !ok || len(arr.Elements) != 0 {
-		return "", false
-	}
-	if _, ok := arrayElementType(expectedType); !ok {
-		return "", false
-	}
-	return expectedType, true
-}
-
-// resolveMapLiteralWithExpectedType allows map literals to use the expected type when provided.
-// This is especially useful for map<string, any> where values might be different types.
-func (c *Checker) resolveMapLiteralWithExpectedType(expr ast.Expr, expectedType string) (string, bool) {
-	if expectedType == "" || expectedType == typeInfer {
-		return "", false
-	}
-	mapLit, ok := expr.(*ast.MapLiteralExpr)
-	if !ok {
-		return "", false
-	}
-	// Check if expected type is a map type
-	if !strings.HasPrefix(expectedType, "map<") || !strings.HasSuffix(expectedType, ">") {
-		return "", false
-	}
-	// Extract key and value types from expected map type
-	inner := expectedType[4 : len(expectedType)-1] // Remove "map<" and ">"
-	parts := strings.Split(inner, ",")
-	if len(parts) != 2 {
-		return "", false
-	}
-	expectedKeyType := strings.TrimSpace(parts[0])
-	expectedValueType := strings.TrimSpace(parts[1])
-	expectedValueType = strings.TrimSpace(expectedValueType)
-
-	// If expected value type is "any", we can accept any value types
-	if expectedValueType == "any" {
-		// Check that all keys match expected key type
-		for _, entry := range mapLit.Entries {
-			keyType := c.checkExpr(entry.Key)
-			if keyType != typeInfer && keyType != typeError && !c.isAssignable(keyType, expectedKeyType) {
-				// Key type mismatch - don't use expected type
-				return "", false
-			}
-		}
-		// All keys match, use expected type
-		return expectedType, true
-	}
-
-	// If expected value type is not "any", check that all values match
-	// This is the normal case handled by checkExpr, so we don't need special handling
-	return "", false
 }
 
 func (c *Checker) checkForStmt(stmt *ast.ForStmt) {
@@ -984,17 +873,21 @@ func (c *Checker) checkForStmt(stmt *ast.ForStmt) {
 	if stmt.IsRange {
 		// Range form: for item in items { ... }
 		if stmt.Iterable == nil {
-			c.report(stmt.Span(), "range for loop requires an iterable expression", "provide an array or map to iterate over")
+			c.report(stmt.Span(), "range for loop requires an iterable expression", "provide an array to iterate over")
 			return
 		}
 		iterType := c.checkExpr(stmt.Iterable)
 		elementType := typeInfer
 		if t, ok := arrayElementType(iterType); ok {
 			elementType = t
-		} else if _, v, ok := mapTypes(iterType); ok {
-			elementType = v
-		} else if iterType != typeError {
-			c.report(stmt.Iterable.Span(), "range expects array or map", "iterate over a supported collection type")
+		} else if key, value, ok := mapTypes(iterType); ok {
+			hint := "keep the keys in an array and iterate over that"
+			if key == "string" && value == "int" {
+				hint = "iterate over std.collections.keys(m) or std.collections.values(m)"
+			}
+			c.report(stmt.Iterable.Span(), "cannot iterate over a map", hint)
+		} else if iterType != typeError && iterType != typeInfer {
+			c.report(stmt.Iterable.Span(), fmt.Sprintf("cannot iterate over %s: range expects an array", iterType), "iterate over an array")
 		}
 		if stmt.Target != nil {
 			c.declare(stmt.Target.Name, elementType, false, stmt.Target.Span())
@@ -1370,141 +1263,9 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		}
 		return typeError
 	case *ast.ArrayLiteralExpr:
-		elementType := typeInfer
-		for _, el := range e.Elements {
-			t := c.checkExpr(el)
-			if elementType == typeInfer {
-				elementType = t
-			} else if t != typeInfer && t != typeError && !c.typesEqual(elementType, t) {
-				c.report(el.Span(), "array literal elements must have the same type", "ensure all elements share a common type")
-				elementType = typeError
-			}
-		}
-		if elementType == typeInfer {
-			// Empty array literal - cannot infer element type
-			c.report(e.Span(), "cannot infer element type of empty array literal",
-				"add a type annotation like let arr: array<int> = [] or provide at least one element")
-			elementType = typeError
-		}
-		return buildGeneric("[]", []string{elementType})
+		return c.checkArrayLiteral(e, "")
 	case *ast.MapLiteralExpr:
-		// Check if we have an expected type context (from checkLet or checkBindingStmt)
-		// This is set when checking map literals with type annotations
-		expectedValueTypeIsAny := false
-		expectedMapTypeStr := ""
-		// Capture expectedMapType at the start to avoid issues with recursive calls
-		// Also check if we're in a let/var context by looking at the current scope
-		if c.expectedMapType != "" {
-			expectedMapTypeStr = c.expectedMapType
-		}
-		// Extract key and value types from expected map type if we have one
-		if expectedMapTypeStr != "" && strings.HasPrefix(expectedMapTypeStr, "map<") && strings.HasSuffix(expectedMapTypeStr, ">") {
-			inner := expectedMapTypeStr[4 : len(expectedMapTypeStr)-1]
-			parts := strings.Split(inner, ",")
-			if len(parts) == 2 {
-				expectedKeyType := strings.TrimSpace(parts[0])
-				expectedValueType := strings.TrimSpace(parts[1])
-
-				// If expected value type is "any", we can accept any value types
-				if expectedValueType == "any" {
-					expectedValueTypeIsAny = true
-					// Check that all keys match expected key type (but don't check value types)
-					allKeysMatch := true
-					for _, entry := range e.Entries {
-						keyType := c.checkExpr(entry.Key)
-						// Allow typeInfer keys (they'll be resolved later) or matching types
-						if keyType != typeInfer && keyType != typeError && !c.isAssignable(keyType, expectedKeyType) {
-							allKeysMatch = false
-							break
-						}
-						// If keyType is typeInfer, we can't verify yet, but allow it
-						// (it will be resolved during normal type checking)
-						// Note: We intentionally don't check value types here since value type is "any"
-					}
-					// Even if allKeysMatch is false, we still want to allow any value types
-					// So we keep expectedValueTypeIsAny = true and fall through to normal inference
-					// which will use expectedValueTypeIsAny to skip value type consistency checks
-					if allKeysMatch {
-						// All keys match (or are inferrable), use expected type
-						// Clear the expected type context before returning
-						c.expectedMapType = ""
-						return expectedMapTypeStr
-					}
-					// If allKeysMatch is false, we'll fall through and use expectedValueTypeIsAny
-					// to allow mixed value types in the normal inference loop
-				}
-			}
-		}
-
-		// Normal type inference from values
-		// If expected value type was "any", skip value type consistency check
-		// Re-check expectedMapTypeStr if it's empty but c.expectedMapType is set
-		// (this can happen if c.expectedMapType was set after we captured expectedMapTypeStr)
-		if expectedMapTypeStr == "" && c.expectedMapType != "" {
-			expectedMapTypeStr = c.expectedMapType
-			// Re-parse to set expectedValueTypeIsAny if needed
-			if strings.HasPrefix(expectedMapTypeStr, "map<") && strings.HasSuffix(expectedMapTypeStr, ">") {
-				inner := expectedMapTypeStr[4 : len(expectedMapTypeStr)-1]
-				parts := strings.Split(inner, ",")
-				if len(parts) == 2 {
-					expectedValueType := strings.TrimSpace(parts[1])
-					if expectedValueType == "any" {
-						expectedValueTypeIsAny = true
-					}
-				}
-			}
-		}
-
-		keyType := typeInfer
-		valueType := typeInfer
-		for _, entry := range e.Entries {
-			kt := c.checkExpr(entry.Key)
-			vt := c.checkExpr(entry.Value)
-			if keyType == typeInfer {
-				keyType = kt
-			} else if kt != typeInfer && kt != typeError && !c.typesEqual(keyType, kt) {
-				c.report(entry.Key.Span(), "map literal keys must share the same type", "adjust the map keys to match")
-				keyType = typeError
-			}
-
-			if !expectedValueTypeIsAny {
-				// Normal value type consistency check (only when not allowing any values)
-				if valueType == typeInfer {
-					valueType = vt
-				} else if vt != typeInfer && vt != typeError && !c.typesEqual(valueType, vt) {
-					c.report(entry.Value.Span(), "map literal values must share the same type", "adjust the map values to match")
-					valueType = typeError
-				}
-			}
-			// If expectedValueTypeIsAny is true, we skip value type checking entirely
-			// The final return will use expectedMapTypeStr which has "any" as the value type
-		}
-
-		// For empty map literals, return a special placeholder that will be resolved in checkCallExpr
-		if keyType == typeInfer && valueType == typeInfer {
-			// Return a placeholder that checkCallExpr can recognize and replace
-			return "<empty_map>"
-		}
-		if keyType == typeInfer {
-			keyType = typeError
-		}
-		if valueType == typeInfer {
-			valueType = typeError
-		}
-		// If expected value type was "any", return the expected type instead of inferred type
-		if expectedValueTypeIsAny && expectedMapTypeStr != "" {
-			// We had an expected type with "any" value type, use it
-			// Clear the expected type context if it's still set
-			if c.expectedMapType != "" {
-				c.expectedMapType = ""
-			}
-			return expectedMapTypeStr
-		}
-		// Clear expectedMapType after we're done with it
-		if c.expectedMapType != "" {
-			c.expectedMapType = ""
-		}
-		return buildGeneric("map", []string{keyType, valueType})
+		return c.checkMapLiteral(e, "")
 	case *ast.StructLiteralExpr:
 		structName, fields, ok := c.resolveStructDefinition(e.TypeName)
 		if !ok {
@@ -1563,10 +1324,11 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		return "void"
 	case *ast.LambdaExpr:
 		// Lambda expression: |a, b| a + b
-		// Use typeInfer for parameters - will be inferred from context or usage
+		// Nothing here says what the parameters are, so they are int (contexts
+		// that do say call checkLambdaWithTypes; docs/spec/semantics.md 5c).
 		paramTypes := make([]string, len(e.Params))
 		for i := range e.Params {
-			paramTypes[i] = typeInfer
+			paramTypes[i] = "int"
 		}
 		return c.checkLambdaWithTypes(e, paramTypes)
 	case *ast.CastExpr:
@@ -1798,66 +1560,11 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 
 			// Validate argument types
 			for i, arg := range expr.Args {
-				var argType string
 				expected := typeInfer
 				if i < len(sig.Params) {
 					expected = sig.Params[i]
 				}
-
-				// Special handling for lambda expressions - infer parameter types from expected function type
-				if lambda, ok := arg.(*ast.LambdaExpr); ok && expected != typeInfer {
-					// If expected type is a function type, use it to infer lambda parameter types
-					if strings.Contains(expected, ") -> ") {
-						expectedParamTypes := c.parseFunctionTypeParams(expected)
-						if expectedParamTypes != nil && len(expectedParamTypes) == len(lambda.Params) {
-							argType = c.checkLambdaWithTypes(lambda, expectedParamTypes)
-						} else {
-							// Parameter count mismatch - check normally
-							argType = c.checkExpr(arg)
-						}
-					} else {
-						// Not a function type or no expected type - check normally
-						argType = c.checkExpr(arg)
-					}
-				} else if mapLit, ok := arg.(*ast.MapLiteralExpr); ok && expected != typeInfer {
-					// Special handling for empty map literals - use expected type if it's a map
-					if len(mapLit.Entries) == 0 && strings.HasPrefix(expected, "map<") {
-						// Extract key and value types from expected map type
-						// Expected format: map<keyType, valueType> or map<keyType,valueType>
-						inner := expected[4 : len(expected)-1] // Remove "map<" and ">"
-						parts := strings.Split(inner, ",")
-						if len(parts) == 2 {
-							keyType := strings.TrimSpace(parts[0])
-							valueType := strings.TrimSpace(parts[1])
-							// Normalize valueType to handle "any" vs " any" (with/without space)
-							valueType = strings.TrimSpace(valueType)
-							argType = buildGeneric("map", []string{keyType, valueType})
-						} else {
-							argType = c.checkExpr(arg)
-						}
-					} else {
-						argType = c.checkExpr(arg)
-					}
-				} else {
-					argType = c.checkExprExpecting(&expr.Args[i], expected)
-					// If we got the empty map placeholder, try to infer from expected type
-					if argType == "<empty_map>" && expected != typeInfer {
-						if strings.HasPrefix(expected, "map<") {
-							inner := expected[4 : len(expected)-1]
-							parts := strings.Split(inner, ",")
-							if len(parts) == 2 {
-								keyType := strings.TrimSpace(parts[0])
-								valueType := strings.TrimSpace(parts[1])
-								valueType = strings.TrimSpace(valueType)
-								argType = buildGeneric("map", []string{keyType, valueType})
-							}
-						} else if expected == "any" {
-							// If expected type is "any", we can use any map type
-							// Use map<string, any> as a reasonable default
-							argType = buildGeneric("map", []string{"string", "any"})
-						}
-					}
-				}
+				argType := c.checkExprExpecting(&expr.Args[i], expected)
 
 				// std.io.print/println of an enum value prints its name.
 				if c.isEnumType(argType) && (strings.HasSuffix(ident.Name, "io.println") || strings.HasSuffix(ident.Name, "io.print")) {
@@ -1904,23 +1611,8 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 	}
 
 	// If calleeType is a function type, validate arguments
-	if strings.Contains(calleeType, ") -> ") && !handledAsDirectCall {
-		// Parse function type: (param1, param2) -> returnType
-		arrowIndex := strings.Index(calleeType, ") -> ")
-		if arrowIndex != -1 {
-			paramPart := calleeType[1:arrowIndex]                      // Remove opening (
-			returnType := strings.TrimSpace(calleeType[arrowIndex+5:]) // After " -> "
-
-			// Parse parameter types
-			var expectedParamTypes []string
-			if paramPart != "" {
-				// Split by comma and trim spaces
-				paramStrs := strings.Split(paramPart, ",")
-				for _, paramStr := range paramStrs {
-					expectedParamTypes = append(expectedParamTypes, strings.TrimSpace(paramStr))
-				}
-			}
-
+	if !handledAsDirectCall {
+		if expectedParamTypes, returnType, ok := types.Func(calleeType); ok {
 			// Validate argument count
 			if len(expr.Args) != len(expectedParamTypes) {
 				c.report(expr.Span(), fmt.Sprintf("argument count mismatch: function expects %d arguments, got %d", len(expectedParamTypes), len(expr.Args)),
@@ -1930,34 +1622,13 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 
 			// Validate argument types
 			for i, arg := range expr.Args {
-				var argType string
-				// Special handling for lambda expressions - infer parameter types from expected function type
-				if lambda, ok := arg.(*ast.LambdaExpr); ok && i < len(expectedParamTypes) {
-					expected := expectedParamTypes[i]
-					// If expected type is a function type, use it to infer lambda parameter types
-					if expected != typeInfer && strings.Contains(expected, ") -> ") {
-						expectedParamTypes := c.parseFunctionTypeParams(expected)
-						if expectedParamTypes != nil && len(expectedParamTypes) == len(lambda.Params) {
-							argType = c.checkLambdaWithTypes(lambda, expectedParamTypes)
-						} else {
-							// Parameter count mismatch - check normally
-							argType = c.checkExpr(arg)
-						}
-					} else {
-						// Not a function type or no expected type - check normally
-						argType = c.checkExpr(arg)
-					}
-				} else if i < len(expectedParamTypes) {
-					argType = c.checkExprExpecting(&expr.Args[i], expectedParamTypes[i])
+				expected := expectedParamTypes[i]
+				argType := c.checkExprExpecting(&expr.Args[i], expected)
+				if expected != typeInfer && argType != typeError && !c.isAssignable(argType, expected) {
+					c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
+						fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
 				} else {
-					argType = c.checkExpr(arg)
-				}
-				if i < len(expectedParamTypes) {
-					expected := expectedParamTypes[i]
-					if expected != typeInfer && argType != typeError && !c.typesEqual(expected, argType) {
-						c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
-							fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
-					}
+					c.widenIntToFloat(&expr.Args[i], argType, expected)
 				}
 			}
 
@@ -2131,15 +1802,14 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 		} else if _, valueType, isMap := mapTypes(targetType); isMap {
 			elemType = valueType
 		}
-		rhs := c.checkExprExpecting(&expr.Right, elemType)
-		if targetType == typeError || rhs == typeError {
+		if targetType == typeError {
+			c.checkExpr(expr.Right)
 			return typeError
 		}
-		return rhs
+		return c.checkStore(expr, elemType)
 	}
 	if m, ok := expr.Left.(*ast.MemberExpr); ok {
-		fieldType := c.checkExpr(m)
-		return c.checkExprExpecting(&expr.Right, fieldType)
+		return c.checkStore(expr, c.checkExpr(m))
 	}
 	if u, ok := expr.Left.(*ast.UnaryExpr); ok && u.Op == "*" {
 		// *p = v stores through the pointer.
@@ -2181,6 +1851,25 @@ func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 		c.widenIntToFloat(&expr.Right, rhsType, sym.Type)
 	}
 	return sym.Type
+}
+
+// checkStore checks the right-hand side of an assignment to an element or a
+// field of type want, and returns want.
+func (c *Checker) checkStore(expr *ast.AssignmentExpr, want string) string {
+	rhs := c.checkExprExpecting(&expr.Right, want)
+	if want == typeError || rhs == typeError {
+		return typeError
+	}
+	if want == typeInfer || rhs == typeInfer {
+		return rhs
+	}
+	if !c.isAssignable(rhs, want) {
+		c.report(expr.Right.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", rhs, want),
+			fmt.Sprintf("convert the expression to %s", want))
+		return typeError
+	}
+	c.widenIntToFloat(&expr.Right, rhs, want)
+	return want
 }
 
 // -----------------------------------------------------------------------------
@@ -2469,29 +2158,6 @@ func buildFunctionType(paramTypes []string, returnType string) string {
 	return b.String()
 }
 
-// parseFunctionTypeParams extracts parameter types from a function type string like "(int, int) -> int"
-func (c *Checker) parseFunctionTypeParams(funcType string) []string {
-	// Find the arrow
-	arrowIndex := strings.Index(funcType, ") -> ")
-	if arrowIndex == -1 {
-		return nil
-	}
-
-	// Extract parameter part: "(int, int)" -> "int, int"
-	paramPart := funcType[1:arrowIndex] // Remove opening (
-	if paramPart == "" {
-		return []string{} // No parameters
-	}
-
-	// Split by comma and trim
-	parts := strings.Split(paramPart, ",")
-	paramTypes := make([]string, len(parts))
-	for i, part := range parts {
-		paramTypes[i] = strings.TrimSpace(part)
-	}
-	return paramTypes
-}
-
 // checkLambdaWithTypes checks a lambda expression with given parameter types
 func (c *Checker) checkLambdaWithTypes(e *ast.LambdaExpr, paramTypes []string) string {
 	// Create a new scope for lambda parameters
@@ -2529,7 +2195,8 @@ func (c *Checker) checkLambdaWithTypes(e *ast.LambdaExpr, paramTypes []string) s
 		}
 	}
 
-	return buildFunctionType(finalParamTypes, returnType)
+	e.FuncType = buildFunctionType(finalParamTypes, returnType)
+	return e.FuncType
 }
 
 // substituteTypeParam replaces type parameters in type strings with boundary awareness.
@@ -2612,32 +2279,8 @@ func (c *Checker) extractGenericType(typeStr string) (baseName string, typeArgs 
 	}
 
 	// Split by comma, handling nested generics
-	typeArgs = c.splitGenericArgs(argsStr)
+	_, typeArgs, _ = types.Generic("_<" + argsStr + ">")
 	return baseName, typeArgs
-}
-
-func splitGenericArgs(body string) []string {
-	if body == "" {
-		return nil
-	}
-	depth := 0
-	start := 0
-	var parts []string
-	for i, r := range body {
-		switch r {
-		case '<':
-			depth++
-		case '>':
-			depth--
-		case ',':
-			if depth == 0 {
-				parts = append(parts, strings.TrimSpace(body[start:i]))
-				start = i + 1
-			}
-		}
-	}
-	parts = append(parts, strings.TrimSpace(body[start:]))
-	return parts
 }
 
 func (c *Checker) resolveStructDefinition(typeName string) (string, map[string]string, bool) {
@@ -2695,29 +2338,11 @@ func (c *Checker) applyStructTypeArguments(structName string, baseFields map[str
 }
 
 func arrayElementType(typ string) (string, bool) {
-	// Check for new array syntax: []<int>
-	if strings.HasPrefix(typ, "[]<") && strings.HasSuffix(typ, ">") {
-		inner := typ[len("[]<") : len(typ)-1]
-		return strings.TrimSpace(inner), true
-	}
-	// Check for old array syntax: array<int> (for backward compatibility)
-	if strings.HasPrefix(typ, "array<") && strings.HasSuffix(typ, ">") {
-		inner := typ[len("array<") : len(typ)-1]
-		return strings.TrimSpace(inner), true
-	}
-	return "", false
+	return types.ArrayElem(typ)
 }
 
 func mapTypes(typ string) (string, string, bool) {
-	if !strings.HasPrefix(typ, "map<") || !strings.HasSuffix(typ, ">") {
-		return "", "", false
-	}
-	inner := typ[len("map<") : len(typ)-1]
-	parts := splitGenericArgs(inner)
-	if len(parts) != 2 {
-		return "", "", false
-	}
-	return parts[0], parts[1], true
+	return types.MapOf(typ)
 }
 
 func promiseInnerType(typ string) (string, bool) {
@@ -2801,21 +2426,117 @@ func (c *Checker) checkExprExpecting(expr *ast.Expr, expected string) string {
 	if t, ok := c.coerceIntLiteral(expr, expected); ok {
 		return t
 	}
-	if arr, ok := (*expr).(*ast.ArrayLiteralExpr); ok {
-		resolved := expected
-		if underlying, isAlias := c.typeAliases[expected]; isAlias {
-			resolved = underlying
+	resolved := expected
+	if underlying, isAlias := c.typeAliases[expected]; isAlias {
+		resolved = underlying
+	}
+	resolved = strings.TrimSuffix(resolved, "?")
+	switch e := (*expr).(type) {
+	case *ast.ArrayLiteralExpr:
+		if _, ok := types.ArrayElem(resolved); ok {
+			return c.checkArrayLiteral(e, resolved)
 		}
-		if elem, isArray := arrayElementType(resolved); isArray && c.literalTarget(elem) != "" {
-			for i := range arr.Elements {
-				c.coerceIntLiteral(&arr.Elements[i], elem)
-			}
+	case *ast.MapLiteralExpr:
+		if _, _, ok := types.MapOf(resolved); ok {
+			return c.checkMapLiteral(e, resolved)
 		}
-		if _, isArray := arrayElementType(resolved); isArray && len(arr.Elements) == 0 {
-			return expected // `[]` takes the expected array type
+	case *ast.LambdaExpr:
+		if params, _, ok := types.Func(resolved); ok && len(params) == len(e.Params) {
+			return c.checkLambdaWithTypes(e, params)
 		}
 	}
 	return c.checkExpr(*expr)
+}
+
+// checkArrayLiteral types an array literal. With want, an array type, the
+// literal has type want if every element is assignable to its element type
+// (integer literals and ints are widened as in a declaration).
+func (c *Checker) checkArrayLiteral(e *ast.ArrayLiteralExpr, want string) string {
+	elem, hasWant := types.ArrayElem(want)
+	if hasWant && len(e.Elements) == 0 {
+		return want
+	}
+	if !hasWant {
+		elem = typeInfer
+	}
+	elemTypes := make([]string, len(e.Elements))
+	fits := hasWant
+	for i := range e.Elements {
+		elemTypes[i] = c.checkExprExpecting(&e.Elements[i], elem)
+		fits = fits && (elemTypes[i] == typeError || c.isAssignable(elemTypes[i], elem))
+	}
+	if fits {
+		for i := range e.Elements {
+			c.widenIntToFloat(&e.Elements[i], elemTypes[i], elem)
+		}
+		return want
+	}
+	elementType := typeInfer
+	for i, t := range elemTypes {
+		if elementType == typeInfer {
+			elementType = t
+		} else if t != typeInfer && t != typeError && !c.typesEqual(elementType, t) {
+			c.report(e.Elements[i].Span(), "array literal elements must have the same type", "ensure all elements share a common type")
+			elementType = typeError
+		}
+	}
+	if elementType == typeInfer {
+		// Empty array literal - cannot infer element type
+		c.report(e.Span(), "cannot infer element type of empty array literal",
+			"add a type annotation like let arr: array<int> = [] or provide at least one element")
+		elementType = typeError
+	}
+	return buildGeneric("[]", []string{elementType})
+}
+
+// checkMapLiteral types a map literal; want is as for checkArrayLiteral. An
+// empty literal with no expected type is "<empty_map>", which isAssignable
+// accepts for any map type.
+func (c *Checker) checkMapLiteral(e *ast.MapLiteralExpr, want string) string {
+	wantKey, wantValue, hasWant := types.MapOf(want)
+	if len(e.Entries) == 0 {
+		if hasWant {
+			return want
+		}
+		return "<empty_map>"
+	}
+	if !hasWant {
+		wantKey, wantValue = typeInfer, typeInfer
+	}
+	keyTypes, valueTypes := make([]string, len(e.Entries)), make([]string, len(e.Entries))
+	fits := hasWant
+	for i := range e.Entries {
+		entry := &e.Entries[i]
+		keyTypes[i] = c.checkExprExpecting(&entry.Key, wantKey)
+		valueTypes[i] = c.checkExprExpecting(&entry.Value, wantValue)
+		fits = fits && (keyTypes[i] == typeError || c.typesEqual(keyTypes[i], wantKey)) &&
+			(valueTypes[i] == typeError || c.isAssignable(valueTypes[i], wantValue))
+	}
+	if fits {
+		for i := range e.Entries {
+			c.widenIntToFloat(&e.Entries[i].Value, valueTypes[i], wantValue)
+		}
+		return want
+	}
+	common := func(ts []string, span func(int) lexer.Span, what string) string {
+		typ := typeInfer
+		for i, t := range ts {
+			if typ == typeInfer {
+				typ = t
+			} else if t != typeInfer && t != typeError && !c.typesEqual(typ, t) {
+				c.report(span(i), fmt.Sprintf("map literal %s must share the same type", what), fmt.Sprintf("adjust the map %s to match", what))
+				typ = typeError
+			}
+		}
+		if typ == typeInfer {
+			return typeError
+		}
+		return typ
+	}
+	return buildGeneric("map", []string{
+		common(keyTypes, func(i int) lexer.Span { return e.Entries[i].Key.Span() }, "keys"),
+		common(valueTypes, func(i int) lexer.Span { return e.Entries[i].Value.Span() }, "values"),
+	})
 }
 
 // coerceIntLiteral gives an integer literal (optionally negated) in *expr the
@@ -3003,26 +2724,6 @@ func canCastBetweenTypes(from, to string) bool {
 	return false
 }
 
-// normalizeTypeSpacing normalizes whitespace in generic type strings
-// Converts "map<string,any>" to "map<string, any>" for consistent comparison
-func normalizeTypeSpacing(typeStr string) string {
-	// Replace ",<" with ", <" and ">,<" with ">, <" in generic types
-	result := typeStr
-	// Find all occurrences of comma followed by non-space before < or >
-	result = strings.ReplaceAll(result, ",<", ", <")
-	result = strings.ReplaceAll(result, ",>", ", >")
-	// Also handle cases like "map<string,any>" -> "map<string, any>"
-	// Use simple replacement for comma followed by identifier
-	var b strings.Builder
-	for i := 0; i < len(result); i++ {
-		if i > 0 && result[i-1] == ',' && (result[i] >= 'a' && result[i] <= 'z' || result[i] >= 'A' && result[i] <= 'Z' || result[i] == '_') {
-			b.WriteString(", ")
-		}
-		b.WriteByte(result[i])
-	}
-	return b.String()
-}
-
 func (c *Checker) typesEqual(a, b string) bool {
 	if a == typeError || b == typeError {
 		return true
@@ -3115,13 +2816,22 @@ func (c *Checker) typesEqual(a, b string) bool {
 		return c.typesEqual(aBase, bBase)
 	}
 
-	// Normalize whitespace in generic types (e.g., "map<string,any>" vs "map<string, any>")
-	// This ensures type equality works regardless of spacing
-	a = normalizeTypeSpacing(a)
-	b = normalizeTypeSpacing(b)
+	// Generic types (map<K,V>, Box<T>) compare argument by argument.
+	if aBase, aArgs, ok := types.Generic(a); ok {
+		bBase, bArgs, ok := types.Generic(b)
+		if !ok || aBase != bBase || len(aArgs) != len(bArgs) {
+			return false
+		}
+		for i := range aArgs {
+			if !c.typesEqual(aArgs[i], bArgs[i]) {
+				return false
+			}
+		}
+		return true
+	}
 
 	// Handle function types
-	if strings.Contains(a, ") -> ") && strings.Contains(b, ") -> ") {
+	if types.IsFunc(a) && types.IsFunc(b) {
 		return c.functionTypesEqual(a, b)
 	}
 	// If one is a function type and the other is a union containing that function type
@@ -3137,37 +2847,14 @@ func (c *Checker) typesEqual(a, b string) bool {
 
 // functionTypesEqual compares two function types for equality
 func (c *Checker) functionTypesEqual(a, b string) bool {
-	// Parse function types: (param1, param2) -> returnType
-	aArrowIdx := strings.Index(a, ") -> ")
-	bArrowIdx := strings.Index(b, ") -> ")
-	if aArrowIdx == -1 || bArrowIdx == -1 {
+	aParams, aReturn, aOK := types.Func(a)
+	bParams, bReturn, bOK := types.Func(b)
+	if !aOK || !bOK || len(aParams) != len(bParams) {
 		return false
 	}
-
-	// Extract parameter parts
-	aParams := a[1:aArrowIdx] // Remove opening (
-	bParams := b[1:bArrowIdx]
-
-	// Extract return types
-	aReturn := a[aArrowIdx+5:]
-	bReturn := b[bArrowIdx+5:]
-
-	// Compare parameters
-	if aParams == "" && bParams == "" {
-		// Both have no parameters
-	} else if aParams == "" || bParams == "" {
-		return false // One has parameters, one doesn't
-	} else {
-		// Split and compare each parameter
-		aParamList := strings.Split(aParams, ", ")
-		bParamList := strings.Split(bParams, ", ")
-		if len(aParamList) != len(bParamList) {
+	for i := range aParams {
+		if !c.typesEqual(aParams[i], bParams[i]) {
 			return false
-		}
-		for i := range aParamList {
-			if !c.typesEqual(strings.TrimSpace(aParamList[i]), strings.TrimSpace(bParamList[i])) {
-				return false
-			}
 		}
 	}
 
@@ -3202,6 +2889,17 @@ func (c *Checker) isAssignable(fromType, toType string) bool {
 		return true
 	}
 
+	// A union value may hold any of its members, so it only fits where all of
+	// them do.
+	if c.isUnionType(fromType) && !c.isUnionType(toType) && !types.IsFunc(toType) {
+		for _, member := range types.UnionMembers(fromType) {
+			if !c.isAssignable(member, toType) {
+				return false
+			}
+		}
+		return true
+	}
+
 	// First check exact equality
 	if c.typesEqual(fromType, toType) {
 		return true
@@ -3225,15 +2923,13 @@ func (c *Checker) isAssignable(fromType, toType string) bool {
 		return c.isTypeInUnion(fromType, toType)
 	}
 
-	// Handle map types: map<K, V1> is assignable to map<K, V2> if V1 is assignable to V2
-	// This allows map<string, string> to be assigned to map<string, any>
+	// A map<K, V> fits map<K, any>. Other value types must match exactly: the
+	// map is shared, not converted, so a map<string, int> read as a
+	// map<string, float> would misinterpret its values.
 	if fromKey, fromVal, fromIsMap := mapTypes(fromType); fromIsMap {
 		if toKey, toVal, toIsMap := mapTypes(toType); toIsMap {
 			// Keys must match exactly
-			if c.typesEqual(fromKey, toKey) {
-				// Value types follow normal assignability rules
-				return c.isAssignable(fromVal, toVal)
-			}
+			return toVal == "any" && fromVal != typeError && c.typesEqual(fromKey, toKey)
 		}
 	}
 
@@ -3266,24 +2962,16 @@ func (c *Checker) isAssignable(fromType, toType string) bool {
 // functionTypesAssignable checks if a function type fromType is assignable to toType
 // Function types are contravariant in parameters and covariant in return types
 func (c *Checker) functionTypesAssignable(fromType, toType string) bool {
-	// Parse function types: (param1, param2) -> returnType
-	fromArrowIdx := strings.Index(fromType, ") -> ")
-	toArrowIdx := strings.Index(toType, ") -> ")
-	if fromArrowIdx == -1 || toArrowIdx == -1 {
+	fromParams, fromReturn, fromOK := types.Func(fromType)
+	toParams, toReturn, toOK := types.Func(toType)
+	if !fromOK || !toOK || len(fromParams) != len(toParams) {
 		return false
 	}
-
-	// Extract parameter parts
-	fromParams := fromType[1:fromArrowIdx] // Remove opening (
-	toParams := toType[1:toArrowIdx]
-
-	// Extract return types
-	fromReturn := fromType[fromArrowIdx+5:]
-	toReturn := toType[toArrowIdx+5:]
-
 	// Parameters must be exactly equal (contravariance would require exact match for now)
-	if fromParams != toParams {
-		return false
+	for i := range fromParams {
+		if !c.typesEqual(fromParams[i], toParams[i]) {
+			return false
+		}
 	}
 
 	// Return type: fromReturn must be assignable to toReturn (covariant)
@@ -3301,27 +2989,21 @@ func (c *Checker) functionTypesAssignable(fromType, toType string) bool {
 
 // isArrayType checks if a type string represents an array type
 func (c *Checker) isArrayType(typeStr string) bool {
-	return strings.HasPrefix(typeStr, "[]<") || strings.HasPrefix(typeStr, "array<")
+	_, ok := types.ArrayElem(typeStr)
+	return ok
 }
 
 // getArrayElementType extracts the element type from an array type
 func (c *Checker) getArrayElementType(typeStr string) string {
-	if strings.HasPrefix(typeStr, "[]<") {
-		// Extract from []<T> format
-		inner := typeStr[3 : len(typeStr)-1]
-		return inner
-	}
-	if strings.HasPrefix(typeStr, "array<") {
-		// Extract from array<T> format
-		inner := typeStr[6 : len(typeStr)-1]
-		return inner
+	if elem, ok := types.ArrayElem(typeStr); ok {
+		return elem
 	}
 	return typeStr
 }
 
 // isUnionType checks if a type string represents a union type
 func (c *Checker) isUnionType(typeStr string) bool {
-	return strings.Contains(typeStr, " | ")
+	return len(types.UnionMembers(typeStr)) > 1
 }
 
 // isTypeInUnion checks if a type is a member of a union type
@@ -3331,9 +3013,7 @@ func (c *Checker) isTypeInUnion(memberType, unionType string) bool {
 	}
 
 	// Split the union type into its members
-	members := strings.Split(unionType, " | ")
-	for _, member := range members {
-		member = strings.TrimSpace(member)
+	for _, member := range types.UnionMembers(unionType) {
 		// Use typesEqual to handle qualified vs unqualified types
 		if c.typesEqual(member, memberType) {
 			return true
@@ -3455,14 +3135,6 @@ func (c *Checker) report(span lexer.Span, message, hint string) {
 }
 
 func (c *Checker) reportWithSeverity(span lexer.Span, message, hint string, severity lexer.Severity, category string) {
-	if span.Start.Line < 1 || span.Start.Line > len(c.lines) {
-		span.Start.Line = 1
-		span.Start.Column = 1
-	}
-	lineText := ""
-	if span.Start.Line-1 >= 0 && span.Start.Line-1 < len(c.lines) {
-		lineText = c.lines[span.Start.Line-1]
-	}
 	if len(c.diagnostics) > lexer.MaxDiagnostics {
 		return
 	}
@@ -3470,18 +3142,7 @@ func (c *Checker) reportWithSeverity(span lexer.Span, message, hint string, seve
 		c.diagnostics = append(c.diagnostics, lexer.TooManyDiagnostics(c.filename, lexer.Diagnostic{Span: span}))
 		return
 	}
-	contextLines, contextStart := lexer.BuildContext(c.lines, span)
-	diag := lexer.Diagnostic{
-		File:             c.filename,
-		Message:          message,
-		Hint:             hint,
-		Span:             span,
-		Line:             lineText,
-		Context:          contextLines,
-		ContextStartLine: contextStart,
-		Severity:         severity,
-		Category:         category,
-	}
+	diag := lexer.NewDiagnostic(c.filename, c.lines, span, message, hint, severity, category)
 	c.diagnostics = append(c.diagnostics, diag)
 }
 

@@ -1,0 +1,6 @@
+// error: type mismatch: cannot assign string to int
+func main():int {
+    var xs:array<int> = [1]
+    xs[0] = "a"
+    return xs[0]
+}

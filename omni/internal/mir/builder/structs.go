@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/omni-lang/omni/internal/mir"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 // resolveStruct finds the declaration of a struct type as written in the
@@ -63,20 +64,8 @@ func (fb *functionBuilder) fieldType(typ, field string) (string, bool) {
 		if f.Name != field {
 			continue
 		}
-		ft := f.Type
-		if len(def.TypeParams) > 0 {
-			if i := strings.Index(typ, "<"); i > 0 && strings.HasSuffix(typ, ">") {
-				args := splitGenericArgs(typ[i+1 : len(typ)-1])
-				if len(args) == len(def.TypeParams) {
-					for k, p := range def.TypeParams {
-						if ft == p {
-							ft = args[k]
-						}
-					}
-				}
-			}
-		}
-		return ft, true
+		_, args, _ := types.Generic(typ)
+		return types.Substitute(f.Type, def.TypeParams, args), true
 	}
 	return "", false
 }
