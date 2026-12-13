@@ -30,11 +30,6 @@ type CGenerator struct {
 	phiVars map[mir.ValueID]bool
 	// Track variables that are updated in loop contexts
 	mutableVars map[mir.ValueID]bool
-	// Track variables that are maps (by variable name - legacy)
-	mapVars map[string]bool
-	// Track map types by value ID (more reliable)
-	mapTypes map[mir.ValueID]string
-	// Track array lengths by value ID (for runtime bounds checking and len())
 	// Debug symbol tracking
 	sourceMap map[string]int // Maps source locations to line numbers
 	lineMap   map[int]string // Maps line numbers to source locations
@@ -68,8 +63,6 @@ func NewCGenerator(module *mir.Module) *CGenerator {
 		variables:         make(map[mir.ValueID]string),
 		phiVars:           make(map[mir.ValueID]bool),
 		mutableVars:       make(map[mir.ValueID]bool),
-		mapVars:           make(map[string]bool),
-		mapTypes:          make(map[mir.ValueID]string),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -92,8 +85,6 @@ func NewCGeneratorWithOptLevel(module *mir.Module, optLevel string) *CGenerator 
 		variables:         make(map[mir.ValueID]string),
 		phiVars:           make(map[mir.ValueID]bool),
 		mutableVars:       make(map[mir.ValueID]bool),
-		mapVars:           make(map[string]bool),
-		mapTypes:          make(map[mir.ValueID]string),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -116,8 +107,6 @@ func NewCGeneratorWithDebug(module *mir.Module, optLevel string, debugInfo bool,
 		variables:         make(map[mir.ValueID]string),
 		phiVars:           make(map[mir.ValueID]bool),
 		mutableVars:       make(map[mir.ValueID]bool),
-		mapVars:           make(map[string]bool),
-		mapTypes:          make(map[mir.ValueID]string),
 		sourceMap:         make(map[string]int),
 		lineMap:           make(map[int]string),
 		valueTypes:        make(map[mir.ValueID]string),
@@ -349,15 +338,8 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 	g.tempStringsToFree = []string{}
 	g.returnedValueID = mir.InvalidValue
 	g.declaredVariables = make(map[mir.ValueID]bool)
-	// mapVars tracks names that were bound to map literals in the *current*
-	// function; don't let it leak across functions (e.g. if one function
-	// binds `values` to a map, another function's `values` array parameter
-	// would be mis-detected as a map and indexed with omni_map_get_*).
-	g.mapVars = make(map[string]bool)
-	// mapTypes and valueTypes are keyed by SSA ValueID, which restarts per
-	// function — leftover entries from a previous function could otherwise
-	// drive wrong codegen (map dispatch on an array parameter, etc).
-	g.mapTypes = make(map[mir.ValueID]string)
+	// valueTypes is keyed by SSA ValueID, which restarts per function:
+	// leftover entries from a previous function would drive wrong codegen.
 	g.valueTypes = make(map[mir.ValueID]string)
 
 	// Map parameter SSA values to their names and types so downstream codegen
@@ -946,8 +928,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
 					varName, literalValue))
 			case "char":
-				g.output.WriteString(fmt.Sprintf("  %s = %d;\n",
-					varName, charCodePoint(inst.Operands[0].Literal)))
+				g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
+					varName, g.literal(inst.Operands[0].Literal)))
 			case "string":
 				// String constants are initialized at declaration, so skip assignment here
 				// (This avoids duplicate initialization)
@@ -1233,8 +1215,10 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			if (funcName == "len" || funcName == "std.array.length" || funcName == "array.length") && len(inst.Operands) == 2 && inst.ID != mir.InvalidValue {
 				varName := g.getVariableName(inst.ID)
 				arg := g.getOperandValue(inst.Operands[1])
-				if g.operandType(inst.Operands[1]) == "string" {
+				if argType := g.operandType(inst.Operands[1]); argType == "string" {
 					g.output.WriteString(fmt.Sprintf("  %s = (int32_t)strlen(%s);\n", varName, arg))
+				} else if strings.HasPrefix(argType, "map<") {
+					g.output.WriteString(fmt.Sprintf("  %s = omni_map_size(%s);\n", varName, arg))
 				} else {
 					g.output.WriteString(fmt.Sprintf("  %s = (int32_t)(%s).len;\n", varName, arg))
 				}
@@ -2302,37 +2286,8 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			index := g.getOperandValue(inst.Operands[1])
 			varName := g.getVariableName(inst.ID)
 
-			// Check if target is a map - use type-based detection (more reliable)
-			isMap := false
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if mapType, ok := g.mapTypes[inst.Operands[0].Value]; ok {
-					isMap = strings.HasPrefix(mapType, "map<")
-				} else if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok {
-					isMap = strings.HasPrefix(storedType, "map<")
-				}
-			}
-			// Fallback to legacy name-based detection
-			if !isMap {
-				isMap = g.isMapVariable(target)
-			}
-
-			if isMap {
-				// Map indexing - need to determine key and value types from map type
-				mapType := "map<string,int>" // Default
-				if inst.Operands[0].Kind == mir.OperandValue {
-					if storedType, ok := g.valueTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(storedType, "map<") {
-						mapType = storedType
-					}
-				}
-				// Extract key and value types
-				keyType, valueType := g.extractMapTypes(mapType)
-				getFunc := g.getMapGetFunction(keyType, valueType)
-				if getFunc != "" {
-					g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s);\n", varName, getFunc, target, index))
-				} else {
-					g.errors = append(g.errors, fmt.Sprintf("unsupported map get operation for type: %s", mapType))
-					g.output.WriteString(fmt.Sprintf("  // ERROR: Unsupported map get for %s\n", mapType))
-				}
+			if mapType := g.operandType(inst.Operands[0]); strings.HasPrefix(mapType, "map<") {
+				g.emitMapLoad(mapType, varName, target, index)
 			} else {
 				// Array element (bounds-checked, see OMNI_SLICE_AT).
 				ct := g.arrayElemCType(inst.Operands[0], inst.Type)
@@ -2355,231 +2310,10 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			g.valueTypes[inst.ID] = inst.Type
 		}
 	case "map.init":
-		// Handle map initialization
 		varName := g.getVariableName(inst.ID)
-		// Assign to already declared variable
 		g.output.WriteString(fmt.Sprintf("  %s = omni_map_create();\n", varName))
-
-		// First, check if the map has mixed value types by examining all entries
-		// This needs to be done before processing entries so we know to use "any" functions
-		hasMixedValueTypes := false
-		seenValueTypes := make(map[string]bool)
-		// Build instruction map for this function to look up value types
-		// We need to get fn from the context - it's passed to generateBlock
-		// For now, we'll search through all functions in the module
-		instructionMap := make(map[mir.ValueID]*mir.Instruction)
-		if g.module != nil {
-			for _, moduleFn := range g.module.Functions {
-				for _, block := range moduleFn.Blocks {
-					for idx := range block.Instructions {
-						instPtr := &block.Instructions[idx]
-						if instPtr.ID != mir.InvalidValue {
-							instructionMap[instPtr.ID] = instPtr
-						}
-					}
-				}
-			}
-		}
-		for j := 1; j < len(inst.Operands); j += 2 {
-			if j+1 < len(inst.Operands) {
-				var entryValueType string
-				// Try to get type from operand's Type field first
-				if inst.Operands[j+1].Type != "" && inst.Operands[j+1].Type != inferTypePlaceholder {
-					entryValueType = inst.Operands[j+1].Type
-				} else if inst.Operands[j+1].Kind == mir.OperandValue {
-					// Look up the type from valueTypes map
-					if storedType, ok := g.valueTypes[inst.Operands[j+1].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-						entryValueType = storedType
-					} else if valueInst, found := instructionMap[inst.Operands[j+1].Value]; found {
-						// Look up the instruction that produces this value
-						if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-							entryValueType = valueInst.Type
-						} else if valueInst.Op == "const" && len(valueInst.Operands) > 0 {
-							// For const instructions, infer from literal
-							if valueInst.Operands[0].Kind == mir.OperandLiteral {
-								literal := valueInst.Operands[0].Literal
-								if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-									entryValueType = "string"
-								} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-									entryValueType = "int"
-								} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-									entryValueType = "float"
-								}
-							}
-						}
-					}
-				} else if inst.Operands[j+1].Kind == mir.OperandLiteral {
-					// For literals, infer type from the literal value
-					literal := inst.Operands[j+1].Literal
-					if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-						entryValueType = "string"
-					} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-						entryValueType = "int"
-					} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-						entryValueType = "float"
-					}
-				}
-				if entryValueType != "" {
-					if len(seenValueTypes) > 0 && !seenValueTypes[entryValueType] {
-						hasMixedValueTypes = true
-						break
-					}
-					seenValueTypes[entryValueType] = true
-				}
-			}
-		}
-
-		// Process key-value pairs from operands
-		for i := 0; i < len(inst.Operands); i += 2 {
-			if i+1 < len(inst.Operands) {
-				key := g.getOperandValue(inst.Operands[i])
-				value := g.getOperandValue(inst.Operands[i+1])
-
-				// Determine key and value types from the map type
-				// Prefer the type from mapTypes (set by type checker) over inst.Type (from MIR builder)
-				mapType := inst.Type
-				if storedType, ok := g.mapTypes[inst.ID]; ok && storedType != "" {
-					mapType = storedType
-				}
-				// If mapType is still not set or is inferred, try to get it from inst.Type
-				if mapType == "" || mapType == inferTypePlaceholder {
-					mapType = inst.Type
-				}
-				if strings.HasPrefix(mapType, "map<") && strings.HasSuffix(mapType, ">") {
-					inner := mapType[4 : len(mapType)-1] // Remove "map<" and ">"
-					parts := strings.Split(inner, ",")
-					if len(parts) == 2 {
-						keyType := strings.TrimSpace(parts[0])
-						valueType := strings.TrimSpace(parts[1])
-
-						// Get the actual runtime types of the operands
-						// Always determine actual types from operands, not from map type
-						actualKeyType := keyType
-						actualValueType := valueType
-
-						// Determine actual key type from operand
-						if inst.Operands[i].Type != "" && inst.Operands[i].Type != inferTypePlaceholder {
-							actualKeyType = inst.Operands[i].Type
-						} else if inst.Operands[i].Kind == mir.OperandValue {
-							// Look up the type from valueTypes map
-							if storedType, ok := g.valueTypes[inst.Operands[i].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-								actualKeyType = storedType
-							} else if valueInst, found := instructionMap[inst.Operands[i].Value]; found {
-								if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-									actualKeyType = valueInst.Type
-								}
-							}
-						}
-
-						// Determine actual value type from operand (always, not just when valueType is "any")
-						if inst.Operands[i+1].Type != "" && inst.Operands[i+1].Type != inferTypePlaceholder {
-							actualValueType = inst.Operands[i+1].Type
-						} else if inst.Operands[i+1].Kind == mir.OperandValue {
-							// Look up the type from valueTypes map
-							if storedType, ok := g.valueTypes[inst.Operands[i+1].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-								actualValueType = storedType
-							} else if valueInst, found := instructionMap[inst.Operands[i+1].Value]; found {
-								if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-									actualValueType = valueInst.Type
-								} else if valueInst.Op == "const" && len(valueInst.Operands) > 0 {
-									// For const instructions, infer from literal
-									if valueInst.Operands[0].Kind == mir.OperandLiteral {
-										literal := valueInst.Operands[0].Literal
-										if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-											actualValueType = "string"
-										} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-											actualValueType = "int"
-										} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-											actualValueType = "float"
-										}
-									}
-								}
-							}
-						} else if inst.Operands[i+1].Kind == mir.OperandLiteral {
-							// For literals, infer type from the literal value
-							literal := inst.Operands[i+1].Literal
-							if strings.HasPrefix(literal, "\"") && strings.HasSuffix(literal, "\"") {
-								actualValueType = "string"
-							} else if _, err := strconv.ParseInt(literal, 10, 64); err == nil {
-								actualValueType = "int"
-							} else if _, err := strconv.ParseFloat(literal, 64); err == nil {
-								actualValueType = "float"
-							}
-						}
-
-						// hasMixedValueTypes is already computed above for all entries
-
-						// Also check if the current value type doesn't match the map's inferred value type
-						// This handles the case where the map type is inferred incorrectly from the first entry
-						// Get the actual type of the current value
-						currentValueType := actualValueType
-						if currentValueType == "" || currentValueType == inferTypePlaceholder {
-							// Try to get from operand
-							if inst.Operands[i+1].Type != "" && inst.Operands[i+1].Type != inferTypePlaceholder {
-								currentValueType = inst.Operands[i+1].Type
-							} else if inst.Operands[i+1].Kind == mir.OperandValue {
-								if storedType, ok := g.valueTypes[inst.Operands[i+1].Value]; ok && storedType != "" && storedType != inferTypePlaceholder {
-									currentValueType = storedType
-								} else if valueInst, found := instructionMap[inst.Operands[i+1].Value]; found {
-									if valueInst.Type != "" && valueInst.Type != inferTypePlaceholder {
-										currentValueType = valueInst.Type
-									}
-								}
-							}
-						}
-
-						// If the current value type doesn't match the map's value type, we have mixed types
-						// OR if we already detected mixed types, use "any"
-						if !hasMixedValueTypes && valueType != "any" && currentValueType != "" && currentValueType != valueType && currentValueType != inferTypePlaceholder {
-							hasMixedValueTypes = true
-						}
-
-						// Generate appropriate put function call based on types
-						// Use "any" as the value type if the map has mixed value types or if valueType is "any"
-						mapValueType := valueType
-						if hasMixedValueTypes || valueType == "any" {
-							// Use "any" as the value type for the function selection
-							mapValueType = "any"
-						}
-						putFunc := g.getMapPutFunction(keyType, mapValueType)
-						if putFunc != "" {
-							// Check if we need to pass type constants for any types
-							if strings.Contains(putFunc, "_any") || strings.Contains(putFunc, "any_") {
-								// Need to pass type constants
-								if keyType == "any" {
-									keyTypeConst := g.getOmniTypeConstant(actualKeyType)
-									if valueType == "any" {
-										valueTypeConst := g.getOmniTypeConstant(actualValueType)
-										// Both are any: omni_map_put_any_any(map, key, key_type, value, value_type)
-										g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s, %s, %s);\n", putFunc, varName, key, keyTypeConst, value, valueTypeConst))
-									} else {
-										// Key is any, value is not: omni_map_put_any_*(map, key, key_type, value)
-										g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s, %s);\n", putFunc, varName, key, keyTypeConst, value))
-									}
-								} else if valueType == "any" {
-									valueTypeConst := g.getOmniTypeConstant(actualValueType)
-									// Value is any, key is not: omni_map_put_*_any(map, key, value, value_type)
-									g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s, %s);\n", putFunc, varName, key, value, valueTypeConst))
-								}
-							} else {
-								// Standard function call without type constants
-								g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", putFunc, varName, key, value))
-							}
-						} else {
-							// Unsupported type combination - report error
-							g.errors = append(g.errors, fmt.Sprintf("unsupported map type combination: map<%s,%s>", keyType, valueType))
-							g.output.WriteString(fmt.Sprintf("  // ERROR: Unsupported map type %s\n", mapType))
-						}
-					}
-				}
-			}
-		}
-
-		// Mark this variable as a map (legacy tracking by name)
-		g.mapVars[varName] = true
-		// Also track by value ID and type (more reliable)
-		if inst.ID != mir.InvalidValue {
-			g.mapTypes[inst.ID] = inst.Type
+		for i := 0; i+1 < len(inst.Operands); i += 2 {
+			g.emitMapStore(inst.Type, varName, g.getOperandValue(inst.Operands[i]), inst.Operands[i+1])
 		}
 	case "struct.init":
 		if g.isValueStruct(inst.Type) {
@@ -2788,13 +2522,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 						// Use appropriate setter based on field type
 						switch fieldType {
 						case "string":
-							// If the field value is a literal string, use it directly
-							// Otherwise, use the variable name
-							actualValue := fieldValue
-							if fieldValueOp.Kind == mir.OperandLiteral && strings.HasPrefix(fieldValueOp.Literal, "\"") && strings.HasSuffix(fieldValueOp.Literal, "\"") {
-								actualValue = fieldValueOp.Literal
-							}
-							g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, actualValue))
+							g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
 						case "float", "double":
 							g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
 						case "bool":
@@ -2863,11 +2591,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					// Use appropriate setter based on field type
 					switch fieldType {
 					case "string":
-						actualValue := fieldValue
-						if fieldValueOp.Kind == mir.OperandLiteral && strings.HasPrefix(fieldValueOp.Literal, "\"") && strings.HasSuffix(fieldValueOp.Literal, "\"") {
-							actualValue = fieldValueOp.Literal
-						}
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, actualValue))
+						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
 					case "float", "double":
 						g.output.WriteString(fmt.Sprintf("  omni_struct_set_float_field(%s, \"%s\", %s);\n", varName, fieldName, fieldValue))
 					case "bool":
@@ -3121,35 +2845,14 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 			}
 		}
 	case "index.assign":
-		// Handle array element assignment: arr[i] = value.
-		// For map element assignment use the map_set_* runtime helpers; for
-		// arrays use a plain C subscript assignment (bounds checking is the
-		// caller's responsibility).
 		if len(inst.Operands) >= 3 {
 			target := g.getOperandValue(inst.Operands[0])
 			index := g.getOperandValue(inst.Operands[1])
-			value := g.getOperandValue(inst.Operands[2])
-			isMap := false
-			if inst.Operands[0].Kind == mir.OperandValue {
-				if mt, ok := g.mapTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(mt, "map<") {
-					isMap = true
-				} else if st, ok := g.valueTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(st, "map<") {
-					isMap = true
-				}
-			}
-			if isMap {
-				mapType := "map<string,int>"
-				if st, ok := g.valueTypes[inst.Operands[0].Value]; ok && strings.HasPrefix(st, "map<") {
-					mapType = st
-				}
-				keyType, valueType := g.extractMapTypes(mapType)
-				setFn := g.getMapSetFunction(keyType, valueType)
-				if setFn != "" {
-					g.output.WriteString(fmt.Sprintf("  %s(%s, %s, %s);\n", setFn, target, index, value))
-				}
+			if mapType := g.operandType(inst.Operands[0]); strings.HasPrefix(mapType, "map<") {
+				g.emitMapStore(mapType, target, index, inst.Operands[2])
 			} else {
 				ct := g.arrayElemCType(inst.Operands[0], g.operandType(inst.Operands[2]))
-				g.output.WriteString(fmt.Sprintf("  OMNI_SLICE_AT(%s, %s, %s) = %s;\n", ct, target, index, value))
+				g.output.WriteString(fmt.Sprintf("  OMNI_SLICE_AT(%s, %s, %s) = %s;\n", ct, target, index, g.getOperandValue(inst.Operands[2])))
 			}
 		}
 	case "member.assign":
@@ -3229,7 +2932,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				case "string":
 					// Handle string literals specially
 					if inst.Operands[2].Kind == mir.OperandLiteral && strings.HasPrefix(inst.Operands[2].Literal, "\"") && strings.HasSuffix(inst.Operands[2].Literal, "\"") {
-						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", structVar, fieldName, inst.Operands[2].Literal))
+						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", structVar, fieldName, g.literal(inst.Operands[2].Literal)))
 					} else {
 						g.output.WriteString(fmt.Sprintf("  omni_struct_set_string_field(%s, \"%s\", %s);\n", structVar, fieldName, fieldValue))
 					}
@@ -3912,16 +3615,7 @@ func (g *CGenerator) getOperandValue(op mir.Operand) string {
 	case mir.OperandValue:
 		return g.getVariableName(op.Value)
 	case mir.OperandLiteral:
-		// Convert boolean literals to C format
-		if op.Literal == "true" {
-			return "1"
-		} else if op.Literal == "false" {
-			return "0"
-		} else if strings.HasPrefix(op.Literal, "'") {
-			// char: its code point (a C char constant can't hold non-ASCII)
-			return strconv.Itoa(charCodePoint(op.Literal))
-		}
-		return op.Literal
+		return g.literal(op.Literal)
 	default:
 		return "/* unknown operand */"
 	}
@@ -4021,10 +3715,9 @@ func (g *CGenerator) convertOperandToString(op mir.Operand) string {
 		} else if op.Literal == "false" {
 			return "omni_bool_to_string(0)"
 		} else if strings.HasPrefix(op.Literal, "\"") && strings.HasSuffix(op.Literal, "\"") {
-			// String literal - return as is
-			return op.Literal
+			return g.literal(op.Literal)
 		} else if op.Type == "char" || strings.HasPrefix(op.Literal, "'") {
-			return fmt.Sprintf("omni_char_to_string(%d)", charCodePoint(op.Literal))
+			return fmt.Sprintf("omni_char_to_string(%s)", g.literal(op.Literal))
 		} else if g.isFloatType(op.Type) || strings.Contains(op.Literal, ".") {
 			// Float literal - convert to string
 			return fmt.Sprintf("omni_float_to_string(%s)", op.Literal)
@@ -4064,11 +3757,6 @@ func (g *CGenerator) freeTempStringsSince(mark int) {
 		g.output.WriteString(fmt.Sprintf("  free((void*)%s);\n", g.tempStringsToFree[i]))
 	}
 	g.tempStringsToFree = g.tempStringsToFree[:mark]
-}
-
-// isMapVariable checks if a variable is a map
-func (g *CGenerator) isMapVariable(varName string) bool {
-	return g.mapVars[varName]
 }
 
 // mapType converts OmniLang types to C types
@@ -5757,19 +5445,6 @@ func (g *CGenerator) isPrimitiveType(omniType string) bool {
 	}
 }
 
-// extractMapTypes extracts key and value types from a map type string
-func (g *CGenerator) extractMapTypes(mapType string) (keyType, valueType string) {
-	if !strings.HasPrefix(mapType, "map<") || !strings.HasSuffix(mapType, ">") {
-		return "string", "int" // Default fallback
-	}
-	inner := mapType[4 : len(mapType)-1] // Remove "map<" and ">"
-	parts := strings.Split(inner, ",")
-	if len(parts) == 2 {
-		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-	}
-	return "string", "int" // Default fallback
-}
-
 // getOmniTypeConstant returns the OMNI_TYPE_* constant for a given OmniLang type
 func (g *CGenerator) getOmniTypeConstant(omniType string) string {
 	// Normalize type
@@ -5809,211 +5484,11 @@ func (g *CGenerator) getOmniTypeConstant(omniType string) string {
 	}
 }
 
-// getMapPutFunction returns the appropriate map put function name for the given key and value types
-func (g *CGenerator) getMapPutFunction(keyType, valueType string) string {
-	// Normalize types (handle float/double, etc.)
-	if valueType == "float" || valueType == "double" {
-		valueType = "float"
-	}
-	if valueType == "bool" {
-		valueType = "bool"
-	}
-	if keyType == "float" || keyType == "double" {
-		keyType = "float"
-	}
-	if keyType == "bool" {
-		keyType = "bool"
-	}
-
-	// Handle any type combinations
-	if keyType == "any" && valueType == "any" {
-		return "omni_map_put_any_any"
-	}
-	if keyType == "any" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_any_int"
-		case "string":
-			return "omni_map_put_any_string"
-		case "float":
-			return "omni_map_put_any_float"
-		case "bool":
-			return "omni_map_put_any_bool"
-		default:
-			// For other value types with any key, use any_any
-			return "omni_map_put_any_any"
-		}
-	}
-	if valueType == "any" {
-		if keyType == "string" {
-			return "omni_map_put_string_any"
-		} else if keyType == "int" {
-			return "omni_map_put_int_any"
-		} else {
-			// For other key types with any value, use any_any
-			return "omni_map_put_any_any"
-		}
-	}
-
-	// Handle standard type combinations
-	if keyType == "string" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_string_int"
-		case "string":
-			return "omni_map_put_string_string"
-		case "float":
-			return "omni_map_put_string_float"
-		case "bool":
-			return "omni_map_put_string_bool"
-		default:
-			// For complex value types (maps, arrays, structs), use string_any
-			return "omni_map_put_string_any"
-		}
-	} else if keyType == "int" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_int_int"
-		case "string":
-			return "omni_map_put_int_string"
-		case "float":
-			return "omni_map_put_int_float"
-		case "bool":
-			return "omni_map_put_int_bool"
-		default:
-			// For complex value types, use int_any
-			return "omni_map_put_int_any"
-		}
-	} else {
-		// For complex key types (maps, arrays, structs), use any_* functions
-		if valueType == "int" {
-			return "omni_map_put_any_int"
-		} else if valueType == "string" {
-			return "omni_map_put_any_string"
-		} else if valueType == "float" {
-			return "omni_map_put_any_float"
-		} else if valueType == "bool" {
-			return "omni_map_put_any_bool"
-		} else {
-			return "omni_map_put_any_any"
-		}
-	}
-}
-
 // extractGenericType extracts the base name and type arguments from a generic type string
 // e.g., "Box<int>" -> ("Box", ["int"]), "array<string>" -> ("array", ["string"])
 func (g *CGenerator) extractGenericType(typeStr string) (baseName string, typeArgs []string) {
-	if !strings.Contains(typeStr, "<") || !strings.HasSuffix(typeStr, ">") {
-		return typeStr, nil
-	}
-
-	lessPos := strings.Index(typeStr, "<")
-	baseName = typeStr[:lessPos]
-	inner := typeStr[lessPos+1 : len(typeStr)-1] // Remove "<" and ">"
-
-	// Split by comma, but handle nested generics
-	typeArgs = g.splitGenericArgs(inner)
+	baseName, typeArgs, _ = types.Generic(typeStr)
 	return baseName, typeArgs
-}
-
-// splitGenericArgs splits generic arguments by comma, handling nested generics
-func (g *CGenerator) splitGenericArgs(s string) []string {
-	var args []string
-	var current strings.Builder
-	depth := 0
-
-	for _, r := range s {
-		switch r {
-		case '<':
-			depth++
-			current.WriteRune(r)
-		case '>':
-			depth--
-			current.WriteRune(r)
-		case ',':
-			if depth == 0 {
-				args = append(args, strings.TrimSpace(current.String()))
-				current.Reset()
-			} else {
-				current.WriteRune(r)
-			}
-		default:
-			current.WriteRune(r)
-		}
-	}
-
-	if current.Len() > 0 {
-		args = append(args, strings.TrimSpace(current.String()))
-	}
-
-	return args
-}
-
-// getMapSetFunction returns the appropriate map set function name for the given key and value types.
-func (g *CGenerator) getMapSetFunction(keyType, valueType string) string {
-	if valueType == "double" {
-		valueType = "float"
-	}
-	if keyType == "string" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_string_int"
-		case "string":
-			return "omni_map_put_string_string"
-		case "float":
-			return "omni_map_put_string_float"
-		case "bool":
-			return "omni_map_put_string_bool"
-		}
-	} else if keyType == "int" {
-		switch valueType {
-		case "int":
-			return "omni_map_put_int_int"
-		case "string":
-			return "omni_map_put_int_string"
-		case "float":
-			return "omni_map_put_int_float"
-		case "bool":
-			return "omni_map_put_int_bool"
-		}
-	}
-	return ""
-}
-
-// getMapGetFunction returns the appropriate map get function name for the given key and value types
-func (g *CGenerator) getMapGetFunction(keyType, valueType string) string {
-	// Normalize types (handle float/double, etc.)
-	if valueType == "float" || valueType == "double" {
-		valueType = "float"
-	}
-	if valueType == "bool" {
-		valueType = "bool"
-	}
-
-	if keyType == "string" {
-		switch valueType {
-		case "int":
-			return "omni_map_get_string_int"
-		case "string":
-			return "omni_map_get_string_string"
-		case "float":
-			return "omni_map_get_string_float"
-		case "bool":
-			return "omni_map_get_string_bool"
-		}
-	} else if keyType == "int" {
-		switch valueType {
-		case "int":
-			return "omni_map_get_int_int"
-		case "string":
-			return "omni_map_get_int_string"
-		case "float":
-			return "omni_map_get_int_float"
-		case "bool":
-			return "omni_map_get_int_bool"
-		}
-	}
-	return "" // Unsupported combination
 }
 
 // convertLiteralToDecimal converts hex and binary literals to decimal
@@ -6147,31 +5622,31 @@ func floatToIntHelper(cType string) string {
 	return ""
 }
 
-// charCodePoint returns the Unicode code point of a char literal such as 'A'
-// or '\n'. Escapes: \n \t \r \\ \' \" \0 \xHH \uHHHH (see the lexer).
-func charCodePoint(lit string) int {
-	body := strings.TrimSuffix(strings.TrimPrefix(lit, "'"), "'")
-	if !strings.HasPrefix(body, "\\") || len(body) < 2 {
-		for _, r := range body {
-			return int(r)
+// literal returns the C spelling of an OmniLang literal: a bool is 1 or 0, a
+// char its code point (a C char constant can't hold non-ASCII), a string is
+// decoded and quoted again, because C reads some escapes differently.
+func (g *CGenerator) literal(lit string) string {
+	var err error
+	switch {
+	case lit == "true":
+		return "1"
+	case lit == "false":
+		return "0"
+	case strings.HasPrefix(lit, "'"):
+		var c rune
+		if c, err = types.DecodeChar(lit); err == nil {
+			return strconv.Itoa(int(c))
 		}
-		return 0
-	}
-	switch body[1] {
-	case 'n':
-		return '\n'
-	case 't':
-		return '\t'
-	case 'r':
-		return '\r'
-	case '0':
-		return 0
-	case 'x', 'u':
-		if v, err := strconv.ParseUint(body[2:], 16, 32); err == nil {
-			return int(v)
+	case strings.HasPrefix(lit, "\""):
+		var s string
+		if s, err = types.DecodeString(lit); err == nil {
+			return types.CString(s)
 		}
+	default:
+		return lit
 	}
-	return int(body[1])
+	g.errors = append(g.errors, fmt.Sprintf("invalid literal %s: %v", lit, err))
+	return "0"
 }
 
 // globalName is the C symbol of a module-level variable; the omni_g_ prefix is
@@ -6190,8 +5665,8 @@ func (g *CGenerator) writeGlobals() {
 		case gl.Init == "":
 		case gl.Type == "bool":
 			init = map[bool]string{true: "1", false: "0"}[gl.Init == "true"]
-		case gl.Type == "char":
-			init = strconv.Itoa(charCodePoint(gl.Init))
+		case gl.Type == "char" || gl.Type == "string":
+			init = g.literal(gl.Init)
 		case strings.HasPrefix(gl.Type, "*"):
 			// An address: (*T)n.
 			if v, err := strconv.ParseInt(gl.Init, 10, 64); err == nil {

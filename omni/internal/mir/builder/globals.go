@@ -45,7 +45,7 @@ func (mb *moduleBuilder) collectGlobals(mod *ast.Module) error {
 				return fmt.Errorf("mir builder: global %s %s needs a type or an initializer", declKind, name)
 			}
 			if !isGlobalType(declared) {
-				return unsupported(span.Span(), "globals must have type int, long, byte, bool, float, double or string", "global %s %s cannot have type %s", declKind, name, declared)
+				return unsupported(span.Span(), "globals must have type int, long, byte, char, bool, float, double or string", "global %s %s cannot have type %s", declKind, name, declared)
 			}
 			g.Type = declared
 		} else {
@@ -63,7 +63,7 @@ func (mb *moduleBuilder) collectGlobals(mod *ast.Module) error {
 
 func isGlobalType(t string) bool {
 	switch t {
-	case "int", "long", "byte", "bool", "float", "double", "string":
+	case "int", "long", "byte", "char", "bool", "float", "double", "string":
 		return true
 	}
 	_, isPtr := pointee(t)
@@ -93,7 +93,7 @@ func constInitializer(expr ast.Expr, want string) (string, string, error) {
 		typ = want
 	}
 	if !isGlobalType(typ) {
-		return "", "", fmt.Errorf("globals must have type int, long, byte, bool, float, double, string or a pointer, got %s", typ)
+		return "", "", fmt.Errorf("globals must have type int, long, byte, char, bool, float, double, string or a pointer, got %s", typ)
 	}
 	return typ, lit, nil
 }
@@ -172,6 +172,8 @@ func literalValue(lit *ast.LiteralExpr, want string, negate bool) (string, strin
 		if !negate {
 			return "bool", lit.Value, nil
 		}
+	case ast.LiteralChar:
+		return "char", lit.Value, nil
 	case ast.LiteralString:
 		if !negate && strings.HasPrefix(lit.Value, `"`) {
 			return "string", lit.Value, nil

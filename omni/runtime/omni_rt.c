@@ -1833,13 +1833,17 @@ int32_t omni_getppid(void) {
 // Map Implementation
 // ============================================================================
 
-// Wrapper structure for any type values
+// A value stored in a map<K, any>, with its OMNI_TYPE_* tag.
 typedef struct omni_any_value {
     void* value;
     int32_t type;
 } omni_any_value_t;
 
-// Simple hash map implementation for OmniLang maps
+// A hash map with chaining. An entry owns its key (a string, an int32_t or an
+// int64_t; all keys of a map are of one kind) and the bytes of its value,
+// whose size the generated code knows. Values are never interpreted here, and
+// what they point to (strings, array buffers, maps) is never freed: the
+// program may still hold it (docs/adr/ADR-004-memory-model.md).
 typedef struct omni_map_entry {
     void* key;
     void* value;
@@ -1852,19 +1856,40 @@ struct omni_map {
     int32_t size;
 };
 
-// Simple hash function for strings
-static uint32_t hash_string(const char* str) {
+typedef enum { OMNI_KEY_STRING, OMNI_KEY_INT, OMNI_KEY_LONG } omni_key_kind_t;
+
+static uint32_t omni_key_hash(omni_key_kind_t kind, const void* key) {
+    if (kind == OMNI_KEY_INT) return (uint32_t)*(const int32_t*)key;
+    if (kind == OMNI_KEY_LONG) {
+        uint64_t v = (uint64_t)*(const int64_t*)key;
+        return (uint32_t)(v ^ (v >> 32));
+    }
     uint32_t hash = 5381;
-    int c;
-    while ((c = *str++)) {
-        hash = ((hash << 5) + hash) + c;
+    for (const unsigned char* c = (const unsigned char*)key; *c; c++) {
+        hash = ((hash << 5) + hash) + *c;
     }
     return hash;
 }
 
-// Simple hash function for integers
-static uint32_t hash_int(int32_t value) {
-    return (uint32_t)value;
+static int omni_key_equal(omni_key_kind_t kind, const void* a, const void* b) {
+    if (kind == OMNI_KEY_INT) return *(const int32_t*)a == *(const int32_t*)b;
+    if (kind == OMNI_KEY_LONG) return *(const int64_t*)a == *(const int64_t*)b;
+    return strcmp((const char*)a, (const char*)b) == 0;
+}
+
+static void* omni_map_alloc(size_t count, size_t size) {
+    void* p = calloc(count, size ? size : 1);
+    if (!p) {
+        fprintf(stderr, "panic: out of memory\n");
+        exit(OMNI_PANIC_EXIT_CODE);
+    }
+    return p;
+}
+
+static void* omni_map_copy_bytes(const void* bytes, size_t size) {
+    void* p = omni_map_alloc(1, size);
+    memcpy(p, bytes, size);
+    return p;
 }
 
 // Generic dynamic array implementation
@@ -1920,67 +1945,14 @@ int32_t omni_array_size(omni_array_t* arr) {
 }
 
 omni_map_t* omni_map_create() {
-    omni_map_t* map = (omni_map_t*)malloc(sizeof(omni_map_t));
-    if (!map) return NULL;
-    
-    map->bucket_count = 16; // Start with 16 buckets
-    map->size = 0;
-    map->buckets = (omni_map_entry_t**)calloc(map->bucket_count, sizeof(omni_map_entry_t*));
-    if (!map->buckets) {
-        free(map);
-        return NULL;
-    }
-    
+    omni_map_t* map = (omni_map_t*)omni_map_alloc(1, sizeof(omni_map_t));
+    map->bucket_count = 16;
+    map->buckets = (omni_map_entry_t**)omni_map_alloc((size_t)map->bucket_count, sizeof(omni_map_entry_t*));
     return map;
 }
 
-// Rehash the map when load factor exceeds threshold (0.75)
-// This function rehashes all entries into a new bucket array with double the size
-static void omni_map_rehash(omni_map_t* map, int is_string_key) {
-    if (!map || map->size == 0) return;
-    
-    int32_t old_bucket_count = map->bucket_count;
-    omni_map_entry_t** old_buckets = map->buckets;
-    
-    // Double the bucket count
-    map->bucket_count *= 2;
-    map->buckets = (omni_map_entry_t**)calloc(map->bucket_count, sizeof(omni_map_entry_t*));
-    if (!map->buckets) {
-        // Rehashing failed, restore old state
-        map->buckets = old_buckets;
-        map->bucket_count = old_bucket_count;
-        return;
-    }
-    
-    // Rehash all entries
-    for (int32_t i = 0; i < old_bucket_count; i++) {
-        omni_map_entry_t* entry = old_buckets[i];
-        while (entry) {
-            omni_map_entry_t* next = entry->next;
-            
-            // Calculate new bucket
-            uint32_t hash;
-            if (is_string_key) {
-                hash = hash_string((char*)entry->key);
-            } else {
-                hash = hash_int(*(int32_t*)entry->key);
-            }
-            int32_t new_bucket = hash % map->bucket_count;
-            
-            // Insert into new bucket
-            entry->next = map->buckets[new_bucket];
-            map->buckets[new_bucket] = entry;
-            
-            entry = next;
-        }
-    }
-    
-    free(old_buckets);
-}
-
-void omni_map_destroy(omni_map_t* map) {
+void omni_map_clear(omni_map_t* map) {
     if (!map) return;
-    
     for (int32_t i = 0; i < map->bucket_count; i++) {
         omni_map_entry_t* entry = map->buckets[i];
         while (entry) {
@@ -1990,1096 +1962,204 @@ void omni_map_destroy(omni_map_t* map) {
             free(entry);
             entry = next;
         }
+        map->buckets[i] = NULL;
     }
-    
+    map->size = 0;
+}
+
+void omni_map_destroy(omni_map_t* map) {
+    if (!map) return;
+    omni_map_clear(map);
     free(map->buckets);
     free(map);
-}
-
-// Map utility functions
-int32_t omni_map_keys_string_int(omni_map_t* map, char** keys_buffer, int32_t buffer_size) {
-    if (!map || !keys_buffer || buffer_size <= 0) return 0;
-    
-    int32_t count = 0;
-    for (int32_t i = 0; i < map->bucket_count && count < buffer_size; i++) {
-        omni_map_entry_t* entry = map->buckets[i];
-        while (entry && count < buffer_size) {
-            keys_buffer[count] = strdup((char*)entry->key);
-            count++;
-            entry = entry->next;
-        }
-    }
-    return count;
-}
-
-int32_t omni_map_values_string_int(omni_map_t* map, int32_t* values_buffer, int32_t buffer_size) {
-    if (!map || !values_buffer || buffer_size <= 0) return 0;
-    
-    int32_t count = 0;
-    for (int32_t i = 0; i < map->bucket_count && count < buffer_size; i++) {
-        omni_map_entry_t* entry = map->buckets[i];
-        while (entry && count < buffer_size) {
-            values_buffer[count] = *(int32_t*)entry->value;
-            count++;
-            entry = entry->next;
-        }
-    }
-    return count;
-}
-
-omni_map_t* omni_map_copy_string_int(omni_map_t* map) {
-    if (!map) return NULL;
-    
-    omni_map_t* new_map = omni_map_create();
-    if (!new_map) return NULL;
-    
-    // Copy all entries
-    for (int32_t i = 0; i < map->bucket_count; i++) {
-        omni_map_entry_t* entry = map->buckets[i];
-        while (entry) {
-            omni_map_put_string_int(new_map, (char*)entry->key, *(int32_t*)entry->value);
-            entry = entry->next;
-        }
-    }
-    
-    return new_map;
-}
-
-omni_map_t* omni_map_merge_string_int(omni_map_t* a, omni_map_t* b) {
-    if (!a && !b) return NULL;
-    if (!a) return omni_map_copy_string_int(b);
-    if (!b) return omni_map_copy_string_int(a);
-    
-    omni_map_t* merged = omni_map_copy_string_int(a);
-    if (!merged) return NULL;
-    
-    // Add all entries from b (will overwrite duplicates)
-    for (int32_t i = 0; i < b->bucket_count; i++) {
-        omni_map_entry_t* entry = b->buckets[i];
-        while (entry) {
-            omni_map_put_string_int(merged, (char*)entry->key, *(int32_t*)entry->value);
-            entry = entry->next;
-        }
-    }
-    
-    return merged;
-}
-
-void omni_map_put_string_int(omni_map_t* map, const char* key, int32_t value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            // Update existing value
-            *(int32_t*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 1); // 1 = string key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(strlen(key) + 1);
-    entry->value = malloc(sizeof(int32_t));
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    strcpy((char*)entry->key, key);
-    *(int32_t*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_int_int(omni_map_t* map, int32_t key, int32_t value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            // Update existing value
-            *(int32_t*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 0); // 0 = int key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(sizeof(int32_t));
-    entry->value = malloc(sizeof(int32_t));
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    *(int32_t*)entry->key = key;
-    *(int32_t*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-int32_t omni_map_get_string_int(omni_map_t* map, const char* key) {
-    if (!map) return 0;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            return *(int32_t*)entry->value;
-        }
-        entry = entry->next;
-    }
-    
-    return 0; // Key not found, return default value
-}
-
-int32_t omni_map_get_int_int(omni_map_t* map, int32_t key) {
-    if (!map) return 0;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            return *(int32_t*)entry->value;
-        }
-        entry = entry->next;
-    }
-    
-    return 0; // Key not found, return default value
-}
-
-int32_t omni_map_contains_string(omni_map_t* map, const char* key) {
-    if (!map) return 0;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            return 1; // Found
-        }
-        entry = entry->next;
-    }
-    
-    return 0; // Not found
-}
-
-int32_t omni_map_contains_int(omni_map_t* map, int32_t key) {
-    if (!map) return 0;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            return 1; // Found
-        }
-        entry = entry->next;
-    }
-    
-    return 0; // Not found
 }
 
 int32_t omni_map_size(omni_map_t* map) {
     return map ? map->size : 0;
 }
 
-// Additional map put operations
+// The link that points to the entry of key, or to the end of its chain.
+static omni_map_entry_t** omni_map_link(omni_map_t* map, omni_key_kind_t kind, const void* key) {
+    omni_map_entry_t** link = &map->buckets[omni_key_hash(kind, key) % (uint32_t)map->bucket_count];
+    while (*link && !omni_key_equal(kind, (*link)->key, key)) {
+        link = &(*link)->next;
+    }
+    return link;
+}
+
+static void* omni_map_find(omni_map_t* map, omni_key_kind_t kind, const void* key) {
+    if (!map) return NULL;
+    omni_map_entry_t* entry = *omni_map_link(map, kind, key);
+    return entry ? entry->value : NULL;
+}
+
+static void omni_map_grow(omni_map_t* map, omni_key_kind_t kind) {
+    int32_t old_count = map->bucket_count;
+    omni_map_entry_t** old = map->buckets;
+    map->bucket_count *= 2;
+    map->buckets = (omni_map_entry_t**)omni_map_alloc((size_t)map->bucket_count, sizeof(omni_map_entry_t*));
+    for (int32_t i = 0; i < old_count; i++) {
+        omni_map_entry_t* entry = old[i];
+        while (entry) {
+            omni_map_entry_t* next = entry->next;
+            uint32_t bucket = omni_key_hash(kind, entry->key) % (uint32_t)map->bucket_count;
+            entry->next = map->buckets[bucket];
+            map->buckets[bucket] = entry;
+            entry = next;
+        }
+    }
+    free(old);
+}
+
+static void omni_map_store(omni_map_t* map, omni_key_kind_t kind, const void* key, size_t key_size, const void* value, size_t size) {
+    if (!map) {
+        fflush(stdout);
+        fputs("panic: store into a map that does not exist\n", stderr);
+        exit(OMNI_PANIC_EXIT_CODE);
+    }
+    omni_map_entry_t** link = omni_map_link(map, kind, key);
+    if (*link) {
+        void* old = (*link)->value;
+        (*link)->value = omni_map_copy_bytes(value, size);
+        free(old);
+        return;
+    }
+    if (map->size >= map->bucket_count / 4 * 3 && map->bucket_count <= INT32_MAX / 2) {
+        omni_map_grow(map, kind);
+        link = omni_map_link(map, kind, key);
+    }
+    omni_map_entry_t* entry = (omni_map_entry_t*)omni_map_alloc(1, sizeof(omni_map_entry_t));
+    entry->key = omni_map_copy_bytes(key, key_size);
+    entry->value = omni_map_copy_bytes(value, size);
+    *link = entry;
+    map->size++;
+}
+
+static int32_t omni_map_delete(omni_map_t* map, omni_key_kind_t kind, const void* key) {
+    if (!map) return 0;
+    omni_map_entry_t** link = omni_map_link(map, kind, key);
+    omni_map_entry_t* entry = *link;
+    if (!entry) return 0;
+    *link = entry->next;
+    free(entry->key);
+    free(entry->value);
+    free(entry);
+    map->size--;
+    return 1;
+}
+
+void* omni_map_find_string(omni_map_t* map, const char* key) { return omni_map_find(map, OMNI_KEY_STRING, key ? key : ""); }
+void* omni_map_find_int(omni_map_t* map, int32_t key) { return omni_map_find(map, OMNI_KEY_INT, &key); }
+void* omni_map_find_long(omni_map_t* map, int64_t key) { return omni_map_find(map, OMNI_KEY_LONG, &key); }
+
+void omni_map_store_string(omni_map_t* map, const char* key, const void* value, size_t size) {
+    if (!key) key = "";
+    omni_map_store(map, OMNI_KEY_STRING, key, strlen(key) + 1, value, size);
+}
+void omni_map_store_int(omni_map_t* map, int32_t key, const void* value, size_t size) {
+    omni_map_store(map, OMNI_KEY_INT, &key, sizeof key, value, size);
+}
+void omni_map_store_long(omni_map_t* map, int64_t key, const void* value, size_t size) {
+    omni_map_store(map, OMNI_KEY_LONG, &key, sizeof key, value, size);
+}
+
+void omni_panic_map_key(void) {
+    fflush(stdout);
+    fputs("panic: the map has no such key, and its value type has no zero value\n", stderr);
+    exit(OMNI_PANIC_EXIT_CODE);
+}
+
+int32_t omni_map_contains_string(omni_map_t* map, const char* key) { return omni_map_find_string(map, key) != NULL; }
+int32_t omni_map_contains_int(omni_map_t* map, int32_t key) { return omni_map_find_int(map, key) != NULL; }
+int32_t omni_map_remove_string(omni_map_t* map, const char* key) { return omni_map_delete(map, OMNI_KEY_STRING, key ? key : ""); }
+void omni_map_delete_string(omni_map_t* map, const char* key) { omni_map_remove_string(map, key); }
+void omni_map_delete_int(omni_map_t* map, int32_t key) { omni_map_delete(map, OMNI_KEY_INT, &key); }
+
+// put and get for the common types. A missing key reads as the zero value.
+#define OMNI_MAP_SCALAR(KEY, KEY_T, NAME, T) \
+    void omni_map_put_##KEY##_##NAME(omni_map_t* map, KEY_T key, T value) { \
+        omni_map_store_##KEY(map, key, &value, sizeof value); \
+    } \
+    T omni_map_get_##KEY##_##NAME(omni_map_t* map, KEY_T key) { \
+        T* value = (T*)omni_map_find_##KEY(map, key); \
+        return value ? *value : 0; \
+    }
+OMNI_MAP_SCALAR(string, const char*, int, int32_t)
+OMNI_MAP_SCALAR(string, const char*, float, double)
+OMNI_MAP_SCALAR(string, const char*, bool, int32_t)
+OMNI_MAP_SCALAR(int, int32_t, int, int32_t)
+OMNI_MAP_SCALAR(int, int32_t, float, double)
+OMNI_MAP_SCALAR(int, int32_t, bool, int32_t)
+
+// The map keeps its own copy of a string: the runtime passes short-lived
+// buffers.
 void omni_map_put_string_string(omni_map_t* map, const char* key, const char* value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            // Update existing value - free old value before allocating new one
-            free(entry->value);
-            entry->value = malloc(strlen(value) + 1);
-            if (entry->value) {
-                strcpy((char*)entry->value, value);
-            }
-            // Key stays the same, no need to free/reallocate
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 1); // 1 = string key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(strlen(key) + 1);
-    entry->value = malloc(strlen(value) + 1);
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    strcpy((char*)entry->key, key);
-    strcpy((char*)entry->value, value);
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
+    char* copy = strdup(value ? value : "");
+    omni_map_store_string(map, key, &copy, sizeof copy);
 }
-
-void omni_map_put_string_float(omni_map_t* map, const char* key, double value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            *(double*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 1); // 1 = string key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(strlen(key) + 1);
-    entry->value = malloc(sizeof(double));
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    strcpy((char*)entry->key, key);
-    *(double*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_string_bool(omni_map_t* map, const char* key, int32_t value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            *(int32_t*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 1); // 1 = string key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(strlen(key) + 1);
-    entry->value = malloc(sizeof(int32_t));
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    strcpy((char*)entry->key, key);
-    *(int32_t*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
 void omni_map_put_int_string(omni_map_t* map, int32_t key, const char* value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            free(entry->value);
-            entry->value = malloc(strlen(value) + 1);
-            if (entry->value) {
-                strcpy((char*)entry->value, value);
-            }
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 0); // 0 = int key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(sizeof(int32_t));
-    entry->value = malloc(strlen(value) + 1);
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    *(int32_t*)entry->key = key;
-    strcpy((char*)entry->value, value);
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
+    char* copy = strdup(value ? value : "");
+    omni_map_store_int(map, key, &copy, sizeof copy);
 }
-
-void omni_map_put_int_float(omni_map_t* map, int32_t key, double value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            *(double*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 0); // 0 = int key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(sizeof(int32_t));
-    entry->value = malloc(sizeof(double));
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    *(int32_t*)entry->key = key;
-    *(double*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_int_bool(omni_map_t* map, int32_t key, int32_t value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            *(int32_t*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 0); // 0 = int key
-        bucket = hash % map->bucket_count; // Recalculate bucket after rehash
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(sizeof(int32_t));
-    entry->value = malloc(sizeof(int32_t));
-    if (!entry->key || !entry->value) {
-        free(entry->key);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    *(int32_t*)entry->key = key;
-    *(int32_t*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-// Map put operations for any type support
-void omni_map_put_string_any(omni_map_t* map, const char* key, void* value, int32_t value_type) {
-    if (!map) return;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            // Update existing value - free old any value wrapper
-            if (entry->value) {
-                omni_any_value_t* old_any = (omni_any_value_t*)entry->value;
-                // Free the wrapped value based on type
-                if (old_any->type == OMNI_TYPE_STRING) {
-                    free((char*)old_any->value);
-                } else if (old_any->type == OMNI_TYPE_MAP) {
-                    omni_map_destroy((omni_map_t*)old_any->value);
-                } else if (old_any->type == OMNI_TYPE_ARRAY) {
-                    omni_array_destroy((omni_array_t*)old_any->value);
-                } else if (old_any->type == OMNI_TYPE_STRUCT) {
-                    // Struct cleanup handled by runtime
-                }
-                free(old_any);
-            }
-            // Create new any value wrapper
-            omni_any_value_t* any_val = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-            if (any_val) {
-                any_val->value = value;
-                any_val->type = value_type;
-                entry->value = any_val;
-            }
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 1); // 1 = string key
-        bucket = hash % map->bucket_count;
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(strlen(key) + 1);
-    omni_any_value_t* any_val = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    if (!entry->key || !any_val) {
-        free(entry->key);
-        free(any_val);
-        free(entry);
-        return;
-    }
-    
-    strcpy((char*)entry->key, key);
-    any_val->value = value;
-    any_val->type = value_type;
-    entry->value = any_val;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_int_any(omni_map_t* map, int32_t key, void* value, int32_t value_type) {
-    if (!map) return;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            // Update existing value - free old any value wrapper
-            if (entry->value) {
-                omni_any_value_t* old_any = (omni_any_value_t*)entry->value;
-                if (old_any->type == OMNI_TYPE_STRING) {
-                    free((char*)old_any->value);
-                } else if (old_any->type == OMNI_TYPE_MAP) {
-                    omni_map_destroy((omni_map_t*)old_any->value);
-                } else if (old_any->type == OMNI_TYPE_ARRAY) {
-                    omni_array_destroy((omni_array_t*)old_any->value);
-                }
-                free(old_any);
-            }
-            // Create new any value wrapper
-            omni_any_value_t* any_val = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-            if (any_val) {
-                any_val->value = value;
-                any_val->type = value_type;
-                entry->value = any_val;
-            }
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if load factor exceeds 0.75
-    if (map->size * 4 >= map->bucket_count * 3) {
-        omni_map_rehash(map, 0); // 0 = int key
-        bucket = hash % map->bucket_count;
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    entry->key = malloc(sizeof(int32_t));
-    omni_any_value_t* any_val = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    if (!entry->key || !any_val) {
-        free(entry->key);
-        free(any_val);
-        free(entry);
-        return;
-    }
-    
-    *(int32_t*)entry->key = key;
-    any_val->value = value;
-    any_val->type = value_type;
-    entry->value = any_val;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-// Helper function to hash any key type
-static uint32_t hash_any_key(void* key, int32_t key_type) {
-    if (key_type == OMNI_TYPE_INT) {
-        return hash_int(*(int32_t*)key);
-    } else if (key_type == OMNI_TYPE_STRING) {
-        return hash_string((char*)key);
-    }
-    // For other types, use pointer hash
-    return (uint32_t)(uintptr_t)key;
-}
-
-// Helper function to compare any key types
-static int32_t compare_any_key(void* key1, int32_t type1, void* key2, int32_t type2) {
-    if (type1 != type2) return 0;
-    if (type1 == OMNI_TYPE_INT) {
-        return *(int32_t*)key1 == *(int32_t*)key2;
-    } else if (type1 == OMNI_TYPE_STRING) {
-        return strcmp((char*)key1, (char*)key2) == 0;
-    }
-    return key1 == key2;
-}
-
-void omni_map_put_any_string(omni_map_t* map, void* key, int32_t key_type, const char* value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_any_key(key, key_type);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        omni_any_value_t* key_any = (omni_any_value_t*)entry->key;
-        if (key_any && compare_any_key(key, key_type, key_any->value, key_any->type)) {
-            // Update existing value
-            free(entry->value);
-            entry->value = malloc(strlen(value) + 1);
-            if (entry->value) {
-                strcpy((char*)entry->value, value);
-            }
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Rehash if needed (would need to track key type for rehashing)
-    if (map->size * 4 >= map->bucket_count * 3) {
-        // For any keys, we can't easily rehash, so skip for now
-        // In a full implementation, we'd need to store key type info in the map
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    // Store key as any value wrapper
-    omni_any_value_t* key_any = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    entry->value = malloc(strlen(value) + 1);
-    if (!key_any || !entry->value) {
-        free(key_any);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    // Copy key based on type
-    if (key_type == OMNI_TYPE_INT) {
-        key_any->value = malloc(sizeof(int32_t));
-        if (key_any->value) {
-            *(int32_t*)key_any->value = *(int32_t*)key;
-        }
-    } else if (key_type == OMNI_TYPE_STRING) {
-        key_any->value = malloc(strlen((char*)key) + 1);
-        if (key_any->value) {
-            strcpy((char*)key_any->value, (char*)key);
-        }
-    } else {
-        key_any->value = key; // For other types, just store pointer
-    }
-    key_any->type = key_type;
-    entry->key = key_any;
-    
-    strcpy((char*)entry->value, value);
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_any_int(omni_map_t* map, void* key, int32_t key_type, int32_t value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_any_key(key, key_type);
-    int32_t bucket = hash % map->bucket_count;
-    
-    // Check if key already exists
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        omni_any_value_t* key_any = (omni_any_value_t*)entry->key;
-        if (key_any && compare_any_key(key, key_type, key_any->value, key_any->type)) {
-            *(int32_t*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    // Create new entry
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    omni_any_value_t* key_any = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    entry->value = malloc(sizeof(int32_t));
-    if (!key_any || !entry->value) {
-        free(key_any);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    if (key_type == OMNI_TYPE_INT) {
-        key_any->value = malloc(sizeof(int32_t));
-        if (key_any->value) {
-            *(int32_t*)key_any->value = *(int32_t*)key;
-        }
-    } else if (key_type == OMNI_TYPE_STRING) {
-        key_any->value = malloc(strlen((char*)key) + 1);
-        if (key_any->value) {
-            strcpy((char*)key_any->value, (char*)key);
-        }
-    } else {
-        key_any->value = key;
-    }
-    key_any->type = key_type;
-    entry->key = key_any;
-    
-    *(int32_t*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_any_float(omni_map_t* map, void* key, int32_t key_type, double value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_any_key(key, key_type);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        omni_any_value_t* key_any = (omni_any_value_t*)entry->key;
-        if (key_any && compare_any_key(key, key_type, key_any->value, key_any->type)) {
-            *(double*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    omni_any_value_t* key_any = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    entry->value = malloc(sizeof(double));
-    if (!key_any || !entry->value) {
-        free(key_any);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    if (key_type == OMNI_TYPE_INT) {
-        key_any->value = malloc(sizeof(int32_t));
-        if (key_any->value) {
-            *(int32_t*)key_any->value = *(int32_t*)key;
-        }
-    } else if (key_type == OMNI_TYPE_STRING) {
-        key_any->value = malloc(strlen((char*)key) + 1);
-        if (key_any->value) {
-            strcpy((char*)key_any->value, (char*)key);
-        }
-    } else {
-        key_any->value = key;
-    }
-    key_any->type = key_type;
-    entry->key = key_any;
-    
-    *(double*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_any_bool(omni_map_t* map, void* key, int32_t key_type, int32_t value) {
-    if (!map) return;
-    
-    uint32_t hash = hash_any_key(key, key_type);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        omni_any_value_t* key_any = (omni_any_value_t*)entry->key;
-        if (key_any && compare_any_key(key, key_type, key_any->value, key_any->type)) {
-            *(int32_t*)entry->value = value;
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    omni_any_value_t* key_any = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    entry->value = malloc(sizeof(int32_t));
-    if (!key_any || !entry->value) {
-        free(key_any);
-        free(entry->value);
-        free(entry);
-        return;
-    }
-    
-    if (key_type == OMNI_TYPE_INT) {
-        key_any->value = malloc(sizeof(int32_t));
-        if (key_any->value) {
-            *(int32_t*)key_any->value = *(int32_t*)key;
-        }
-    } else if (key_type == OMNI_TYPE_STRING) {
-        key_any->value = malloc(strlen((char*)key) + 1);
-        if (key_any->value) {
-            strcpy((char*)key_any->value, (char*)key);
-        }
-    } else {
-        key_any->value = key;
-    }
-    key_any->type = key_type;
-    entry->key = key_any;
-    
-    *(int32_t*)entry->value = value;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-void omni_map_put_any_any(omni_map_t* map, void* key, int32_t key_type, void* value, int32_t value_type) {
-    if (!map) return;
-    
-    uint32_t hash = hash_any_key(key, key_type);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        omni_any_value_t* key_any = (omni_any_value_t*)entry->key;
-        if (key_any && compare_any_key(key, key_type, key_any->value, key_any->type)) {
-            // Update existing value - free old any value wrapper
-            if (entry->value) {
-                omni_any_value_t* old_any = (omni_any_value_t*)entry->value;
-                if (old_any->type == OMNI_TYPE_STRING) {
-                    free((char*)old_any->value);
-                } else if (old_any->type == OMNI_TYPE_MAP) {
-                    omni_map_destroy((omni_map_t*)old_any->value);
-                } else if (old_any->type == OMNI_TYPE_ARRAY) {
-                    omni_array_destroy((omni_array_t*)old_any->value);
-                }
-                free(old_any);
-            }
-            // Create new any value wrapper
-            omni_any_value_t* any_val = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-            if (any_val) {
-                any_val->value = value;
-                any_val->type = value_type;
-                entry->value = any_val;
-            }
-            return;
-        }
-        entry = entry->next;
-    }
-    
-    entry = (omni_map_entry_t*)malloc(sizeof(omni_map_entry_t));
-    if (!entry) return;
-    
-    omni_any_value_t* key_any = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    omni_any_value_t* val_any = (omni_any_value_t*)malloc(sizeof(omni_any_value_t));
-    if (!key_any || !val_any) {
-        free(key_any);
-        free(val_any);
-        free(entry);
-        return;
-    }
-    
-    // Copy key based on type
-    if (key_type == OMNI_TYPE_INT) {
-        key_any->value = malloc(sizeof(int32_t));
-        if (key_any->value) {
-            *(int32_t*)key_any->value = *(int32_t*)key;
-        }
-    } else if (key_type == OMNI_TYPE_STRING) {
-        key_any->value = malloc(strlen((char*)key) + 1);
-        if (key_any->value) {
-            strcpy((char*)key_any->value, (char*)key);
-        }
-    } else {
-        key_any->value = key;
-    }
-    key_any->type = key_type;
-    entry->key = key_any;
-    
-    val_any->value = value;
-    val_any->type = value_type;
-    entry->value = val_any;
-    entry->next = map->buckets[bucket];
-    map->buckets[bucket] = entry;
-    map->size++;
-}
-
-// Additional map get operations
 const char* omni_map_get_string_string(omni_map_t* map, const char* key) {
-    if (!map) return NULL;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            return (const char*)entry->value;
-        }
-        entry = entry->next;
-    }
-    
-    return NULL; // Key not found
+    const char** value = (const char**)omni_map_find_string(map, key);
+    return value ? *value : "";
 }
-
-double omni_map_get_string_float(omni_map_t* map, const char* key) {
-    if (!map) return 0.0;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            return *(double*)entry->value;
-        }
-        entry = entry->next;
-    }
-    
-    return 0.0; // Key not found
-}
-
-int32_t omni_map_get_string_bool(omni_map_t* map, const char* key) {
-    if (!map) return 0;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            return *(int32_t*)entry->value;
-        }
-        entry = entry->next;
-    }
-    
-    return 0; // Key not found
-}
-
 const char* omni_map_get_int_string(omni_map_t* map, int32_t key) {
-    if (!map) return NULL;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            return (const char*)entry->value;
-        }
-        entry = entry->next;
-    }
-    
-    return NULL; // Key not found
+    const char** value = (const char**)omni_map_find_int(map, key);
+    return value ? *value : "";
 }
 
-double omni_map_get_int_float(omni_map_t* map, int32_t key) {
-    if (!map) return 0.0;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            return *(double*)entry->value;
+// map<K, any>: value is the value itself where it fits a pointer, otherwise
+// the address of a copy; type says which.
+void omni_map_put_string_any(omni_map_t* map, const char* key, void* value, int32_t type) {
+    omni_any_value_t any = {value, type};
+    omni_map_store_string(map, key, &any, sizeof any);
+}
+void omni_map_put_int_any(omni_map_t* map, int32_t key, void* value, int32_t type) {
+    omni_any_value_t any = {value, type};
+    omni_map_store_int(map, key, &any, sizeof any);
+}
+void* omni_any_box(const void* value, size_t size) { return omni_map_copy_bytes(value, size); }
+
+int32_t omni_map_keys_string_int(omni_map_t* map, char** keys_buffer, int32_t buffer_size) {
+    int32_t count = 0;
+    for (int32_t i = 0; map && keys_buffer && i < map->bucket_count; i++) {
+        for (omni_map_entry_t* entry = map->buckets[i]; entry && count < buffer_size; entry = entry->next) {
+            keys_buffer[count++] = strdup((char*)entry->key);
         }
-        entry = entry->next;
     }
-    
-    return 0.0; // Key not found
+    return count;
 }
 
-int32_t omni_map_get_int_bool(omni_map_t* map, int32_t key) {
-    if (!map) return 0;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            return *(int32_t*)entry->value;
+int32_t omni_map_values_string_int(omni_map_t* map, int32_t* values_buffer, int32_t buffer_size) {
+    int32_t count = 0;
+    for (int32_t i = 0; map && values_buffer && i < map->bucket_count; i++) {
+        for (omni_map_entry_t* entry = map->buckets[i]; entry && count < buffer_size; entry = entry->next) {
+            values_buffer[count++] = *(int32_t*)entry->value;
         }
-        entry = entry->next;
     }
-    
-    return 0; // Key not found
+    return count;
 }
 
-// Map delete operations
-void omni_map_delete_string(omni_map_t* map, const char* key) {
-    if (!map) return;
-    
-    uint32_t hash = hash_string(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    omni_map_entry_t* prev = NULL;
-    
-    while (entry) {
-        if (strcmp((char*)entry->key, key) == 0) {
-            if (prev) {
-                prev->next = entry->next;
-            } else {
-                map->buckets[bucket] = entry->next;
-            }
-            free(entry->key);
-            free(entry->value);
-            free(entry);
-            map->size--;
-            return;
+static void omni_map_add_all_string_int(omni_map_t* to, omni_map_t* from) {
+    for (int32_t i = 0; from && i < from->bucket_count; i++) {
+        for (omni_map_entry_t* entry = from->buckets[i]; entry; entry = entry->next) {
+            omni_map_put_string_int(to, (char*)entry->key, *(int32_t*)entry->value);
         }
-        prev = entry;
-        entry = entry->next;
     }
 }
 
-void omni_map_delete_int(omni_map_t* map, int32_t key) {
-    if (!map) return;
-    
-    uint32_t hash = hash_int(key);
-    int32_t bucket = hash % map->bucket_count;
-    
-    omni_map_entry_t* entry = map->buckets[bucket];
-    omni_map_entry_t* prev = NULL;
-    
-    while (entry) {
-        if (*(int32_t*)entry->key == key) {
-            if (prev) {
-                prev->next = entry->next;
-            } else {
-                map->buckets[bucket] = entry->next;
-            }
-            free(entry->key);
-            free(entry->value);
-            free(entry);
-            map->size--;
-            return;
-        }
-        prev = entry;
-        entry = entry->next;
-    }
+omni_map_t* omni_map_copy_string_int(omni_map_t* map) {
+    omni_map_t* copy = omni_map_create();
+    omni_map_add_all_string_int(copy, map);
+    return copy;
+}
+
+omni_map_t* omni_map_merge_string_int(omni_map_t* a, omni_map_t* b) {
+    omni_map_t* merged = omni_map_copy_string_int(a);
+    omni_map_add_all_string_int(merged, b); // b wins where both have the key
+    return merged;
 }
 
 // ============================================================================
@@ -7724,28 +6804,6 @@ double omni_parse_float(const char* str) {
         omni_std_panic("std.string_to_float: invalid float", s);
     }
     return v;
-}
-
-void omni_map_clear(omni_map_t* map) {
-    if (!map) return;
-    for (int32_t i = 0; i < map->bucket_count; i++) {
-        omni_map_entry_t* entry = map->buckets[i];
-        while (entry) {
-            omni_map_entry_t* next = entry->next;
-            free(entry->key);
-            free(entry->value);
-            free(entry);
-            entry = next;
-        }
-        map->buckets[i] = NULL;
-    }
-    map->size = 0;
-}
-
-int32_t omni_map_remove_string(omni_map_t* map, const char* key) {
-    int32_t had = omni_map_contains_string(map, key);
-    omni_map_delete_string(map, key);
-    return had;
 }
 
 static int omni_cmp_cstr(const void* a, const void* b) {

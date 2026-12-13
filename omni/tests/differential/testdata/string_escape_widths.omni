@@ -1,0 +1,17 @@
+// Spec 5: \xHH takes exactly two digits (C reads as many as it can), \uHHHH is
+// a code point; the char 0 converts to the empty string.
+import std
+
+struct S { s:string c:char }
+
+var g:char = '\xe9'
+let h:string = "\x41Bé"
+
+func main():int {
+    let s = S{s: "\x41B", c: 'A'}
+    std.io.println(s.s + "\x41BC" + "${s.c}" + h)
+    std.io.println("what??!" + "\"\\\'" + g)
+    g = (char)0
+    std.io.println("[" + g + "]")
+    return 0
+}

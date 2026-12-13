@@ -352,20 +352,6 @@ func TestCGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("IsMapVariable", func(t *testing.T) {
-		generator := NewCGenerator(module)
-
-		// Test with map type
-		result := generator.isMapVariable("map<string,int>")
-		// Just check it doesn't panic, the actual result might vary
-		_ = result
-
-		// Test with non-map type
-		result2 := generator.isMapVariable("int")
-		// Just check it doesn't panic, the actual result might vary
-		_ = result2
-	})
-
 	t.Run("MapType", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
@@ -618,20 +604,6 @@ func TestCGenerator(t *testing.T) {
 		}
 		if len(typeArgs2) != 1 {
 			t.Errorf("Expected 1 type arg, got %d", len(typeArgs2))
-		}
-	})
-
-	t.Run("SplitGenericArgs", func(t *testing.T) {
-		generator := NewCGenerator(module)
-		args := generator.splitGenericArgs("int, string, bool")
-		if len(args) != 3 {
-			t.Errorf("Expected 3 args, got %d", len(args))
-		}
-
-		// Test nested generics
-		args2 := generator.splitGenericArgs("array<int>, string")
-		if len(args2) != 2 {
-			t.Errorf("Expected 2 args, got %d", len(args2))
 		}
 	})
 
@@ -2007,7 +1979,6 @@ func TestCGenerator(t *testing.T) {
 					{Kind: mir.OperandLiteral, Literal: "42", Type: "int"},
 				},
 			})
-			generator.mapTypes[1] = tc.mapType
 			generator.valueTypes[1] = tc.mapType
 
 			// Create key
@@ -2509,10 +2480,8 @@ func TestCGenerator(t *testing.T) {
 	t.Run("GenerateInstructionMapInitUnsupported", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
-		// Previously this test exercised an "unsupported map type" error
-		// path for map<float,float>. That case is now handled via the
-		// any_float fallback in getMapPutFunction, so no error is reported.
-		// Assert the compiler accepts the construction instead.
+		// Float keys (NaN != NaN, -0.0 == 0.0) are rejected by the checker; if
+		// one gets here it must be an error, never a wrong lookup.
 		generator.generateInstruction(&mir.Instruction{
 			ID: 1, Op: "const", Type: "float",
 			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "1.0", Type: "float"}},
@@ -2532,6 +2501,9 @@ func TestCGenerator(t *testing.T) {
 
 		if err != nil {
 			t.Errorf("generateInstruction failed for map init: %v", err)
+		}
+		if len(generator.errors) != 1 || !strings.Contains(generator.errors[0], "map<float,float> is not supported") {
+			t.Errorf("expected an error about map<float,float>, got %v", generator.errors)
 		}
 	})
 

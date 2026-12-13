@@ -1,0 +1,11 @@
+// Used to be a runtime error on the VM and a null string in C.
+// error: P literal has no value for s
+import std
+
+struct P { n:int s:string }
+
+func main():int {
+    let p = P{n: 1}
+    std.io.println(p.s)
+    return 0
+}

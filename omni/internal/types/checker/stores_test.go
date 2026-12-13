@@ -16,6 +16,8 @@ func TestStoresAreTypeChecked(t *testing.T) {
 		"let m:map<string,map<string,long>> = {\"a\": {\"b\": 1}}",
 		"let r = mf({\"a\": 1})",
 		"let m:map<string,string> = {\"a\": \"b\"}\n  let r = ma(m)",
+		"var m:map<long,int> = {}\n  m[5000000000] = len(m)",
+		"let m:map<char,int> = {}\n  let s = S{xs: [], n: m['a'], f: 2}",
 		"let f:(array<int>, string) -> bool = |xs, s| len(xs) > 0 && s == \"a\"",
 	}
 	for _, body := range ok {
@@ -31,6 +33,14 @@ func TestStoresAreTypeChecked(t *testing.T) {
 		"let f = |x| x + 1\n  let y = f(\"a\")":                          "argument 1 expects int, got string",
 		"let m:map<string,map<string,int>> = {\"a\": {\"b\": \"c\"}}":    "cannot assign map<string, map<string, string>> to map<string, map<string, int>>",
 		"let m:map<string,int> = {\"a\": 1}\n  for v in m { let w = v }": "cannot iterate over a map",
+		"let s = S{f: 1}":                          "S literal has no value for n, xs",
+		"let s = S{f: 1, n: 2, xs: [], f: 3}":      "field f is given twice",
+		"let m:map<array<int>,int> = {}":           "array<int> cannot be a map key",
+		"let m = {1.5: 2}":                         "float cannot be a map key",
+		"var m:map<long,int> = {}\n  m[\"a\"] = 1": "map key expects long, got string",
+		"let n = len(5)":                           "len expects an array, a map or a string, got int",
+		"let t = \"a\\x00\"":                       "a string cannot contain a NUL character",
+		"let t = \"a\\0${1}\"":                     "a string cannot contain a NUL character",
 	}
 	for body, want := range bad {
 		err := checkSource(t, wrap(body))

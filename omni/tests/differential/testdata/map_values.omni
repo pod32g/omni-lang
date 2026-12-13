@@ -1,0 +1,61 @@
+// Spec 5b: a map stores values of any type, by value; a missing key reads as
+// the zero value; overwriting an entry leaves earlier copies alone.
+import std
+
+struct P { n:int s:string }
+struct Box<T> { v:T }
+struct Deep { p:P xs:array<int> m:map<string,int> b:Box<P> }
+enum Color { Red Green }
+
+func bump(m:map<string,P>) {
+    m["a"] = P{n: m["a"].n + 1, s: m["a"].s + "!"}
+}
+
+func main():int {
+    // A struct read from a map is a copy, and so is the one stored.
+    var m:map<string,P> = {"a": P{n: 1, s: "one"}}
+    let before = m["a"]
+    bump(m)
+    var q = m["a"]
+    q.n = 50
+    m["b"] = q
+    q.n = 60
+    std.io.println("${before.n} ${before.s} ${m["a"].n} ${m["a"].s} ${m["b"].n}")
+
+    // A string read before an overwrite stays valid.
+    var names:map<int,string> = {1: "first"}
+    let old = names[1]
+    names[1] = "second"
+    let other = "x" + "y"
+    std.io.println(old + " " + names[1] + " " + other)
+
+    // Values of every size, and nested containers sharing their elements.
+    var l:map<string,long> = {"big": 5000000000}
+    l["neg"] = -5000000000
+    let d:map<string,double> = {"x": (double)0.5}
+    let nested:map<string,map<string,array<int>>> = {"a": {"b": [1, 2]}}
+    nested["a"]["b"][0] = 7
+    nested["a"]["c"] = [3]
+    std.io.println("${l["big"]} ${l["neg"]} ${d["x"]} ${nested["a"]["b"][0]} ${len(nested["a"])}")
+
+    // Missing keys: the zero value of the type, all the way down.
+    let dm:map<string,Deep> = {}
+    let z = dm["none"]
+    std.io.println("[${z.p.n}${z.p.s}${len(z.xs)}${len(z.m)}${z.b.v.s}${z.b.v.n}] ${len(dm)}")
+    std.io.println("[${l["none"]}${d["none"]}${names[9]}${len(nested["none"])}]")
+
+    // Every key type.
+    let lk:map<long,int> = {5000000000: 1, 0: 2}
+    let bk:map<byte,int> = {255: 3}
+    let ck:map<char,int> = {'é': 4}
+    let tk:map<bool,int> = {true: 5}
+    let ek:map<Color,int> = {Color.Green: 6}
+    let i = 255
+    std.io.println("${lk[5000000000]}${lk[705032704]}${lk[0]} ${bk[255]}${bk[(byte)i]} ${ck['é']} ${tk[true]}${tk[false]} ${ek[Color.Green]}${ek[Color.Red]}")
+
+    // Function values.
+    let ops:map<string,(int, int) -> int> = {"add": |a, b| a + b, "mul": |a, b| a * b}
+    let mul = ops["mul"]
+    std.io.println("${mul(6, 7)} ${len(ops)}")
+    return 0
+}

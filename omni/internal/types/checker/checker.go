@@ -1072,6 +1072,7 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		case ast.LiteralBool:
 			return "bool"
 		case ast.LiteralString:
+			c.checkStringLiteral(e.Span(), e.Value)
 			return "string"
 		case ast.LiteralChar:
 			return "char"
@@ -1148,7 +1149,7 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		return t
 	case *ast.IndexExpr:
 		targetType := c.checkExpr(e.Target)
-		indexType := c.checkExpr(e.Index)
+		indexType := c.checkIndex(e, targetType)
 		if elem, ok := pointeeType(targetType); ok {
 			if indexType != typeError && !isOffsetType(indexType) {
 				c.report(e.Index.Span(), fmt.Sprintf("pointer index must be int or long, got %s", indexType), "use an integer index")
@@ -1310,8 +1311,13 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			typeArgs = append(typeArgs, typeExprToString(arg))
 		}
 		resolvedFields := c.applyStructTypeArguments(structName, fields, typeArgs, e.Span())
+		given := make(map[string]bool, len(e.Fields))
 		for i := range e.Fields {
 			field := &e.Fields[i]
+			if given[field.Name] {
+				c.report(field.Span, fmt.Sprintf("field %s is given twice", field.Name), "remove one of the two values")
+			}
+			given[field.Name] = true
 			expectedType, exists := resolvedFields[field.Name]
 			if !exists {
 				c.report(field.Span, fmt.Sprintf("struct %s has no field %q", e.TypeName, field.Name), "use a declared field name")
@@ -1319,9 +1325,24 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 				continue
 			}
 			actualType := c.checkExprExpecting(&field.Expr, expectedType)
-			if actualType != typeError && !c.typesEqual(expectedType, actualType) {
-				c.report(field.Expr.Span(), fmt.Sprintf("field %s expects %s, got %s", field.Name, expectedType, actualType), "adjust the field expression")
+			if actualType == typeError {
+				continue
 			}
+			if !c.isAssignable(actualType, expectedType) {
+				c.report(field.Expr.Span(), fmt.Sprintf("field %s expects %s, got %s", field.Name, expectedType, actualType), "adjust the field expression")
+				continue
+			}
+			c.widenIntToFloat(&field.Expr, actualType, expectedType)
+		}
+		var missing []string
+		for name := range fields {
+			if !given[name] {
+				missing = append(missing, name)
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			c.report(e.Span(), fmt.Sprintf("%s literal has no value for %s", e.TypeName, strings.Join(missing, ", ")), "give every field a value")
 		}
 		if len(typeArgs) == 0 {
 			return e.TypeName
@@ -1412,7 +1433,9 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		// Check each part to ensure expressions are valid
 		for i := range e.Parts {
 			part := &e.Parts[i]
-			if !part.IsLiteral {
+			if part.IsLiteral {
+				c.checkStringLiteral(part.Span, "\""+part.Literal+"\"")
+			} else {
 				// Check the expression part; enum values print their name.
 				if t := c.checkExpr(part.Expr); c.isEnumType(t) {
 					c.enumToString(&part.Expr, t)
@@ -1422,6 +1445,23 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		return "string"
 	default:
 		return typeInfer
+	}
+}
+
+// checkLenArg reports an argument the builtin len does not accept.
+func (c *Checker) checkLenArg(span lexer.Span, t string) {
+	_, isArray := arrayElementType(t)
+	_, _, isMap := mapTypes(t)
+	if !isArray && !isMap && t != "string" && t != typeError && t != typeInfer {
+		c.report(span, fmt.Sprintf("len expects an array, a map or a string, got %s", t), "pass a value that has a length")
+	}
+}
+
+// checkStringLiteral reports a NUL character: strings end at the first one in
+// the C runtime, so the rest of the literal would be lost.
+func (c *Checker) checkStringLiteral(span lexer.Span, lit string) {
+	if s, err := types.DecodeString(lit); err == nil && strings.Contains(s, "\x00") {
+		c.report(span, "a string cannot contain a NUL character", "remove the \\0 (or \\x00, \\u0000) escape; a char or an array<byte> can hold a zero")
 	}
 }
 
@@ -1609,6 +1649,8 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 					// This shouldn't happen here, but if it does, it's an error
 					c.report(arg.Span(), fmt.Sprintf("cannot infer type for empty map literal in argument %d", i+1),
 						"provide a type annotation or use a map with at least one entry")
+				} else if ident.Name == "len" && expected == typeInfer {
+					c.checkLenArg(arg.Span(), argType)
 				} else if expected != typeInfer && argType != typeError && !c.isAssignable(argType, expected) {
 					c.report(arg.Span(), fmt.Sprintf("argument type mismatch: argument %d expects %s, got %s", i+1, expected, argType),
 						fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
@@ -1719,13 +1761,7 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 				}
 				if i < len(sig.Params) {
 					expected := sig.Params[i]
-					// Special handling for len() function - accept any array type
-					if qualifiedName == "len" && expected == typeInfer {
-						if !strings.HasPrefix(argType, "[]<") && !strings.HasPrefix(argType, "array<") {
-							c.report(arg.Span(), fmt.Sprintf("len() expects an array, got %s", argType),
-								"pass an array to the len() function")
-						}
-					} else if expected != typeInfer && argType != typeError {
+					if expected != typeInfer && argType != typeError {
 						// Resolve type aliases before checking equality
 						resolvedExpected := expected
 						if underlying, isAlias := c.typeAliases[expected]; isAlias {
@@ -1812,21 +1848,7 @@ func (c *Checker) mentionsTypeParam(t string, params []ast.TypeParam) bool {
 func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 	// Allow indexed assignment (arr[i] = v) and member assignment (obj.field = v).
 	if idx, ok := expr.Left.(*ast.IndexExpr); ok {
-		targetType := c.checkExpr(idx.Target)
-		c.checkExpr(idx.Index)
-		elemType := typeInfer
-		if elem, isPtr := pointeeType(targetType); isPtr {
-			elemType = elem
-		} else if elem, isArray := arrayElementType(targetType); isArray {
-			elemType = elem
-		} else if _, valueType, isMap := mapTypes(targetType); isMap {
-			elemType = valueType
-		}
-		if targetType == typeError {
-			c.checkExpr(expr.Right)
-			return typeError
-		}
-		return c.checkStore(expr, elemType)
+		return c.checkStore(expr, c.checkExpr(idx))
 	}
 	if m, ok := expr.Left.(*ast.MemberExpr); ok {
 		return c.checkStore(expr, c.checkExpr(m))
@@ -2099,6 +2121,9 @@ func (c *Checker) checkTypeExpr(t *ast.TypeExpr) string {
 	if len(resolvedArgs) == 0 {
 		return t.Name
 	}
+	if t.Name == "map" && len(resolvedArgs) == 2 {
+		c.checkMapKey(t.Args[0].Span(), resolvedArgs[0])
+	}
 	return buildGeneric(t.Name, resolvedArgs)
 }
 
@@ -2361,6 +2386,30 @@ func arrayElementType(typ string) (string, bool) {
 	return types.ArrayElem(typ)
 }
 
+// checkIndex types the index of e, whose target has type targetType. A map key
+// is typed by the map: b[5000000000] on a map<long, V> is a long.
+func (c *Checker) checkIndex(e *ast.IndexExpr, targetType string) string {
+	if keyType, _, ok := mapTypes(targetType); ok {
+		return c.checkExprExpecting(&e.Index, keyType)
+	}
+	return c.checkExpr(e.Index)
+}
+
+// checkMapKey reports types that cannot be map keys. Keys are compared by
+// value, and only these types have an equality that works for lookups: a NaN
+// key would never be found again, and arrays, maps, structs and functions have
+// no == at all (docs/spec/semantics.md 5b).
+func (c *Checker) checkMapKey(span lexer.Span, keyType string) {
+	switch keyType {
+	case "string", "int", "long", "byte", "char", "bool", typeInfer, typeError:
+		return
+	}
+	if c.isEnumType(keyType) || c.isTypeParam(keyType) {
+		return
+	}
+	c.report(span, fmt.Sprintf("%s cannot be a map key", keyType), "use a string, int, long, byte, char, bool or enum key")
+}
+
 func mapTypes(typ string) (string, string, bool) {
 	return types.MapOf(typ)
 }
@@ -2553,10 +2602,10 @@ func (c *Checker) checkMapLiteral(e *ast.MapLiteralExpr, want string) string {
 		}
 		return typ
 	}
-	return buildGeneric("map", []string{
-		common(keyTypes, func(i int) lexer.Span { return e.Entries[i].Key.Span() }, "keys"),
-		common(valueTypes, func(i int) lexer.Span { return e.Entries[i].Value.Span() }, "values"),
-	})
+	keyType := common(keyTypes, func(i int) lexer.Span { return e.Entries[i].Key.Span() }, "keys")
+	valueType := common(valueTypes, func(i int) lexer.Span { return e.Entries[i].Value.Span() }, "values")
+	c.checkMapKey(e.Entries[0].Key.Span(), keyType)
+	return buildGeneric("map", []string{keyType, valueType})
 }
 
 // coerceIntLiteral gives an integer literal (optionally negated) in *expr the

@@ -1,0 +1,8 @@
+// Used to have length 3 on the VM and 1 in C.
+// error: a string cannot contain a NUL character
+import std
+
+func main():int {
+    std.io.println(std.string.length("a\0b"))
+    return 0
+}

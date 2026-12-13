@@ -720,12 +720,12 @@ func (g *generator) constant(typ, lit string) (string, bool) {
 		g.errorf("invalid bool literal %q", lit)
 		return "", false
 	case "string":
-		s, err := decodeString(lit)
+		s, err := types.DecodeString(lit)
 		if err != nil {
 			g.errorf("invalid string literal %s: %v", lit, err)
 			return "", false
 		}
-		return cString(s), true
+		return types.CString(s), true
 	}
 	g.mustCType(typ, "constant")
 	return "", false
@@ -743,86 +743,6 @@ func intLiteral(v int64, t intType) string {
 		return fmt.Sprintf("INT32_C(%d)", v)
 	}
 	return fmt.Sprintf("(uint8_t)%d", v)
-}
-
-// decodeString interprets a quoted OmniLang string literal using the escape
-// rules enforced by the lexer: \n \t \r \\ \" \' \0 \xHH \uHHHH.
-func decodeString(lit string) (string, error) {
-	if len(lit) < 2 || lit[0] != '"' || lit[len(lit)-1] != '"' {
-		return "", fmt.Errorf("not a quoted string")
-	}
-	body := lit[1 : len(lit)-1]
-	var b strings.Builder
-	for i := 0; i < len(body); i++ {
-		c := body[i]
-		if c != '\\' {
-			b.WriteByte(c)
-			continue
-		}
-		i++
-		if i >= len(body) {
-			return "", fmt.Errorf("trailing backslash")
-		}
-		switch body[i] {
-		case 'n':
-			b.WriteByte('\n')
-		case 't':
-			b.WriteByte('\t')
-		case 'r':
-			b.WriteByte('\r')
-		case '\\', '"', '\'':
-			b.WriteByte(body[i])
-		case '0':
-			b.WriteByte(0)
-		case 'x':
-			if i+2 >= len(body) {
-				return "", fmt.Errorf("short \\x escape")
-			}
-			v, err := strconv.ParseUint(body[i+1:i+3], 16, 8)
-			if err != nil {
-				return "", err
-			}
-			b.WriteByte(byte(v))
-			i += 2
-		case 'u':
-			if i+4 >= len(body) {
-				return "", fmt.Errorf("short \\u escape")
-			}
-			v, err := strconv.ParseUint(body[i+1:i+5], 16, 32)
-			if err != nil {
-				return "", err
-			}
-			b.WriteRune(rune(v))
-			i += 4
-		default:
-			return "", fmt.Errorf("unknown escape \\%c", body[i])
-		}
-	}
-	return b.String(), nil
-}
-
-// cString renders bytes as a C string literal using only printable ASCII;
-// everything else becomes a three-digit octal escape (which, unlike \x, cannot
-// swallow following hex digits).
-func cString(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '"' || c == '\\':
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case c == '?':
-			b.WriteString(`\?`) // avoid trigraphs
-		case c >= 0x20 && c < 0x7f:
-			b.WriteByte(c)
-		default:
-			fmt.Fprintf(&b, "\\%03o", c)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }
 
 func (g *generator) call(inst mir.Instruction, dst string) {

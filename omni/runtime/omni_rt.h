@@ -254,7 +254,17 @@ typedef struct omni_map omni_map_t;
 omni_map_t* omni_map_create();
 void omni_map_destroy(omni_map_t* map);
 
-// Map put operations for all type combinations
+// Values of any type, stored as size bytes. find returns the address of the
+// value of key, valid until the next store or delete, or NULL.
+void* omni_map_find_string(omni_map_t* map, const char* key);
+void* omni_map_find_int(omni_map_t* map, int32_t key);
+void* omni_map_find_long(omni_map_t* map, int64_t key);
+void omni_map_store_string(omni_map_t* map, const char* key, const void* value, size_t size);
+void omni_map_store_int(omni_map_t* map, int32_t key, const void* value, size_t size);
+void omni_map_store_long(omni_map_t* map, int64_t key, const void* value, size_t size);
+void omni_panic_map_key(void);
+
+// Shorthands for the common types.
 void omni_map_put_string_int(omni_map_t* map, const char* key, int32_t value);
 void omni_map_put_string_string(omni_map_t* map, const char* key, const char* value);
 void omni_map_put_string_float(omni_map_t* map, const char* key, double value);
@@ -264,14 +274,11 @@ void omni_map_put_int_string(omni_map_t* map, int32_t key, const char* value);
 void omni_map_put_int_float(omni_map_t* map, int32_t key, double value);
 void omni_map_put_int_bool(omni_map_t* map, int32_t key, int32_t value);
 
-// Map put operations for any type support
+// map<K, any>: the value is tagged with its OMNI_TYPE_*. Values larger than a
+// pointer are passed through omni_any_box.
 void omni_map_put_string_any(omni_map_t* map, const char* key, void* value, int32_t value_type);
 void omni_map_put_int_any(omni_map_t* map, int32_t key, void* value, int32_t value_type);
-void omni_map_put_any_string(omni_map_t* map, void* key, int32_t key_type, const char* value);
-void omni_map_put_any_int(omni_map_t* map, void* key, int32_t key_type, int32_t value);
-void omni_map_put_any_float(omni_map_t* map, void* key, int32_t key_type, double value);
-void omni_map_put_any_bool(omni_map_t* map, void* key, int32_t key_type, int32_t value);
-void omni_map_put_any_any(omni_map_t* map, void* key, int32_t key_type, void* value, int32_t value_type);
+void* omni_any_box(const void* value, size_t size);
 
 // Map get operations for all type combinations
 int32_t omni_map_get_string_int(omni_map_t* map, const char* key);
