@@ -1,0 +1,31 @@
+// The variable of a for loop is declared like any other: its value takes the
+// declared type (docs/spec/semantics.md, section 4).
+import std
+
+func main():int {
+    var halves = 0.0
+    for f:float = 1; f < 3.0; f = f + 1 {
+        halves = halves + f / 2
+    }
+    std.io.println(halves)
+
+    var total:long = 0
+    for i:long = 3000000000; i < 3000000003; i++ {
+        total = total + i
+    }
+    std.io.println(total)
+
+    for b:byte = 254; b != 1; b++ {
+        std.io.println(b)
+    }
+
+    for xs:array<float> = [1]; len(xs) < 3; xs = std.array.append(xs, 2) {
+        std.io.println(xs[len(xs) - 1] / 2)
+    }
+
+    let three = 3
+    for f:float = 0.5; f < 3.0; f = three {
+        std.io.println(f / 2)
+    }
+    return 0
+}

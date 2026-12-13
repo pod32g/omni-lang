@@ -688,28 +688,33 @@ func (c *Checker) checkFunc(decl *ast.FuncDecl) {
 	c.leaveTypeParams(sig.TypeParams)
 }
 
-func (c *Checker) checkLet(decl *ast.LetDecl, mutable bool) {
-	expectedType := typeInfer
-	if decl.Type != nil {
-		expectedType = c.checkTypeExpr(decl.Type)
+// checkInitializer checks the value of a declaration against its type, if it
+// has one, and returns the type of the variable.
+func (c *Checker) checkInitializer(span lexer.Span, declared *ast.TypeExpr, value *ast.Expr) string {
+	declaredType := typeInfer
+	if declared != nil {
+		declaredType = c.checkTypeExpr(declared)
 	}
-	valueType := typeInfer
-	if decl.Value != nil {
-		valueType = c.checkExprExpecting(&decl.Value, expectedType)
+	if *value == nil {
+		return declaredType
 	}
-
-	finalType := expectedType
-	if finalType == typeInfer {
-		finalType = valueType
-	} else if valueType != typeInfer && valueType != typeError {
-		if !c.isAssignable(valueType, finalType) {
-			c.report(decl.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, finalType),
-				fmt.Sprintf("convert the expression to %s or change the variable type to %s", finalType, valueType))
+	valueType := c.checkExprExpecting(value, declaredType)
+	if declaredType == typeInfer {
+		return valueType
+	}
+	if valueType != typeInfer && valueType != typeError {
+		if c.isAssignable(valueType, declaredType) {
+			c.widenIntToFloat(value, valueType, declaredType)
 		} else {
-			c.widenIntToFloat(&decl.Value, valueType, finalType)
+			c.report(span, fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, declaredType),
+				fmt.Sprintf("convert the expression to %s or change the variable type to %s", declaredType, valueType))
 		}
 	}
+	return declaredType
+}
 
+func (c *Checker) checkLet(decl *ast.LetDecl, mutable bool) {
+	finalType := c.checkInitializer(decl.Span(), decl.Type, &decl.Value)
 	if finalType != typeInfer && finalType != typeError {
 		c.updateSymbolType(decl.Name, finalType)
 	}
@@ -766,22 +771,13 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 	case *ast.BindingStmt:
 		c.checkBindingStmt(s)
 	case *ast.ShortVarDeclStmt:
-		declaredType := c.checkTypeExpr(s.Type)
-		valueType := typeInfer
-		if s.Value != nil {
-			valueType = c.checkExpr(s.Value)
-		}
-		finalType := declaredType
-		if declaredType == typeInfer {
-			finalType = valueType
-		} else if valueType != typeInfer && valueType != typeError && !c.isAssignable(valueType, declaredType) {
-			c.report(s.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, declaredType),
-				fmt.Sprintf("convert the expression to %s or change the variable type to %s", declaredType, valueType))
-		}
+		finalType := c.checkInitializer(s.Span(), s.Type, &s.Value)
 		c.declare(s.Name, finalType, true, s.Span())
 		c.checkStorable(s.Span(), finalType, true)
 	case *ast.AssignmentStmt:
-		c.checkAssignmentExpr(&ast.AssignmentExpr{SpanInfo: s.SpanInfo, Left: s.Left, Right: s.Right})
+		assign := &ast.AssignmentExpr{SpanInfo: s.SpanInfo, Left: s.Left, Right: s.Right}
+		c.checkAssignmentExpr(assign)
+		s.Right = assign.Right // it may have been converted
 	case *ast.IncrementStmt:
 		targetType := c.checkExpr(s.Target)
 		if !isNumeric(targetType) && !isPointerType(targetType) {
@@ -876,23 +872,7 @@ func (c *Checker) checkTypeAliasDecl(decl *ast.TypeAliasDecl) {
 }
 
 func (c *Checker) checkBindingStmt(stmt *ast.BindingStmt) {
-	declaredType := typeInfer
-	if stmt.Type != nil {
-		declaredType = c.checkTypeExpr(stmt.Type)
-	}
-	valueType := typeInfer
-	if stmt.Value != nil {
-		valueType = c.checkExprExpecting(&stmt.Value, declaredType)
-	}
-	finalType := declaredType
-	if declaredType == typeInfer {
-		finalType = valueType
-	} else if valueType != typeInfer && valueType != typeError && !c.isAssignable(valueType, declaredType) {
-		c.report(stmt.Span(), fmt.Sprintf("type mismatch: cannot assign %s to %s", valueType, declaredType),
-			fmt.Sprintf("convert the expression to %s or change the variable type to %s", declaredType, valueType))
-	} else {
-		c.widenIntToFloat(&stmt.Value, valueType, declaredType)
-	}
+	finalType := c.checkInitializer(stmt.Span(), stmt.Type, &stmt.Value)
 	c.declare(stmt.Name, finalType, stmt.Mutable, stmt.Span())
 	c.checkStorable(stmt.Span(), finalType, stmt.Mutable)
 }
