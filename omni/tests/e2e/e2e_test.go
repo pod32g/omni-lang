@@ -11,6 +11,27 @@ import (
 	"testing"
 )
 
+// The binaries under test, built from this source tree by TestMain: bin/omnic
+// and bin/omnir may be older. They sit in bin/ because they find std/ and
+// runtime/ next to the directory they are in.
+const (
+	omnicBin = "../../bin/omnic-e2e"
+	omnirBin = "../../bin/omnir-e2e"
+)
+
+func TestMain(m *testing.M) {
+	code := 1
+	defer func() { os.Exit(code) }()
+	for bin, pkg := range map[string]string{omnicBin: "../../cmd/omnic", omnirBin: "../../cmd/omnir"} {
+		defer os.Remove(bin)
+		if out, err := exec.Command("go", "build", "-o", bin, pkg).CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "go build %s: %v\n%s", pkg, err, out)
+			return
+		}
+	}
+	code = m.Run()
+}
+
 func TestHelloWorld(t *testing.T) {
 	testFile := "hello_world.omni"
 
@@ -122,14 +143,14 @@ func runVM(testFile string) (progResult, error) {
 	if _, err := os.Stat(absTestFile); os.IsNotExist(err) {
 		return progResult{}, fmt.Errorf("test file does not exist: %s", absTestFile)
 	}
-	cmd := exec.Command("../../bin/omnir", absTestFile)
+	cmd := exec.Command(omnirBin, absTestFile)
 	cmd.Dir = "."
 	cmd.Env = append(os.Environ(), libEnv...)
 	return runProg(cmd)
 }
 
 func runCBackend(testFile string) (progResult, error) {
-	compileCmd := exec.Command("../../bin/omnic", "-backend", "c", "-emit", "exe", testFile)
+	compileCmd := exec.Command(omnicBin, "-backend", "c", "-emit", "exe", testFile)
 	compileCmd.Dir = "."
 	compileCmd.Env = append(os.Environ(), libEnv...)
 	compileCmd.Env = append(compileCmd.Env, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
@@ -189,7 +210,7 @@ func runCompiler(testFile, backend, emit, output string) error {
 	if output != "" {
 		args = append(args, "-o", output)
 	}
-	cmd := exec.Command("../../bin/omnic", args...)
+	cmd := exec.Command(omnicBin, args...)
 	cmd.Dir = "."
 	// Inherit environment variables (including LD_LIBRARY_PATH for Cranelift backend)
 	cmd.Env = os.Environ()

@@ -49,7 +49,7 @@ func runWithTimeout(dir string, timeout time.Duration, name string, args ...stri
 // runOmniVM runs a program with omnir at the given MIR level ("" = default).
 func runOmniVM(t *testing.T, path, level string) (runResult, error) {
 	t.Helper()
-	omnir, _ := filepath.Abs("../../bin/omnir")
+	omnir, _ := filepath.Abs(omnirBin)
 	args := []string{}
 	if level != "" {
 		args = append(args, "-O", level)
@@ -63,7 +63,7 @@ func runOmniVM(t *testing.T, path, level string) (runResult, error) {
 // runOmniC compiles with the C backend at the given level and runs the binary.
 func runOmniC(t *testing.T, path, level string) (runResult, error) {
 	t.Helper()
-	omnic, _ := filepath.Abs("../../bin/omnic")
+	omnic, _ := filepath.Abs(omnicBin)
 	abs, _ := filepath.Abs(path)
 	exe := filepath.Join(t.TempDir(), strings.TrimSuffix(filepath.Base(path), ".omni"))
 	res, err := runWithTimeout(filepath.Dir(abs), 120*time.Second, omnic, "-O", level, abs, "-o", exe)
@@ -82,17 +82,7 @@ func programOutput(stdout string) string {
 	return strings.TrimRight(stdout, "\n")
 }
 
-func requireBinaries(t *testing.T) {
-	t.Helper()
-	for _, b := range []string{"../../bin/omnic", "../../bin/omnir"} {
-		if _, err := os.Stat(b); err != nil {
-			t.Skipf("%s not built", b)
-		}
-	}
-}
-
 func TestMIRRegressions(t *testing.T) {
-	requireBinaries(t)
 	cases := []struct {
 		file   string
 		want   string
@@ -231,7 +221,6 @@ func init() {
 }
 
 func TestMIROptEquivalence(t *testing.T) {
-	requireBinaries(t)
 	if testing.Short() {
 		t.Skip("slow: compiles every program twice")
 	}

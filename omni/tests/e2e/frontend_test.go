@@ -9,7 +9,6 @@ import (
 // literal type arguments, contextual typing of integer literals and string
 // interpolation.
 func TestFrontendRegressions(t *testing.T) {
-	requireBinaries(t)
 	cases := []struct {
 		file   string
 		want   string
