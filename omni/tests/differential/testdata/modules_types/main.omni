@@ -3,6 +3,7 @@
 import std
 import shapes
 import units as u
+import lib.units as far
 
 // The program's own Point, Kind and describe have nothing to do with those of
 // shapes.
@@ -25,5 +26,6 @@ func main():int {
     var ps:array<shapes.Point> = [t["a"], t["b"]]
     ps[0] = q
     std.io.println("${ps[0].x} ${ps[1].y} ${len(t)}")
+    std.io.println("${u.metres(1)} ${far.metres(1)}")
     return 0
 }

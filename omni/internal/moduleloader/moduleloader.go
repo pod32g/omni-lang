@@ -188,9 +188,8 @@ func (ml *ModuleLoader) findModuleFile(importPath []string) (string, error) {
 			}
 		}
 	} else {
-		// For local modules, use the module name directly
-		moduleName := importPath[len(importPath)-1]
-		fileName = moduleName + ".omni"
+		// geometry.shapes -> geometry/shapes.omni
+		fileName = filepath.Join(importPath...) + ".omni"
 	}
 
 	// The directory of the program comes last in searchPaths (AddSearchPath),

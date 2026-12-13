@@ -1,0 +1,2 @@
+// Not the units.omni next to the program.
+func metres(n:int):int { return n * 1000 }
