@@ -1401,7 +1401,8 @@ func execStructInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instruct
 			}
 
 			fieldValue := operandValue(fr, fieldValueOp)
-			structValue[fieldNameOp.Literal] = copyValue(fieldValue.Value)
+			field := fieldNameOp.Literal
+			structValue[field] = store(fr.m.fieldType(inst.Type, field), fieldValue)
 		}
 	} else {
 		// Positional field format: [field1Value, field2Value, ...]
@@ -1459,6 +1460,8 @@ func execMember(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction)
 				}
 			case bool:
 				fieldType = "bool"
+			case charInAny:
+				return load(declared, fieldValue), nil
 			case map[string]interface{}:
 				// A nested struct: a copy (structs are values).
 				fieldType = declared
@@ -1572,7 +1575,7 @@ func execArrayInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instructi
 		elements := make([]interface{}, len(inst.Operands))
 		for i, op := range inst.Operands {
 			val := operandValue(fr, op)
-			elements[i] = copyValue(val.Value)
+			elements[i] = store(elementType, val)
 		}
 		arrayValue = elements
 	}
@@ -1626,7 +1629,7 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 			return Result{}, fmt.Errorf("index: invalid map type %s", target.Type)
 		}
 		if v, exists := mapValue[index.Value]; exists {
-			return Result{Type: valueType, Value: copyValue(v)}, nil
+			return load(valueType, v), nil
 		}
 		if zero, ok := zeroValue(valueType, fr.m.structs); ok {
 			return zero, nil
@@ -1672,7 +1675,7 @@ func execIndex(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) 
 			if elemType == "" {
 				elemType = inst.Type
 			}
-			return Result{Type: elemType, Value: copyValue(arr[indexVal])}, nil
+			return load(elemType, arr[indexVal]), nil
 		default:
 			return Result{}, fmt.Errorf("index: unsupported array type %T", target.Value)
 		}
@@ -1693,7 +1696,8 @@ func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruc
 	value := operandValue(fr, inst.Operands[2])
 
 	if m, ok := target.Value.(map[interface{}]interface{}); ok {
-		m[index.Value] = copyValue(value.Value)
+		_, valueType, _ := types.MapOf(target.Type)
+		m[index.Value] = store(valueType, value)
 		return value, nil
 	}
 	i, err := toInt(index)
@@ -1741,7 +1745,7 @@ func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruc
 	case []interface{}:
 		length = len(arr)
 		if i >= 0 && i < length {
-			arr[i] = copyValue(value.Value)
+			arr[i] = store(arrayElemType(target.Type), value)
 		}
 	default:
 		return Result{}, fmt.Errorf("index.assign: unsupported target type %s (%T)", target.Type, target.Value)
@@ -1756,6 +1760,7 @@ func execIndexAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instruc
 func execMapInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction) (Result, error) {
 	// Create a map from the operands (key-value pairs)
 	mapValue := make(map[interface{}]interface{})
+	_, valueType, _ := types.MapOf(inst.Type)
 
 	// Process operands in pairs (key, value, key, value, ...)
 	for i := 0; i < len(inst.Operands); i += 2 {
@@ -1766,7 +1771,7 @@ func execMapInit(funcs map[string]*mir.Function, fr *frame, inst mir.Instruction
 		key := operandValue(fr, inst.Operands[i])
 		value := operandValue(fr, inst.Operands[i+1])
 
-		mapValue[key.Value] = copyValue(value.Value)
+		mapValue[key.Value] = store(valueType, value)
 	}
 
 	return Result{Type: inst.Type, Value: mapValue}, nil
@@ -4608,6 +4613,43 @@ func copyValue(v interface{}) interface{} {
 	return c
 }
 
+// charInAny is a char in an array, map or struct field whose type is not char
+// but any, a union or a type parameter. These hold values without their types;
+// a char is the only value that would turn into another one (an int) that way.
+type charInAny int
+
+// store returns what a container with elements (or a field) of type slot
+// holds for r.
+func store(slot string, r Result) interface{} {
+	if c, ok := r.Value.(int); ok && r.Type == "char" && slot != "char" {
+		return charInAny(c)
+	}
+	return copyValue(r.Value)
+}
+
+// load returns the value that a container with elements (or a field) of type
+// slot holds as v.
+func load(slot string, v interface{}) Result {
+	if c, ok := v.(charInAny); ok {
+		return Result{Type: "char", Value: int(c)}
+	}
+	return Result{Type: slot, Value: copyValue(v)}
+}
+
+// fieldType returns the declared type of a field of the struct type typ, or
+// "" if it is not known.
+func (m *machine) fieldType(typ, field string) string {
+	base, args, _ := types.Generic(typ)
+	if st := m.structs[base]; st != nil && len(st.TypeParams) == len(args) {
+		for _, f := range st.Fields {
+			if f.Name == field {
+				return types.Substitute(f.Type, st.TypeParams, args)
+			}
+		}
+	}
+	return ""
+}
+
 // copyResult returns r with its struct value (if any) copied.
 func copyResult(r Result) Result {
 	if _, ok := r.Value.(map[string]interface{}); ok {
@@ -4638,7 +4680,8 @@ func execMemberAssign(funcs map[string]*mir.Function, fr *frame, inst mir.Instru
 		return Result{}, fmt.Errorf("member.assign: target is not a struct")
 	}
 	value := operandValue(fr, inst.Operands[2])
-	structValue[inst.Operands[1].Literal] = copyValue(value.Value)
+	field := inst.Operands[1].Literal
+	structValue[field] = store(fr.m.fieldType(target.Type, field), value)
 	return value, nil
 }
 

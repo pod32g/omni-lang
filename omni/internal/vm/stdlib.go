@@ -50,7 +50,7 @@ func init() {
 			v := reflect.ValueOf(a[0].Value)
 			i := num(a[1])
 			checkIndex(i, v.Len())
-			v.Index(i).Set(elemValue(v.Type().Elem(), a[2]))
+			v.Index(i).Set(elemValue(a[0], a[2]))
 			return Result{Type: "void"}
 		},
 
@@ -230,15 +230,16 @@ func elemResult(arrType string, v interface{}) Result {
 	if i := strings.Index(t, "<"); i >= 0 && strings.HasSuffix(t, ">") {
 		t = t[i+1 : len(t)-1]
 	}
-	return Result{Type: t, Value: v}
+	return load(t, v)
 }
 
-// elemValue converts an OmniLang value to a slice element of type t.
-func elemValue(t reflect.Type, r Result) reflect.Value {
+// elemValue converts an OmniLang value to an element of the array arr.
+func elemValue(arr, r Result) reflect.Value {
+	t := reflect.TypeOf(arr.Value).Elem()
 	if r.Value == nil {
 		return reflect.Zero(t)
 	}
-	v := reflect.ValueOf(r.Value)
+	v := reflect.ValueOf(store(arrayElemType(arr.Type), r))
 	if v.Type().AssignableTo(t) {
 		return v
 	}
@@ -256,7 +257,7 @@ func sliceInsert(arr Result, index int, elem Result) Result {
 	}
 	out := reflect.MakeSlice(v.Type(), 0, n+1)
 	out = reflect.AppendSlice(out, v.Slice(0, index))
-	out = reflect.Append(out, elemValue(v.Type().Elem(), elem))
+	out = reflect.Append(out, elemValue(arr, elem))
 	out = reflect.AppendSlice(out, v.Slice(index, n))
 	return Result{Type: arr.Type, Value: out.Interface()}
 }
@@ -302,7 +303,7 @@ func sliceReverse(arr Result) Result {
 
 func sliceFill(arr, elem Result) {
 	v := reflect.ValueOf(arr.Value)
-	e := elemValue(v.Type().Elem(), elem)
+	e := elemValue(arr, elem)
 	for i := 0; i < v.Len(); i++ {
 		v.Index(i).Set(e)
 	}
@@ -322,7 +323,7 @@ func sliceCopy(src, dst Result, count int) {
 
 func sliceIndexOf(arr, elem Result) int {
 	v := reflect.ValueOf(arr.Value)
-	e := elemValue(v.Type().Elem(), elem).Interface()
+	e := elemValue(arr, elem).Interface()
 	for i := 0; i < v.Len(); i++ {
 		item := v.Index(i).Interface()
 		if reflect.TypeOf(item).Comparable() {
