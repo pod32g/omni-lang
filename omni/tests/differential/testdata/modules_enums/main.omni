@@ -1,0 +1,18 @@
+import shapes as s
+import std
+func main():int {
+    let k:s.Kind = s.Kind.Large
+    std.io.println(s.name(k))
+    if s.kind(20) == s.Kind.Large { std.io.println("large") }
+    let m:map<s.Kind, int> = {s.Kind.Small: 1, s.Kind.Large: 2}
+    std.io.println(m[s.Kind.Large])
+    let b = s.Box<int>{value: 4, tag: "t"}
+    std.io.println(b.value)
+    let g:s.Grid = [[1, 2], [3]]
+    std.io.println(g[0][1])
+    let small = s.Kind.Small
+    std.io.println("${small} ${s.Kind.Large}")
+    let ks:array<s.Kind> = [s.Kind.Large, small]
+    for q in ks { std.io.println(q) }
+    return 0
+}

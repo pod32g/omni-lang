@@ -1,6 +1,7 @@
 package checker
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,7 +16,11 @@ func TestRules(t *testing.T) {
 struct P { n:int }
 enum E { A B }
 func id<T>(x:T):T { return x }
+struct Index<K> { m:map<K,int> }
+type Table<K> = map<K,int>
 func give(x:any) { }
+func make<T>():array<T> { return [] }
+func index<K>(k:K):map<K,int> { return {} }
 func n():int { return 1 }
 func main():int {
     let p = P{n: 1}
@@ -47,6 +52,12 @@ func main():int {
 		{"let a:map<float,int> = {}", "float cannot be a map key", ""},
 		{"for a:long = 0; a < (long)2; a++ { }", "", ""},
 		{"for a:int = 0.5; a < 2; a++ { }", "cannot assign float to int", ""},
+		// Type arguments.
+		{`let a = Index<string>{m: {"k": 1}}`, "", ""},
+		{"let a = Index<float>{m: {1.5: 1}}", "float cannot be a map key", ""},
+		{"let a:Table<float> = {}", "float cannot be a map key", ""},
+		{"index(1.5)", "float cannot be a map key", "the generic function index"},
+		{"let a:array<int> = make()", "cannot infer the type parameter T of make", "the generic function make"},
 		// What only the VM can do. An any that never changes is its value.
 		{"let a:any = 1", "", ""},
 		{"id(1)", "", "the generic function id is not supported by the C backend"},
@@ -54,6 +65,7 @@ func main():int {
 		{"var a:int | string = 1", "", "is not supported by the C backend"},
 		{"give(1)", "", "is not supported by the C backend"},
 	}
+	line := fmt.Sprintf("t.omni:%d:", strings.Count(prelude, "\n")+1)
 	for _, tc := range cases {
 		src := prelude + tc.src + "\n    return 0\n}\n"
 		for _, target := range []Target{{}, {C: true}} {
@@ -70,8 +82,8 @@ func main():int {
 			switch {
 			case want == "" && err != nil:
 				t.Errorf("%s (C: %v): %v", tc.src, target.C, err)
-			case want != "" && (err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "t.omni:11:")):
-				t.Errorf("%s (C: %v): want %q on line 11, got %v", tc.src, target.C, want, err)
+			case want != "" && (err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), line)):
+				t.Errorf("%s (C: %v): want %q at %s, got %v", tc.src, target.C, want, line, err)
 			}
 		}
 	}

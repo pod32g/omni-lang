@@ -1,0 +1,16 @@
+enum Kind {
+    Small
+    Large
+}
+struct Box<T> {
+    value:T
+    tag:string
+}
+struct P {
+    x:int
+    y:int
+}
+type Grid = array<array<int>>
+func area(p:P):int { return p.x * p.y }
+func kind(n:int):Kind { if n > 10 { return Kind.Large } return Kind.Small }
+func name(k:Kind):string { return "kind ${k}" }

@@ -1,0 +1,19 @@
+// error(c): the generic function swap is not supported by the C backend
+// Type arguments replace type parameters all at once: in Pair<B, A> the first
+// field has type B, also when A is B in the same instance.
+import std
+struct Pair<A, B> {
+    a:A
+    b:B
+}
+func swap<A, B>(p:Pair<A, B>):Pair<B, A> {
+    return Pair<B, A>{a: p.b, b: p.a}
+}
+func first<A, B>(p:Pair<B, A>):B { return p.a }
+func main():int {
+    let p = swap(Pair<int, string>{a: 1, b: "x"})
+    std.io.println(p.a + "!")
+    std.io.println(p.b + 1)
+    std.io.println(first(p) + "?")
+    return 0
+}

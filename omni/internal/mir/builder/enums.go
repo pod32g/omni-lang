@@ -81,21 +81,14 @@ func (mb *moduleBuilder) resolveType(t string) string {
 	return mb.resolve(base) + t[len(base):]
 }
 
-// enumMember resolves `E.Member` for a declared enum E that is not shadowed
-// by a local variable.
+// enumMember resolves `E.Member` for an enum E, or `m.E.Member` for one of an
+// imported module m, unless a variable shadows the name.
 func (fb *functionBuilder) enumMember(e *ast.MemberExpr) (int, bool) {
-	ident, ok := e.Target.(*ast.IdentifierExpr)
+	name, ok := fb.moduleName(e.Target)
 	if !ok {
 		return 0, false
 	}
-	members, isEnum := fb.mb.enums[fb.mb.resolve(ident.Name)]
-	if !isEnum {
-		return 0, false
-	}
-	if _, shadowed := fb.env[ident.Name]; shadowed {
-		return 0, false
-	}
-	ordinal, ok := members[e.Member]
+	ordinal, ok := fb.mb.enums[fb.mb.resolve(name)][e.Member]
 	return ordinal, ok
 }
 

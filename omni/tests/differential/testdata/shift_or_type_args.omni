@@ -1,0 +1,16 @@
+// A >> closes two type argument lists where a type ends, and is a shift elsewhere.
+import std
+type Grid = array<array<int>>
+func pick(a:bool, b:int):int { if a { return b } return 0 - b }
+func main():int {
+    let a = 1
+    let b = 8
+    std.io.println(a < b >> 1)
+    std.io.println(pick(a < b, b >> 2))
+    let x = [a < b >> 2, b > a << 1]
+    std.io.println(x[0])
+    std.io.println("${a < b >> 3}")
+    let g:Grid = [[b >> 1]]
+    std.io.println(g[0][0] >> 1)
+    return 0
+}

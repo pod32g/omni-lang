@@ -1615,24 +1615,19 @@ func (fb *functionBuilder) emitUnary(expr *ast.UnaryExpr) (mirValue, error) {
 // qualifiedCallee returns the name of the module function a callee such as
 // math_utils.add refers to. ok is false for a field of a variable.
 func (fb *functionBuilder) qualifiedCallee(callee ast.Expr) (name string, ok bool) {
-	member, isMember := callee.(*ast.MemberExpr)
-	if !isMember {
+	if _, isMember := callee.(*ast.MemberExpr); !isMember {
 		return "", false
 	}
-	var path func(e ast.Expr) (string, bool)
-	path = func(e ast.Expr) (string, bool) {
-		switch x := e.(type) {
-		case *ast.IdentifierExpr:
-			_, isVar := fb.env[x.Name]
-			_, isGlobal := fb.mb.globals[x.Name]
-			return x.Name, !isVar && !isGlobal
-		case *ast.MemberExpr:
-			prefix, ok := path(x.Target)
-			return prefix + "." + x.Member, ok
-		}
-		return "", false
-	}
-	return path(member)
+	return fb.moduleName(callee)
+}
+
+// moduleName returns the name of a declaration that e spells; ok is false if e
+// refers to a variable or is any other expression.
+func (fb *functionBuilder) moduleName(e ast.Expr) (name string, ok bool) {
+	name, root, ok := ast.DottedName(e)
+	_, isVar := fb.env[root]
+	_, isGlobal := fb.mb.globals[root]
+	return name, ok && !isVar && !isGlobal
 }
 
 func (fb *functionBuilder) emitCall(expr *ast.CallExpr) (mirValue, error) {

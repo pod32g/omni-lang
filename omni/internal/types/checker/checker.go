@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -439,10 +440,7 @@ func (c *Checker) checkStructSize(decl *ast.StructDecl) {
 	var visit func(t string, stored bool, depth int)
 	visitFields := func(t string, stored bool, depth int) {
 		base, args, _ := types.Generic(t)
-		params := make([]string, len(c.structTypeParams[base]))
-		for i, p := range c.structTypeParams[base] {
-			params[i] = p.Name
-		}
+		params := c.typeParamNames(base)
 		fields := c.structFields[base]
 		names := make([]string, 0, len(fields))
 		for name := range fields {
@@ -527,10 +525,7 @@ func (c *Checker) expandAliases(t string) string {
 			return t
 		}
 		found = true
-		names := make([]string, len(params))
-		for i, p := range params {
-			names[i] = p.Name
-		}
+		names := c.typeParamNames(base)
 		depth++
 		defer func() { depth-- }()
 		return types.Rewrite(types.Substitute(underlying, names, args), rewrite)
@@ -1449,28 +1444,28 @@ func (c *Checker) checkStringLiteral(span lexer.Span, lit string) {
 	}
 }
 
-// enumMemberRef resolves `E.Member` for an enum E declared in the module (and
-// not shadowed by a variable), reporting unknown members. It returns the
-// enum type and true when e names an enum.
+// enumMemberRef resolves `E.Member` for an enum E declared in the module or,
+// as `m.E`, in an imported one (and not shadowed by a variable), reporting
+// unknown members. It returns the enum type and true when e names an enum.
 func (c *Checker) enumMemberRef(e *ast.MemberExpr) (string, bool) {
-	ident, ok := e.Target.(*ast.IdentifierExpr)
+	name, root, ok := ast.DottedName(e.Target)
 	if !ok {
 		return "", false
 	}
-	members, isEnum := c.enums[ident.Name]
+	members, isEnum := c.enums[name]
 	if !isEnum {
 		return "", false
 	}
-	if _, shadowed := c.lookupSymbol(ident.Name); shadowed {
+	if sym, shadowed := c.lookupSymbol(root); shadowed && sym.Type != "module" {
 		return "", false
 	}
 	for _, m := range members {
 		if m == e.Member {
-			return ident.Name, true
+			return name, true
 		}
 	}
-	c.report(e.Span(), fmt.Sprintf("enum %s has no member %q", ident.Name, e.Member),
-		fmt.Sprintf("members of %s: %s", ident.Name, strings.Join(members, ", ")))
+	c.report(e.Span(), fmt.Sprintf("enum %s has no member %q", name, e.Member),
+		fmt.Sprintf("members of %s: %s", name, strings.Join(members, ", ")))
 	return typeError, true
 }
 
@@ -1838,7 +1833,16 @@ func (c *Checker) checkGenericFunctionCall(expr *ast.CallExpr, sig FunctionSigna
 			}
 		}
 	}
-	return types.Substitute(sig.Return, names, concrete)
+	for _, param := range sig.TypeParams {
+		if !slices.Contains(names, param.Name) && c.mentionsTypeParam(sig.Return, []ast.TypeParam{param}) {
+			c.report(expr.Span(), fmt.Sprintf("cannot infer the type parameter %s of %s from its arguments", param.Name, funcName),
+				fmt.Sprintf("pass an argument whose type contains %s", param.Name))
+			return typeError
+		}
+	}
+	result := types.Substitute(sig.Return, names, concrete)
+	c.checkMapKeys(expr.Span(), result)
+	return result
 }
 
 // mentionsTypeParam reports whether one of params occurs in t.
@@ -2085,20 +2089,14 @@ func (c *Checker) checkTypeExpr(t *ast.TypeExpr) string {
 	// For generic aliases, substitute type arguments
 	if underlyingType, isAlias := c.typeAliases[t.Name]; isAlias {
 		// Check if this is a generic alias with type arguments
-		if len(t.Args) > 0 {
-			// Get type parameters for this alias
-			if typeParams, hasParams := c.structTypeParams[t.Name]; hasParams {
-				// Substitute type parameters in the underlying type
-				substituted := underlyingType
-				for i, param := range typeParams {
-					if i < len(t.Args) {
-						argType := c.checkTypeExpr(t.Args[i])
-						// Substitute the type parameter with the actual argument
-						substituted = c.substituteTypeParam(substituted, param.Name, argType)
-					}
-				}
-				return substituted
+		if names := c.typeParamNames(t.Name); len(t.Args) > 0 && len(names) > 0 {
+			args := make([]string, len(t.Args))
+			for i, arg := range t.Args {
+				args[i] = c.checkTypeExpr(arg)
 			}
+			instance := types.Substitute(underlyingType, names, args)
+			c.checkMapKeys(t.Span(), instance)
+			return instance
 		}
 		// Non-generic alias or alias without arguments - return as-is
 		// Don't check the underlying type here - it's already been validated
@@ -2212,51 +2210,6 @@ func (c *Checker) checkLambdaWithTypes(e *ast.LambdaExpr, paramTypes []string) s
 	return e.FuncType
 }
 
-// substituteTypeParam replaces type parameters in type strings with boundary awareness.
-// This prevents substring replacement bugs (e.g., "T" in "Matrix" becoming "Main<int>rix").
-// It only replaces type parameters that appear as standalone identifiers, not substrings.
-func (c *Checker) substituteTypeParam(typeStr, typeParam, concreteType string) string {
-	// Type parameters can appear in several contexts:
-	// 1. Standalone: "T" -> "int"
-	// 2. In generics: "array<T>" -> "array<int>"
-	// 3. In unions: "T | string" -> "int | string"
-	// 4. In function types: "(T) -> T" -> "(int) -> int"
-	// We need to replace only when the type parameter is a complete identifier,
-	// not when it's part of another identifier.
-
-	// Simple approach: replace only when preceded/followed by non-identifier characters
-	// or at start/end of string. This handles most cases correctly.
-	result := typeStr
-	paramLen := len(typeParam)
-
-	// Find all occurrences and check boundaries
-	for i := 0; i <= len(result)-paramLen; {
-		pos := strings.Index(result[i:], typeParam)
-		if pos == -1 {
-			break
-		}
-		actualPos := i + pos
-
-		// Check if this is a standalone identifier
-		// It should be preceded by a non-identifier char (or start) and followed by a non-identifier char (or end)
-		isStart := actualPos == 0
-		isEnd := actualPos+paramLen == len(result)
-		prevOK := isStart || !isIdentifierChar(rune(result[actualPos-1]))
-		nextOK := isEnd || !isIdentifierChar(rune(result[actualPos+paramLen]))
-
-		if prevOK && nextOK {
-			// This is a standalone type parameter, replace it
-			result = result[:actualPos] + concreteType + result[actualPos+paramLen:]
-			i = actualPos + len(concreteType)
-		} else {
-			// Skip this occurrence, continue searching
-			i = actualPos + 1
-		}
-	}
-
-	return result
-}
-
 // isIdentifierChar checks if a rune is part of an identifier (letter, digit, underscore)
 func isIdentifierChar(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
@@ -2338,15 +2291,11 @@ func (c *Checker) applyStructTypeArguments(structName string, baseFields map[str
 			fmt.Sprintf("provide %d type argument(s) matching the struct definition", len(typeParams)))
 	}
 
-	for i, param := range typeParams {
-		if i >= len(typeArgs) {
-			break
-		}
-		for fieldName, fieldType := range resolved {
-			resolved[fieldName] = c.substituteTypeParam(fieldType, param.Name, typeArgs[i])
-		}
+	names := c.typeParamNames(structName)
+	for fieldName, fieldType := range resolved {
+		resolved[fieldName] = types.Substitute(fieldType, names, typeArgs)
+		c.checkMapKeys(span, resolved[fieldName])
 	}
-
 	return resolved
 }
 
@@ -2404,6 +2353,27 @@ func (c *Checker) checkMapKey(span lexer.Span, keyType string) {
 		return
 	}
 	c.report(span, fmt.Sprintf("%s cannot be a map key", keyType), "use a string, int, long, byte, char, bool or enum key")
+}
+
+// checkMapKeys is checkMapKey for every map type in t, which type arguments
+// may have completed.
+func (c *Checker) checkMapKeys(span lexer.Span, t string) {
+	types.Rewrite(t, func(t string) string {
+		if key, _, ok := types.MapOf(t); ok {
+			c.checkMapKey(span, key)
+		}
+		return t
+	})
+}
+
+// typeParamNames returns the names of the type parameters of a generic struct
+// or alias.
+func (c *Checker) typeParamNames(name string) []string {
+	names := make([]string, len(c.structTypeParams[name]))
+	for i, p := range c.structTypeParams[name] {
+		names[i] = p.Name
+	}
+	return names
 }
 
 func mapTypes(typ string) (string, string, bool) {
