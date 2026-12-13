@@ -1,5 +1,5 @@
-tests/goldens/types/unknown_type_09.omni:1:1: error: type mismatch: cannot assign int to Mystery9
+tests/goldens/types/unknown_type_09.omni:1:12: error: unknown type "Mystery9"
      1 | let value9:Mystery9 = 1
-       | ^^^^^^^^^^^^^^^^^^^^^^^
+       |            ^^^^^^^^
      2 | 
-  hint: convert the expression to Mystery9 or change the variable type to int
+  hint: import or declare the type before use

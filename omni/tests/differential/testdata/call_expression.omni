@@ -1,0 +1,28 @@
+// Any expression of function type can be called; the callee is evaluated once,
+// before the arguments.
+import std
+struct H { name:string f:(int) -> int }
+struct O { h:H }
+func inc(n:int):int { return n + 1 }
+func dbl(n:int):int { return n * 2 }
+func pick(b:bool):(int) -> int {
+    if b { return inc }
+    return dbl
+}
+func twice(f:(int) -> int):(int) -> int { return f }
+var count:int = 0
+func next():int {
+    count = count + 1
+    return count
+}
+func main():int {
+    let h = H{name: "h", f: dbl}
+    let o = O{h: h}
+    let fs = [inc, dbl]
+    let ops:map<string,(int) -> int> = {"inc": inc}
+    std.io.println("${h.f(4)} ${o.h.f(5)} ${fs[1](6)} ${ops["inc"](7)} ${pick(true)(8)} ${twice(dbl)(9)}")
+    // The callee is evaluated once, before the arguments.
+    let hs = [h, H{name: "i", f: inc}]
+    std.io.println("${hs[next()].f(next())} ${count}")
+    return 0
+}

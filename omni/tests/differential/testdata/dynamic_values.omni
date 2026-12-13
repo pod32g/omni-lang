@@ -1,0 +1,25 @@
+// error(c): storing values of type array<any> is not supported by the C backend
+// Values of type any and of union types keep their own type, wherever they are
+// stored.
+import std
+struct S { a:any }
+func f(a:any) { std.io.println("param " + a) }
+func g():any { return 'R' }
+func main():int {
+    f('P')
+    let r = g()
+    std.io.println("ret " + r)
+    var v:any = 1
+    v = 'V'
+    std.io.println("var " + v)
+    let s = S{a: 'F'}
+    std.io.println("field " + s.a)
+    let xs:array<any> = ['A', 2]
+    std.io.println("elem " + xs[0])
+    for x in xs { std.io.println("for " + x) }
+    let m:map<string,any> = {"k": 'M'}
+    std.io.println("map " + m["k"])
+    let u:array<int|char> = ['U']
+    std.io.println("union " + u[0])
+    return 0
+}

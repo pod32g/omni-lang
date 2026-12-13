@@ -243,13 +243,13 @@ func group_use(group:RouteGroup, middleware:Middleware) {
 func context_param(ctx:Context, name:string):string {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return std.collections.get(ctx.params, name)
+    return ctx.params[name]
 }
 
 // context_query gets a query parameter value
 // [IMPLEMENTED] Implemented in runtime
 func context_query(ctx:Context, name:string):string {
-    return std.collections.get(ctx.query, name)
+    return ctx.query[name]
 }
 
 // context_query_all gets all query parameters
@@ -259,12 +259,13 @@ func context_query_all(ctx:Context):map<string, string> {
 
 // context_header gets a request header value
 func context_header(ctx:Context, name:string):string {
-    return std.collections.get(ctx.request.headers, name)
+    return ctx.request.headers[name]
 }
 
 // context_set_header sets a response header
 func context_set_header(ctx:Context, name:string, value:string) {
-    std.collections.set(ctx.response.headers, name, value)
+    let headers:map<string, string> = ctx.response.headers
+    headers[name] = value
 }
 
 // context_status sets the response status code
@@ -410,7 +411,7 @@ func server_use_after(server:Server, middleware:Middleware) {
 
 // middleware_logger logs requests
 func middleware_logger(ctx:Context):Context {
-    std.io.println("[" + std.time.now_string() + "] " + ctx.request.method + " " + ctx.request.url)
+    std.io.println("[" + std.time.time_to_string(std.time.now()) + "] " + ctx.request.method + " " + ctx.request.url)
     return ctx
 }
 

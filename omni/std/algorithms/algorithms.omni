@@ -1,5 +1,9 @@
 // std.algorithms - Common algorithms for OmniLang
 
+import std.array
+import std.math
+import std.string
+
 // ============================================================================
 // Sorting Algorithms
 // ============================================================================
@@ -102,7 +106,7 @@ func binary_search(arr:array<int>, target:int):int {
 // Array Manipulation Algorithms
 // ============================================================================
 
-// reverse reverses an array in place
+// reverse returns a copy of an array in the opposite order
 // @unimplemented(c): generic OmniLang std functions are not compiled to C yet
 func reverse<T>(arr:array<T>):array<T> {
     let len:int = std.array.length(arr)
@@ -110,14 +114,14 @@ func reverse<T>(arr:array<T>):array<T> {
         return arr
     }
 
-    var result:array<T> = arr
+    let result:array<T> = std.array.slice(arr, 0, len)
     var i:int = 0
     var j:int = len - 1
 
     while i < j {
-        let temp:T = std.array.get(result, i)
-        result = std.array.set(result, i, std.array.get(result, j))
-        result = std.array.set(result, j, temp)
+        let temp:T = result[i]
+        result[i] = result[j]
+        result[j] = temp
         i = i + 1
         j = j - 1
     }
@@ -143,43 +147,21 @@ func rotate<T>(arr:array<T>, k:int):array<T> {
         return arr
     }
 
-    // Create result array
-    var result:array<T> = arr
+    let result:array<T> = std.array.slice(arr, 0, len)
     var i:int = 0
     while i < len {
         let new_index:int = (i + normalized_k) % len
-        result = std.array.set(result, new_index, std.array.get(arr, i))
+        result[new_index] = arr[i]
         i = i + 1
     }
 
     return result
 }
 
-// shuffle shuffles an array using Fisher-Yates algorithm
-// @unimplemented(c): generic OmniLang std functions are not compiled to C yet
+// shuffle returns a copy of an array in random order
+// @unimplemented: std has no random number generator yet
 func shuffle<T>(arr:array<T>):array<T> {
-    let len:int = std.array.length(arr)
-    if len <= 1 {
-        return arr
-    }
-
-    var result:array<T> = arr
-    var i:int = len - 1
-
-    while i > 0 {
-        // Generate random index between 0 and i (inclusive)
-        // For now, we'll use a simple pseudo-random approach
-        let j:int = i % (i + 1) // This is a placeholder - real implementation would use proper RNG
-
-        // Swap elements
-        let temp:T = std.array.get(result, i)
-        result = std.array.set(result, i, std.array.get(result, j))
-        result = std.array.set(result, j, temp)
-
-        i = i - 1
-    }
-
-    return result
+    return arr
 }
 
 // ============================================================================

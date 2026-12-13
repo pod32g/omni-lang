@@ -76,7 +76,7 @@ func _fixed(v:float, precision:int):string {
     let scaled:float = x * scale + 0.5
     if scaled >= 9.0e18 {
         // Out of the exact integer range: fall back to the default format.
-        return std.float_to_string(v)
+        return "${v}"
     }
     let n:long = (long)scaled
     let unit:long = (long)scale

@@ -29,7 +29,7 @@ func Analyze(path, src string) (err error) {
 	if err := processCoreImports(mod, importsCore(mod)); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	if err := MergeImportedModules(mod, filepath.Dir(path), false, "c"); err != nil {
+	if err := MergeImportedModules(mod, filepath.Dir(path), false, "vm"); err != nil {
 		return err
 	}
 	if err := checker.Check(path, src, mod); err != nil {
@@ -40,13 +40,7 @@ func Analyze(path, src string) (err error) {
 }
 
 func importsCore(mod *ast.Module) bool {
-	imports := append([]*ast.ImportDecl{}, mod.Imports...)
-	for _, d := range mod.Decls {
-		if imp, ok := d.(*ast.ImportDecl); ok {
-			imports = append(imports, imp)
-		}
-	}
-	for _, imp := range imports {
+	for _, imp := range importsOf(mod) {
 		if len(imp.Path) > 0 && imp.Path[0] == "core" {
 			return true
 		}

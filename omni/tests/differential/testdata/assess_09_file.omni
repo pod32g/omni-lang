@@ -1,0 +1,21 @@
+import std
+
+func parse(line:string):int {
+    try {
+        return std.string_to_int(line)
+    } catch (e) {
+        return -1
+    }
+}
+
+func main():int {
+    let ok = std.os.write_file("assess_09_file.tmp", "10\n20\n30")
+    let body = std.os.read_file("assess_09_file.tmp")
+    var sum = 0
+    for l in std.string.split(body, "\n") {
+        sum = sum + std.string_to_int(l)
+    }
+    std.io.println("sum=" + sum)
+    std.os.remove("assess_09_file.tmp")
+    return 0
+}

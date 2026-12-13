@@ -2051,11 +2051,7 @@ func TestCGenerator(t *testing.T) {
 	t.Run("GenerateInstructionArrayIndexingParameter", func(t *testing.T) {
 		generator := NewCGenerator(module)
 
-		// Create array without known length (simulating parameter array)
-		generator.generateInstruction(&mir.Instruction{
-			ID: 1, Op: "const", Type: "array<int>",
-			Operands: []mir.Operand{{Kind: mir.OperandLiteral, Literal: "NULL", Type: "array<int>"}},
-		})
+		// A parameter: no instruction defines value 1.
 		generator.valueTypes[1] = "array<int>"
 		// Arrays carry their own length (omni_slice_t)
 

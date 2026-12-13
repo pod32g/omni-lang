@@ -5,6 +5,7 @@ import (
 
 	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/testutil/fuzzseeds"
+	"github.com/omni-lang/omni/internal/types/checker"
 )
 
 // stripImports removes all imports so the frontend fuzzer never touches the
@@ -35,6 +36,6 @@ func FuzzFrontend(f *testing.F) {
 		if len(input) > 32<<10 {
 			t.Skip("input too long")
 		}
-		_, _ = runFrontend("fuzz.omni", input, stripImports)
+		_, _ = runFrontend("fuzz.omni", input, checker.Target{}, stripImports)
 	})
 }

@@ -1,0 +1,11 @@
+import std
+
+func main():int {
+    var m:map<int,float> = {}
+    m[1] = 1.5
+    var f:map<string,bool> = {}
+    f["x"] = true
+    std.io.println(m[1])
+    std.io.println(f["x"])
+    return 0
+}

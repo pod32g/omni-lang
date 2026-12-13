@@ -338,7 +338,7 @@ func mean(values:array<int>):float {
         i = i + 1
     }
 
-    return sum / len(values)
+    return (float)sum / (float)len(values)
 }
 
 // median returns the median of an array of integers
@@ -352,9 +352,9 @@ func median(values:array<int>):float {
 
     let len_val:int = len(values)
     if len_val % 2 == 1 {
-        return values[len_val / 2]
+        return (float)values[len_val / 2]
     } else {
-        return (values[len_val / 2 - 1] + values[len_val / 2]) / 2.0
+        return ((float)values[len_val / 2 - 1] + (float)values[len_val / 2]) / 2.0
     }
 }
 

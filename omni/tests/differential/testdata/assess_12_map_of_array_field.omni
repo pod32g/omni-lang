@@ -1,0 +1,13 @@
+import std
+
+struct Graph { edges:map<int,array<int>> }
+
+func main():int {
+    var e:map<int,array<int>> = {}
+    e[1] = [2, 3]
+    var g = Graph{edges: e}
+    var seen = 0
+    for n in g.edges[1] { seen = seen + n }
+    std.io.println(seen)
+    return 0
+}

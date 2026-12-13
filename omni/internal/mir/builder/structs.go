@@ -11,23 +11,17 @@ import (
 
 // resolveStruct finds the declaration of a struct type as written in the
 // current function. Struct declarations merged from imported modules are
-// registered under qualified names (std.time.Duration), while code inside
-// that module refers to them unqualified (Duration), so the lookup tries, in
-// order: the name itself, the name qualified with the function's module
-// prefix, and the unique declared struct whose last segment matches. Generic
-// instances (Box<int>) resolve to their declaration (Box).
+// registered under qualified names (std.time.Duration). Other code may use a
+// name that is unique without its module, so the lookup tries, in order: the
+// name as resolve sees it, and the unique declared struct whose last segment
+// matches. Generic instances (Box<int>) resolve to their declaration (Box).
 func (fb *functionBuilder) resolveStruct(typ string) (mir.Struct, bool) {
 	base := typ
 	if i := strings.Index(typ, "<"); i > 0 {
 		base = typ[:i]
 	}
-	if def, ok := fb.mb.structDefs[base]; ok {
+	if def, ok := fb.mb.structDefs[fb.mb.resolve(base)]; ok {
 		return def, true
-	}
-	if fb.modulePrefix != "" {
-		if def, ok := fb.mb.structDefs[fb.modulePrefix+"."+base]; ok {
-			return def, true
-		}
 	}
 	if base == "" || strings.ContainsAny(base, " ()") {
 		return mir.Struct{}, false

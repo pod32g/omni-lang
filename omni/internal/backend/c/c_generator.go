@@ -427,288 +427,12 @@ func (g *CGenerator) generateFunction(fn *mir.Function) error {
 		varName := allVariables[id]
 		// Skip parameters (they're already declared)
 		if _, isParam := g.variables[id]; !isParam {
-			// Determine the type based on the instruction that produces this value
-			var varType string
-			// Use the instruction map for O(1) lookup instead of scanning all instructions
-			if inst, found := instructionMap[id]; found {
-				// Special case for read_line() - always returns string
-				if inst.Op == "call" || inst.Op == "call.string" {
-					if len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-						funcName := inst.Operands[0].Literal
-						if funcName == "std.io.read_line" || funcName == "io.read_line" {
-							varType = "const char*"
-						} else if funcName == "std.string.char_at" || funcName == "string.char_at" {
-							varType = "int32_t"
-						}
-					}
-				}
-				// Special case for await - determine type from inst.Type or operand's Promise type
-				if inst.Op == "await" {
-					// First check inst.Type (should be the unwrapped type)
-					if inst.Type == "string" {
-						varType = "const char*"
-					} else if inst.Type == "int" {
-						varType = "int32_t"
-					} else if inst.Type == "bool" {
-						varType = "int32_t"
-					} else if inst.Type == "float" || inst.Type == "double" {
-						varType = "double"
-					} else if strings.HasPrefix(inst.Type, "Promise<") {
-						// If type is still Promise, extract inner type
-						innerType := inst.Type[8 : len(inst.Type)-1]
-						if innerType == "string" {
-							varType = "const char*"
-						} else if innerType == "int" {
-							varType = "int32_t"
-						} else if innerType == "bool" {
-							varType = "int32_t"
-						} else if innerType == "float" || innerType == "double" {
-							varType = "double"
-						} else {
-							varType = "int32_t" // Default fallback
-						}
-					} else if len(inst.Operands) > 0 {
-						// Try to infer from the operand's Promise type
-						if inst.Operands[0].Kind == mir.OperandValue {
-							operandID := inst.Operands[0].Value
-							if operandInst, found := instructionMap[operandID]; found {
-								if strings.HasPrefix(operandInst.Type, "Promise<") {
-									innerType := operandInst.Type[8 : len(operandInst.Type)-1]
-									if innerType == "string" {
-										varType = "const char*"
-									} else if innerType == "int" {
-										varType = "int32_t"
-									} else if innerType == "bool" {
-										varType = "int32_t"
-									} else if innerType == "float" || innerType == "double" {
-										varType = "double"
-									} else {
-										varType = "int32_t"
-									}
-								} else if operandInst.Type != "" && operandInst.Type != inferTypePlaceholder {
-									// Operand type might be the unwrapped type already
-									varType = g.mapType(operandInst.Type)
-								}
-							}
-						}
-						// Also check operand's Type field
-						if varType == "" && inst.Operands[0].Type != "" && inst.Operands[0].Type != inferTypePlaceholder {
-							if strings.HasPrefix(inst.Operands[0].Type, "Promise<") {
-								innerType := inst.Operands[0].Type[8 : len(inst.Operands[0].Type)-1]
-								if innerType == "string" {
-									varType = "const char*"
-								} else if innerType == "int" {
-									varType = "int32_t"
-								} else if innerType == "bool" {
-									varType = "int32_t"
-								} else if innerType == "float" || innerType == "double" {
-									varType = "double"
-								} else {
-									varType = "int32_t"
-								}
-							}
-						}
-					}
-					// If still not determined, default based on common async I/O patterns
-					if varType == "" {
-						// Default to string for await (most common case for async I/O)
-						varType = "const char*"
-					}
-				}
-				// Special case for async function calls - they return Promise
-				if inst.Op == "call" && strings.HasPrefix(inst.Type, "Promise<") {
-					varType = "omni_promise_t*"
-				}
-				// Some runtime intrinsics return int but lose their type during MIR
-				// lowering (reported as void). When we see one with a consumed
-				// result, pre-declare it as int32_t.
-				if (inst.Op == "call" || inst.Op == "call.int" || inst.Op == "call.void") && (inst.Type == "" || inst.Type == "void") && len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-					fname := inst.Operands[0].Literal
-					cname := g.mapFunctionName(fname)
-					switch cname {
-					case "omni_args_count", "omni_getpid", "omni_getppid",
-						"omni_time_now_unix", "omni_time_now_unix_nano",
-						"omni_ip_is_valid", "omni_ip_is_loopback",
-						"omni_ip_is_private", "omni_ip_is_multicast",
-						"omni_network_ping", "omni_network_is_connected",
-						"omni_args_has_flag", "omni_socket_create",
-						"omni_socket_bind", "omni_socket_listen", "omni_socket_accept",
-						"omni_socket_send", "omni_socket_receive", "omni_socket_close",
-						"omni_setenv", "omni_unsetenv", "omni_file_exists", "omni_delete_file",
-						"omni_write_file", "omni_append_file",
-						"omni_create_dir", "omni_remove_dir",
-						"omni_chdir", "omni_mkdir", "omni_rmdir", "omni_remove",
-						"omni_rename", "omni_copy", "omni_exists",
-						"omni_is_file", "omni_is_dir",
-						"omni_url_is_valid":
-						varType = "int32_t"
-					case "omni_ip_parse", "omni_network_get_local_ip":
-						varType = "omni_ip_address_t*"
-					case "omni_url_parse":
-						varType = "omni_url_t*"
-					case "omni_args_get_flag", "omni_args_get", "omni_ip_to_string",
-						"omni_url_to_string", "omni_dns_reverse_lookup",
-						"omni_getcwd", "omni_getenv", "omni_gethostname",
-						"omni_read_file":
-						varType = "const char*"
-					}
-				}
-				// User-defined function calls that return a struct type often get
-				// reported with inst.Type empty (the type checker doesn't always
-				// qualify across module boundaries). If the call resolves to a
-				// user function whose return type is a non-primitive, pre-declare
-				// the result as omni_struct_t*.
-				if (inst.Op == "call" || inst.Op == "call.int" || inst.Op == "call.void") && varType == "" && (inst.Type == "" || inst.Type == inferTypePlaceholder || inst.Type == "void") && len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-					fname := inst.Operands[0].Literal
-					// Skip runtime-provided intrinsics; the call-emission path
-					// handles their specific return types.
-					if g.isRuntimeProvidedFunction(fname) {
-						goto skipUserFnCheck
-					}
-					for _, userFn := range g.module.Functions {
-						if userFn.Name != fname {
-							continue
-						}
-						rt := userFn.ReturnType
-						switch {
-						case rt == "" || rt == "void":
-							// leave alone
-						case rt == "string":
-							varType = "const char*"
-						case rt == "int" || rt == "int32" || rt == "int32_t":
-							varType = "int32_t"
-						case rt == "int64" || rt == "int64_t":
-							varType = "int64_t"
-						case rt == "bool":
-							varType = "int32_t"
-						case rt == "float" || rt == "double":
-							varType = "double"
-						case !g.isPrimitiveType(rt) && !strings.Contains(rt, "<") && !strings.Contains(rt, "("):
-							varType = "omni_struct_t*"
-						default:
-							varType = g.mapType(rt)
-						}
-						break
-					}
-				skipUserFnCheck:
-				}
-				// Special case for member access - infer type from field name for known structs
-				if inst.Op == "member" && len(inst.Operands) >= 2 {
-					fieldName := inst.Operands[1].Literal
-					// Special handling for known HTTPResponse fields
-					if fieldName == "body" || fieldName == "status_text" {
-						varType = "const char*"
-					} else if fieldName == "status_code" {
-						varType = "int32_t"
-					} else if inst.Type != "" && inst.Type != inferTypePlaceholder {
-						// Use inst.Type if available
-						varType = g.mapType(inst.Type)
-					}
-				}
-				// Special case for index - check if indexing into struct array
-				if inst.Op == "index" && len(inst.Operands) >= 2 {
-					// Check the target array type
-					targetOp := inst.Operands[0]
-					if targetOp.Kind == mir.OperandValue {
-						// Use instruction map for O(1) lookup instead of scanning
-						if targetInst, targetFound := instructionMap[targetOp.Value]; targetFound {
-							if targetInst.Op == "array.init" {
-								// Extract element type
-								var elementTypeStr string
-								if strings.HasPrefix(targetInst.Type, "array<") && strings.HasSuffix(targetInst.Type, ">") {
-									elementTypeStr = targetInst.Type[6 : len(targetInst.Type)-1]
-								} else if strings.HasPrefix(targetInst.Type, "[]<") && strings.HasSuffix(targetInst.Type, ">") {
-									elementTypeStr = targetInst.Type[3 : len(targetInst.Type)-1]
-								}
-								// Check if element type is a struct
-								if elementTypeStr != "" && !g.isPrimitiveType(elementTypeStr) && !strings.Contains(elementTypeStr, "<") && !strings.Contains(elementTypeStr, "(") && !strings.HasPrefix(elementTypeStr, "*") {
-									varType = "omni_struct_t*"
-								}
-							}
-						}
-					}
-					// If we didn't find it, use the instruction type
-					if varType == "" {
-						resultType := inst.Type
-						// Special case: char_at returns char, not a struct
-						if inst.Op == "call" || inst.Op == "call.string" {
-							if len(inst.Operands) > 0 && inst.Operands[0].Kind == mir.OperandLiteral {
-								funcName := inst.Operands[0].Literal
-								if funcName == "std.string.char_at" || funcName == "string.char_at" {
-									varType = "int32_t"
-								}
-							}
-						}
-						if varType == "" {
-							isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(") && !strings.HasPrefix(resultType, "*")
-							if isStruct {
-								varType = "omni_struct_t*"
-							} else {
-								varType = g.mapType(inst.Type)
-							}
-						}
-					}
-				}
-				// Special case for phi - check if it's a struct type (for struct array iteration)
-				if inst.Op == "phi" {
-					resultType := inst.Type
-					isStruct := !g.isPrimitiveType(resultType) && !strings.Contains(resultType, "<") && !strings.Contains(resultType, "(")
-					if isStruct {
-						varType = "omni_struct_t*"
-					}
-				}
-				if types.IsFunc(inst.Type) {
-					varType = g.mapFunctionType(inst.Type)
-				}
-				// Default: use the instruction type
-				if varType == "" {
-					// Handle <infer> type - try to infer from context or use default
-					if inst.Type == "<infer>" || inst.Type == inferTypePlaceholder || inst.Type == "" {
-						// For member access, try to infer from field name if it's a known struct field
-						if inst.Op == "member" && len(inst.Operands) >= 2 {
-							fieldName := inst.Operands[1].Literal
-							// Special handling for known HTTPResponse fields
-							if fieldName == "body" || fieldName == "status_text" {
-								varType = "const char*"
-							} else if fieldName == "status_code" {
-								varType = "int32_t"
-							} else {
-								// Try to get type from valueTypes map
-								if storedType, ok := g.valueTypes[inst.ID]; ok && storedType != "" && storedType != "<infer>" && storedType != inferTypePlaceholder {
-									varType = g.mapType(storedType)
-								} else {
-									// Default to int if we can't infer
-									varType = "int32_t"
-								}
-							}
-						} else {
-							// Try to get type from valueTypes map
-							if storedType, ok := g.valueTypes[inst.ID]; ok && storedType != "" && storedType != "<infer>" && storedType != inferTypePlaceholder {
-								varType = g.mapType(storedType)
-							} else {
-								// Default to int if we can't infer
-								varType = "int32_t"
-							}
-						}
-					} else {
-						varType = g.mapType(inst.Type)
-					}
-				}
-				// Check if this is a struct.init instruction
-				if inst.Op == "struct.init" {
-					varType = "omni_struct_t*"
-				}
-				// Arrays are omni_slice_t values and program structs are C
-				// structs (ADR-004), whatever the heuristics above guessed.
-				if _, ok := arrayElem(inst.Type); ok || inst.Op == "array.init" {
-					varType = "omni_slice_t"
-				} else if g.isValueStruct(inst.Type) {
-					varType = valueStructCType(inst.Type)
-				}
+			inst := instructionMap[id]
+			if inst.Type == "" || strings.HasPrefix(inst.Type, "<infer") {
+				g.errors = append(g.errors, fmt.Sprintf("function %s: the type of a value (%s %s) is not known", fn.Name, inst.Op, varName))
+				continue
 			}
-			if varType == "" {
-				varType = "int32_t" // default type
-			}
+			varType := g.mapType(inst.Type)
 			// Skip declaring void variables (they don't produce values)
 			// For string constants, we'll initialize them in the const instruction
 			if varType != "void" {
@@ -948,7 +672,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					g.output.WriteString(fmt.Sprintf("  %s = %s;\n",
 						varName, literalValue))
 				} else {
-					g.output.WriteString(fmt.Sprintf("  // TODO: Handle const type %s\n", inst.Type))
+					g.errors = append(g.errors, fmt.Sprintf("a constant of type %s is not supported", inst.Type))
 				}
 			}
 		}
@@ -1407,7 +1131,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 					g.output.WriteString(fmt.Sprintf("  %s = %s(%s, %s);\n", varName, cFuncName, ctx, name))
 				}
 				// omni_context_param returns const char*, ensure type is recorded correctly
-				g.valueTypes[inst.ID] = "const char*"
+				g.valueTypes[inst.ID] = "string"
 				return nil
 			} else if isWebContextBodyFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
 				varName := g.getVariableName(inst.ID)
@@ -1429,7 +1153,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				} else {
 					g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
 				}
-				g.valueTypes[inst.ID] = "const char*"
+				g.valueTypes[inst.ID] = "string"
 				return nil
 			} else if isWebContextFilesFunc && inst.ID != mir.InvalidValue && len(inst.Operands) >= 2 {
 				varName := g.getVariableName(inst.ID)
@@ -1479,7 +1203,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 				recordType := "bool"
 				if isWebStringIntrinsic {
 					cType = "const char*"
-					recordType = "const char*"
+					recordType = "string"
 				}
 				if !g.declaredVariables[inst.ID] {
 					g.output.WriteString(fmt.Sprintf("  %s %s = %s(%s);\n", cType, varName, cFuncName, strings.Join(args, ", ")))
@@ -2221,7 +1945,7 @@ func (g *CGenerator) generateInstruction(inst *mir.Instruction) error {
 								} else {
 									g.output.WriteString(fmt.Sprintf("  %s = %s(%s);\n", varName, cFuncName, ctx))
 								}
-								g.valueTypes[inst.ID] = "const char*"
+								g.valueTypes[inst.ID] = "string"
 							} else if isWebContextFilesFunc && len(inst.Operands) >= 1 {
 								ctx := g.getOperandValue(inst.Operands[0])
 								returnType := "omni_slice_t"
@@ -3617,117 +3341,38 @@ func (g *CGenerator) getOperandValue(op mir.Operand) string {
 	case mir.OperandLiteral:
 		return g.literal(op.Literal)
 	default:
-		return "/* unknown operand */"
+		g.errors = append(g.errors, "an operand is neither a value nor a literal")
+		return "0"
 	}
 }
 
-// convertOperandToString converts an operand to a string representation for string concatenation
-// It generates the necessary conversion code and returns the variable name to use
+// toString names the runtime function that converts a type to a string.
+var toString = map[string]string{
+	"int": "omni_int_to_string", "byte": "omni_int_to_string", "long": "omni_long_to_string",
+	"char": "omni_char_to_string", "bool": "omni_bool_to_string",
+	"float": "omni_float_to_string", "double": "omni_float_to_string",
+}
+
+// convertOperandToString returns a C expression for op converted to a string
+// (docs/spec/semantics.md 5), emitting the conversion first if it needs one.
 func (g *CGenerator) convertOperandToString(op mir.Operand) string {
-	switch op.Kind {
-	case mir.OperandValue:
-		// For SSA values, use the type information from the operand
-		varName := g.getVariableName(op.Value)
-
-		operandType := op.Type
-		// Always check g.valueTypes as it may have more accurate type information
-		if recorded, exists := g.valueTypes[op.Value]; exists && recorded != "" {
-			operandType = recorded
-		}
-		// Fallback to op.Type if g.valueTypes doesn't have it
-		if operandType == "" || operandType == inferTypePlaceholder {
-			operandType = op.Type
-		}
-
-		// Check the operand type and convert if necessary
-		// First check for string types
-		if operandType == "string" || operandType == "const char*" || operandType == "char*" {
-			// Already a string, return as is
-			return varName
-		}
-
-		// Check for struct/pointer types (must check before primitive types)
-		isStructType := strings.Contains(operandType, "struct") ||
-			strings.Contains(operandType, "omni_struct") ||
-			strings.Contains(operandType, "omni_server") ||
-			strings.Contains(operandType, "omni_map") ||
-			strings.Contains(operandType, "omni_array") ||
-			(strings.HasSuffix(operandType, "*") && !g.isPrimitiveType(operandType) && !strings.Contains(operandType, "<") && !strings.Contains(operandType, "(")) ||
-			(!g.isPrimitiveType(operandType) && !strings.Contains(operandType, "<") && !strings.Contains(operandType, "(") && operandType != "" && !strings.Contains(operandType, "int") && !strings.Contains(operandType, "float") && !strings.Contains(operandType, "double") && !strings.Contains(operandType, "bool"))
-
-		if isStructType {
-			// Struct or pointer type - convert pointer to string representation
-			// For now, use a placeholder string since we can't easily convert structs to strings
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = \"<struct>\";\n", tempVar))
-			// Track this temporary string for cleanup (though it's a literal, so no cleanup needed)
-			return tempVar
-		}
-
-		// Check for primitive numeric types
-		if operandType == "long" || operandType == "int64_t" {
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_long_to_string(%s);\n", tempVar, varName))
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "char" {
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_char_to_string(%s);\n", tempVar, varName))
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "int" || operandType == "int32_t" || operandType == "byte" {
-			// Convert int to string - use unique counter to avoid conflicts
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_int_to_string(%s);\n", tempVar, varName))
-			// Track this temporary string for cleanup
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "float" || operandType == "double" {
-			// Convert float to string - use unique counter to avoid conflicts
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_float_to_string(%s);\n", tempVar, varName))
-			// Track this temporary string for cleanup
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "bool" {
-			// Convert bool to string - use unique counter to avoid conflicts
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = omni_bool_to_string(%s);\n", tempVar, varName))
-			// Track this temporary string for cleanup
-			g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
-			return tempVar
-		} else if operandType == "" || operandType == inferTypePlaceholder {
-			// Unknown type - use placeholder for safety
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = \"<unknown>\";\n", tempVar))
-			return tempVar
-		} else {
-			// Unknown type - use placeholder instead of assuming int
-			tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
-			g.output.WriteString(fmt.Sprintf("  const char* %s = \"<unknown>\";\n", tempVar))
-			return tempVar
-		}
-
-	case mir.OperandLiteral:
-		// For literals, we need to convert based on the literal type
-		if op.Literal == "true" {
-			return "omni_bool_to_string(1)"
-		} else if op.Literal == "false" {
-			return "omni_bool_to_string(0)"
-		} else if strings.HasPrefix(op.Literal, "\"") && strings.HasSuffix(op.Literal, "\"") {
-			return g.literal(op.Literal)
-		} else if op.Type == "char" || strings.HasPrefix(op.Literal, "'") {
-			return fmt.Sprintf("omni_char_to_string(%s)", g.literal(op.Literal))
-		} else if g.isFloatType(op.Type) || strings.Contains(op.Literal, ".") {
-			// Float literal - convert to string
-			return fmt.Sprintf("omni_float_to_string(%s)", op.Literal)
-		} else {
-			// Integer literal - convert to string
-			return fmt.Sprintf("omni_int_to_string(%s)", op.Literal)
-		}
-	default:
-		return "/* unknown operand */"
+	typ := g.operandType(op)
+	value := g.getOperandValue(op)
+	if typ == "string" {
+		return value
 	}
+	convert, ok := toString[typ]
+	if !ok {
+		g.errors = append(g.errors, fmt.Sprintf("a value of type %s has no conversion to string", typ))
+		return `""`
+	}
+	if op.Kind == mir.OperandLiteral {
+		return fmt.Sprintf("%s(%s)", convert, value)
+	}
+	tempVar := fmt.Sprintf("temp_str_%d_%d", op.Value, g.output.Len())
+	g.output.WriteString(fmt.Sprintf("  const char* %s = %s(%s);\n", tempVar, convert, value))
+	g.tempStringsToFree = append(g.tempStringsToFree, tempVar)
+	return tempVar
 }
 
 // emitPrint handles std.io.print/println for primitive and convertible types.
@@ -5732,7 +5377,7 @@ func (g *CGenerator) isArrayOperand(op mir.Operand) bool {
 // is reversible, so two instances never share a name.
 func valueStructCType(name string) string {
 	name = types.Canonical(name)
-	if !strings.Contains(name, "<") {
+	if !strings.ContainsAny(name, "<.") {
 		return "omni_s_" + name
 	}
 	var b strings.Builder
@@ -5776,17 +5421,11 @@ func (g *CGenerator) collectValueStructs() {
 	if g.module == nil {
 		return
 	}
-	shadowed := map[string]bool{}
-	for _, st := range g.module.Structs {
-		if i := strings.LastIndex(st.Name, "."); i >= 0 {
-			shadowed[st.Name[i+1:]] = true
-		}
-	}
 	generic := map[string]*mir.Struct{}
 	for i := range g.module.Structs {
 		st := &g.module.Structs[i]
 		switch {
-		case strings.Contains(st.Name, ".") || shadowed[st.Name] || legacyStructNames[st.Name]:
+		case isRuntimeStruct(st.Name):
 		case len(st.TypeParams) > 0:
 			generic[st.Name] = st
 		default:
@@ -5855,10 +5494,10 @@ func (g *CGenerator) collectValueStructs() {
 	}
 }
 
-// legacyStructNames are type names the backend maps to runtime handles.
-var legacyStructNames = map[string]bool{
-	"Server": true, "Handler": true, "Middleware": true, "Context": true,
-	"HTTPResponse": true, "HTTPRequest": true, "IPAddress": true, "URL": true,
+// isRuntimeStruct reports whether the C runtime defines the struct: the std
+// modules for networking use handles that it allocates.
+func isRuntimeStruct(name string) bool {
+	return strings.HasPrefix(name, "std.network.") || strings.HasPrefix(name, "std.web.")
 }
 
 // writeStructTypes emits the C definitions of the value structs: typedefs

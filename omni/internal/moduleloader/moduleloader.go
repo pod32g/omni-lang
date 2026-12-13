@@ -146,6 +146,16 @@ func (ml *ModuleLoader) LoadModule(importPath []string) (*ast.Module, error) {
 	return module, nil
 }
 
+// Source returns the file name and text of a module.
+func (ml *ModuleLoader) Source(importPath []string) (file, src string, err error) {
+	file, err = ml.findModuleFile(importPath)
+	if err != nil {
+		return "", "", err
+	}
+	content, err := os.ReadFile(file)
+	return file, string(content), err
+}
+
 // findModuleFile searches for a module file in the search paths.
 func (ml *ModuleLoader) findModuleFile(importPath []string) (string, error) {
 	// Convert import path to file path

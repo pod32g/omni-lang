@@ -24,7 +24,7 @@ func create_item_handler(ctx:std.web.Context):std.web.Context {
     let body = std.web.context_body_json(ctx)
 
     // Generate ID (simplified - use UUID in production)
-    let id = std.string.int_to_string(std.time.unix_timestamp())
+    let id = std.int_to_string(std.time.unix_timestamp())
 
     // Note: In a real implementation, you would store the item
     // For now, we'll return the body with an ID

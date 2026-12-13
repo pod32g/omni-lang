@@ -94,7 +94,8 @@ var curated = []string{
 // `// error: <text>` marks a program no backend may compile: every one must
 // report an error containing <text> at a position in the program. If the
 // program has a .stdout, it is what the program would print if the feature
-// existed: once the error goes away, drop the directive.
+// existed: once the error goes away, drop the directive. `// error(c): <text>`
+// says that of the C backends only; the VM must produce the expected outcome.
 func TestCorpus(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.omni")
 	if err != nil {
@@ -128,6 +129,12 @@ func TestCorpus(t *testing.T) {
 					t.Error(diff)
 				}
 				return
+			}
+			if text, ok := directive(src, "error(c)"); ok {
+				cOuts, cErrs := splitBackends(outs, errs, "c-")
+				if diff := notRejected(abs, cOuts, cErrs, text); diff != "" {
+					t.Error(diff)
+				}
 			}
 			issue, known := directive(src, "known-issue")
 			if unsupported, ok := directive(src, "vm-unsupported"); ok {
@@ -167,9 +174,9 @@ func TestCorpus(t *testing.T) {
 	}
 }
 
-// notRejected describes the backends that did not refuse to compile src with
-// a diagnostic that contains text and points into the program. It returns ""
-// when all of them did.
+// notRejected describes the backends in outs and errs that did not refuse to
+// compile src with a diagnostic that contains text and points into the
+// program. It returns "" when all of them did.
 func notRejected(src string, outs map[string]outcome, errs map[string]error, text string) string {
 	var b strings.Builder
 	positioned := regexp.MustCompile(regexp.QuoteMeta(src) + `:\d+:\d+: error: .*` + regexp.QuoteMeta(text))
@@ -180,8 +187,10 @@ func notRejected(src string, outs map[string]outcome, errs map[string]error, tex
 				fmt.Fprintf(&b, "[%s] ran the program instead of reporting %q:\n%s\n", be.name, text, o)
 				continue
 			}
+		} else if err, failed := errs[be.name]; failed {
+			got = err.Error()
 		} else {
-			got = errs[be.name].Error()
+			continue
 		}
 		if !positioned.MatchString(got) {
 			fmt.Fprintf(&b, "[%s] expected a diagnostic at a source position containing %q, got:\n%s\n", be.name, text, got)

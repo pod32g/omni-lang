@@ -1,0 +1,9 @@
+import std
+
+struct Box<T> { v:T }
+
+func main():int {
+    let b = Box<int>{v: 3}
+    std.io.println(b.v)
+    return 0
+}

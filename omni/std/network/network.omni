@@ -106,7 +106,7 @@ func url_to_string(url:URL):string {
     var result:string = url.scheme + "://" + url.host
 
     if url.port > 0 && url.port != 80 && url.port != 443 {
-        result = result + ":" + std.int_to_string(url.port)
+        result = result + ":" + "${url.port}"
     }
 
     result = result + url.path
@@ -250,12 +250,13 @@ func http_response_is_server_error(resp:HTTPResponse):bool {
 
 // http_response_get_header gets a header value from an HTTP response
 func http_response_get_header(resp:HTTPResponse, name:string):string {
-    return std.collections.get(resp.headers, name)
+    return resp.headers[name]
 }
 
 // http_response_set_header sets a header value in an HTTP response
 func http_response_set_header(resp:HTTPResponse, name:string, value:string):HTTPResponse {
-    std.collections.set(resp.headers, name, value)
+    let headers:map<string, string> = resp.headers
+    headers[name] = value
     return resp
 }
 
@@ -276,7 +277,8 @@ func http_request_create(method:string, url:string):HTTPRequest {
 
 // http_request_set_header sets a header in an HTTP request
 func http_request_set_header(req:HTTPRequest, name:string, value:string):HTTPRequest {
-    std.collections.set(req.headers, name, value)
+    let headers:map<string, string> = req.headers
+    headers[name] = value
     return req
 }
 
@@ -293,7 +295,7 @@ func http_request_set_body(req:HTTPRequest, body:string):HTTPRequest {
 
 // http_request_get_header gets a header value from an HTTP request
 func http_request_get_header(req:HTTPRequest, name:string):string {
-    return std.collections.get(req.headers, name)
+    return req.headers[name]
 }
 
 // ============================================================================

@@ -79,6 +79,17 @@ func merge(a:map<string, int>, b:map<string, int>):map<string, int> {
 }
 
 // ============================================================================
+// Other collections: declared, but not implemented yet (see the tags below)
+// ============================================================================
+
+struct set<T> {}
+struct queue<T> {}
+struct stack<T> {}
+struct priority_queue<T> {}
+struct linked_list<T> {}
+struct binary_tree<T> {}
+
+// ============================================================================
 // Set Functions (for set<int>)
 // ============================================================================
 
@@ -88,7 +99,7 @@ func merge(a:map<string, int>, b:map<string, int>):map<string, int> {
 func set_create():set<int> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return {}
+    return set<int>{}
 }
 
 // set_add adds an element to the set
@@ -172,7 +183,7 @@ func set_difference(a:set<int>, b:set<int>):set<int> {
 func queue_create():queue<int> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return {}
+    return queue<int>{}
 }
 
 // queue_enqueue adds an element to the back of the queue
@@ -237,7 +248,7 @@ func queue_clear(q:queue<int>) {
 func stack_create():stack<int> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return {}
+    return stack<int>{}
 }
 
 // stack_push adds an element to the top of the stack
@@ -302,7 +313,7 @@ func stack_clear(s:stack<int>) {
 func priority_queue_create():priority_queue<int> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return {}
+    return priority_queue<int>{}
 }
 
 // priority_queue_insert adds an element with a given priority
@@ -359,7 +370,7 @@ func priority_queue_size(pq:priority_queue<int>):int {
 func linked_list_create():linked_list<int> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return {}
+    return linked_list<int>{}
 }
 
 // linked_list_append adds an element to the end of the linked list
@@ -450,7 +461,7 @@ func linked_list_clear(ll:linked_list<int>) {
 func binary_tree_create():binary_tree<int> {
     // This is an intrinsic function that will be wired to the runtime
     // during compilation. The actual implementation is in the backend.
-    return {}
+    return binary_tree<int>{}
 }
 
 // binary_tree_insert inserts an element into the binary tree

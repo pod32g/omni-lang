@@ -1,0 +1,16 @@
+// error(c): the generic function identity is not supported by the C backend
+import std
+
+func first<T>(xs:array<T>):T {
+    return xs[0]
+}
+
+func identity<T>(x:T):T { return x }
+
+func main():int {
+    std.io.println(identity(5))
+    std.io.println(identity("hi"))
+    std.io.println(first([7, 8]))
+    std.io.println(first(["x", "y"]))
+    return 0
+}

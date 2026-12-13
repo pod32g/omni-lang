@@ -1,0 +1,16 @@
+import std
+
+struct User {
+    name:string
+    age:int
+}
+
+func main():int {
+    var users:map<string,User> = {}
+    users["a"] = User{name: "Ada", age: 36}
+    users["b"] = User{name: "Bob", age: 41}
+    let u = users["a"]
+    std.io.println(u.name + " " + u.age)
+    std.io.println(users["b"].name)
+    return 0
+}

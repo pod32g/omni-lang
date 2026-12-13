@@ -1,0 +1,18 @@
+import std
+
+func main():int {
+    let text = "the cat and the dog and the bird"
+    var counts:map<string,int> = {}
+    let words = std.string.split(text, " ")
+    for w in words {
+        if std.collections.has(counts, w) {
+            counts[w] = counts[w] + 1
+        } else {
+            counts[w] = 1
+        }
+    }
+    std.io.println("the=" + counts["the"])
+    std.io.println("and=" + counts["and"])
+    std.io.println("cat=" + counts["cat"])
+    return 0
+}

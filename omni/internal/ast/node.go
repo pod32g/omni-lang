@@ -453,6 +453,8 @@ func (e *MemberExpr) expr()            {}
 type ArrayLiteralExpr struct {
 	SpanInfo lexer.Span
 	Elements []Expr
+	// ResultType is the type the checker gave the literal ("" before).
+	ResultType string
 }
 
 func (e *ArrayLiteralExpr) Span() lexer.Span { return e.SpanInfo }
@@ -470,6 +472,8 @@ type MapEntry struct {
 type MapLiteralExpr struct {
 	SpanInfo lexer.Span
 	Entries  []MapEntry
+	// ResultType is the type the checker gave the literal ("" before).
+	ResultType string
 }
 
 func (e *MapLiteralExpr) Span() lexer.Span { return e.SpanInfo }

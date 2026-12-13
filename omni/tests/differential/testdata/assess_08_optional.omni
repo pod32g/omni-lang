@@ -1,0 +1,19 @@
+// error: int? cannot hold null yet
+import std
+
+func find(xs:array<int>, want:int):int? {
+    for x in xs {
+        if x == want { return x }
+    }
+    return null
+}
+
+func main():int {
+    let r = find([1, 2, 3], 9)
+    if r == null {
+        std.io.println("none")
+    } else {
+        std.io.println("some")
+    }
+    return 0
+}

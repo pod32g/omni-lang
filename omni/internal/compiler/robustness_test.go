@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"github.com/omni-lang/omni/internal/ast"
+	"github.com/omni-lang/omni/internal/types/checker"
 )
 
 // The last line of defense: an unexpected frontend panic becomes an
 // "internal compiler error" diagnostic instead of crashing omnic.
 func TestRunFrontendSafeReportsInternalCompilerError(t *testing.T) {
-	_, err := runFrontendSafe("ice.omni", "func main(): int { return 0 }", func(*ast.Module) error {
+	_, err := runFrontendSafe("ice.omni", "func main(): int { return 0 }", checker.Target{}, func(*ast.Module) error {
 		panic("boom")
 	})
 	if err == nil || !strings.Contains(err.Error(), "ice.omni: internal compiler error: boom") {
@@ -33,7 +34,7 @@ func TestFrontendAdversarialInputs(t *testing.T) {
 	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := runFrontend("adv.omni", src, stripImports)
+			_, err := runFrontend("adv.omni", src, checker.Target{}, stripImports)
 			if err == nil {
 				t.Fatal("expected a diagnostic")
 			}

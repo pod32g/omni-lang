@@ -1,0 +1,7 @@
+// error: P has no conversion to string
+import std
+struct P { n:int }
+func main():int {
+    std.io.println("p = ${P{n: 1}}")
+    return 0
+}

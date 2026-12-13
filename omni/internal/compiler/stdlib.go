@@ -8,6 +8,7 @@ import (
 
 	"github.com/omni-lang/omni/internal/mir"
 	"github.com/omni-lang/omni/internal/moduleloader"
+	"github.com/omni-lang/omni/internal/types"
 )
 
 // canonicalizeStdAliases rewrites references to std functions imported under
@@ -44,6 +45,50 @@ func canonicalizeStdAliases(mod *mir.Module, aliases map[string]string) {
 		kept = append(kept, fn)
 	}
 	mod.Functions = kept
+
+	// Types have one name too: the C backend lays out each name separately.
+	typ := func(t *string) {
+		*t = types.Rewrite(*t, func(t string) string {
+			base, _, _ := types.Generic(t)
+			if i := strings.LastIndex(base, "."); i > 0 && aliases[base[:i]] != "" {
+				return aliases[base[:i]] + t[i:]
+			}
+			return t
+		})
+	}
+	structs := mod.Structs[:0]
+	seen := map[string]bool{}
+	for _, st := range mod.Structs {
+		typ(&st.Name)
+		if seen[st.Name] {
+			continue
+		}
+		seen[st.Name] = true
+		for i := range st.Fields {
+			typ(&st.Fields[i].Type)
+		}
+		structs = append(structs, st)
+	}
+	mod.Structs = structs
+	for _, fn := range mod.Functions {
+		typ(&fn.ReturnType)
+		for i := range fn.Params {
+			typ(&fn.Params[i].Type)
+		}
+		for _, b := range fn.Blocks {
+			for i := range b.Instructions {
+				inst := &b.Instructions[i]
+				typ(&inst.Type)
+				for j := range inst.Operands {
+					typ(&inst.Operands[j].Type)
+				}
+			}
+			for j := range b.Terminator.Operands {
+				typ(&b.Terminator.Operands[j].Type)
+			}
+		}
+	}
+
 	for _, fn := range mod.Functions {
 		// A std function calling a sibling by its bare name (e.g. join
 		// inside std.string.join_lines) means the sibling in its module.

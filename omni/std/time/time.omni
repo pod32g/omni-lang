@@ -1,5 +1,7 @@
 // std.time - Time and date utilities for OmniLang
 
+import std.math
+
 // ============================================================================
 // Time Structure
 // ============================================================================
@@ -238,9 +240,9 @@ func duration_create(seconds:int, nanoseconds:int):Duration {
 
 // duration_from_seconds creates a Duration from seconds
 func duration_from_seconds(seconds:float):Duration {
-    let whole_seconds:int = std.math.floor(seconds)
-    let fractional_seconds:float = seconds - whole_seconds
-    let nanoseconds:int = std.math.floor(fractional_seconds * 1000000000.0)
+    let whole_seconds:int = (int)std.math.floor(seconds)
+    let fractional_seconds:float = seconds - (float)whole_seconds
+    let nanoseconds:int = (int)std.math.floor(fractional_seconds * 1000000000.0)
 
     return Duration{
         seconds: whole_seconds,
@@ -281,7 +283,7 @@ func duration_from_days(days:float):Duration {
 
 // duration_to_seconds converts a Duration to seconds
 func duration_to_seconds(d:Duration):float {
-    return d.seconds + (d.nanoseconds / 1000000000.0)
+    return (float)d.seconds + (float)d.nanoseconds / 1000000000.0
 }
 
 // duration_to_milliseconds converts a Duration to milliseconds

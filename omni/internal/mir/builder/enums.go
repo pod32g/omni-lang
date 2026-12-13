@@ -2,6 +2,7 @@ package builder
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/omni-lang/omni/internal/ast"
 	"github.com/omni-lang/omni/internal/mir"
@@ -36,8 +37,9 @@ func (mb *moduleBuilder) collectAliases(mod *ast.Module) {
 	mb.aliases = make(map[string]mir.Struct)
 	for _, decl := range mod.Decls {
 		if a, ok := decl.(*ast.TypeAliasDecl); ok && a.Type != nil {
-			mb.aliases[a.Name] = mir.Struct{Name: a.Name, TypeParams: a.TypeParams,
-				Fields: []mir.StructField{{Type: typeExprToString(a.Type)}}}
+			mb.enter(a.Name)
+			target := types.Rewrite(typeExprToString(a.Type), mb.resolveType)
+			mb.aliases[a.Name] = mir.Struct{Name: a.Name, TypeParams: a.TypeParams, Fields: []mir.StructField{{Type: target}}}
 		}
 	}
 }
@@ -48,10 +50,12 @@ func (mb *moduleBuilder) typeString(t *ast.TypeExpr) string {
 }
 
 // mirType converts a type as the program writes it to the type MIR uses: in
-// canonical spelling, with type aliases expanded and enum types lowered to
-// their representation, int (array<Color> -> array<int>).
+// canonical spelling, with type aliases expanded, and enum and optional types
+// lowered to their representation (array<Color?> -> array<int>).
 func (mb *moduleBuilder) mirType(typ string) string {
-	return mb.expandType(typ, 0)
+	// null cannot be stored in a T? yet (the checker says so), so it is
+	// represented as a T.
+	return strings.ReplaceAll(mb.expandType(typ, 0), "?", "")
 }
 
 func (mb *moduleBuilder) expandType(typ string, depth int) string {
@@ -59,6 +63,7 @@ func (mb *moduleBuilder) expandType(typ string, depth int) string {
 		return typ // a recursive alias; the checker reports those
 	}
 	return types.Rewrite(typ, func(t string) string {
+		t = mb.resolveType(t)
 		if _, isEnum := mb.enums[t]; isEnum {
 			return "int"
 		}
@@ -70,6 +75,12 @@ func (mb *moduleBuilder) expandType(typ string, depth int) string {
 	})
 }
 
+// resolveType is resolve for a type that may have type arguments.
+func (mb *moduleBuilder) resolveType(t string) string {
+	base, _, _ := types.Generic(t)
+	return mb.resolve(base) + t[len(base):]
+}
+
 // enumMember resolves `E.Member` for a declared enum E that is not shadowed
 // by a local variable.
 func (fb *functionBuilder) enumMember(e *ast.MemberExpr) (int, bool) {
@@ -77,7 +88,7 @@ func (fb *functionBuilder) enumMember(e *ast.MemberExpr) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	members, isEnum := fb.mb.enums[ident.Name]
+	members, isEnum := fb.mb.enums[fb.mb.resolve(ident.Name)]
 	if !isEnum {
 		return 0, false
 	}

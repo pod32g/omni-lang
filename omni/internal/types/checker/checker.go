@@ -26,7 +26,14 @@ const (
 // Check runs the OmniLang type checker over the provided module and returns an
 // aggregated diagnostic error if any issues are found.
 func Check(filename, src string, mod *ast.Module) error {
+	return CheckFor(Target{}, filename, src, mod)
+}
+
+// CheckFor is Check for a program that target will run. It also reports what
+// the language allows but that backend cannot do (climits.go).
+func CheckFor(target Target, filename, src string, mod *ast.Module) error {
 	c := &Checker{
+		target:           target,
 		filename:         filename,
 		lines:            splitLines(src),
 		knownTypes:       make(map[string]struct{}),
@@ -102,6 +109,7 @@ func Check(filename, src string, mod *ast.Module) error {
 
 // Checker encapsulates the mutable state required to validate an OmniLang AST.
 type Checker struct {
+	target      Target
 	filename    string
 	lines       []string
 	knownTypes  map[string]struct{}
@@ -272,6 +280,8 @@ func (c *Checker) collectTypeDecls(mod *ast.Module) {
 			if len(d.TypeParams) > 0 {
 				c.structTypeParams[d.Name] = d.TypeParams
 			}
+		case *ast.TypeAliasDecl:
+			c.knownTypes[d.Name] = struct{}{}
 		case *ast.EnumDecl:
 			c.knownTypes[d.Name] = struct{}{}
 			if c.enums == nil {
@@ -337,7 +347,7 @@ func (c *Checker) buildFunctionSignature(decl *ast.FuncDecl) FunctionSignature {
 	for i, param := range decl.Params {
 		if len(decl.TypeParams) > 0 {
 			// For generic functions, store the full type expression as a string
-			params[i] = c.typeExprToString(param.Type)
+			params[i] = typeExprToString(param.Type)
 		} else {
 			params[i] = c.resolveTypeExpr(param.Type)
 		}
@@ -346,7 +356,7 @@ func (c *Checker) buildFunctionSignature(decl *ast.FuncDecl) FunctionSignature {
 	if decl.Return != nil {
 		if len(decl.TypeParams) > 0 {
 			// For generic functions, store the full type expression as a string
-			ret = c.typeExprToString(decl.Return)
+			ret = typeExprToString(decl.Return)
 		} else {
 			ret = c.resolveTypeExpr(decl.Return)
 		}
@@ -392,7 +402,9 @@ func (c *Checker) checkModule(mod *ast.Module) {
 		case *ast.VarDecl:
 			c.checkLet((*ast.LetDecl)(d), true)
 		case *ast.StructDecl:
-			c.checkStruct(d)
+			if !strings.Contains(d.Name, ".") { // else as for functions below
+				c.checkStruct(d)
+			}
 		case *ast.EnumDecl:
 			// Enumerations currently require no additional checks beyond registration.
 		case *ast.FuncDecl:
@@ -706,6 +718,7 @@ func (c *Checker) checkLet(decl *ast.LetDecl, mutable bool) {
 	if !c.symbolExists(decl.Name) {
 		c.declare(decl.Name, finalType, mutable, decl.Span())
 	}
+	c.checkStorable(decl.Span(), finalType, mutable)
 }
 
 func (c *Checker) checkBlock(block *ast.BlockStmt) {
@@ -766,6 +779,7 @@ func (c *Checker) checkStmt(stmt ast.Stmt) {
 				fmt.Sprintf("convert the expression to %s or change the variable type to %s", declaredType, valueType))
 		}
 		c.declare(s.Name, finalType, true, s.Span())
+		c.checkStorable(s.Span(), finalType, true)
 	case *ast.AssignmentStmt:
 		c.checkAssignmentExpr(&ast.AssignmentExpr{SpanInfo: s.SpanInfo, Left: s.Left, Right: s.Right})
 	case *ast.IncrementStmt:
@@ -880,6 +894,7 @@ func (c *Checker) checkBindingStmt(stmt *ast.BindingStmt) {
 		c.widenIntToFloat(&stmt.Value, valueType, declaredType)
 	}
 	c.declare(stmt.Name, finalType, stmt.Mutable, stmt.Span())
+	c.checkStorable(stmt.Span(), finalType, stmt.Mutable)
 }
 
 func (c *Checker) checkForStmt(stmt *ast.ForStmt) {
@@ -1031,20 +1046,16 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			// Return the full function type
 			return buildFunctionType(sig.Params, sig.Return)
 		}
-		// Check if it's a qualified std symbol
-		if c.isStdSymbol(e.Name) {
-			// For now, assume all std functions return void or int
-			if strings.Contains(e.Name, "io.") {
-				return "void"
-			}
-			if strings.Contains(e.Name, "math.") {
-				return "int"
-			}
-			return "void"
+		if c.imports["std"] && backendFuncs[e.Name] {
+			return typeVoid
 		}
 		// Provide better suggestions based on common patterns
 		var hint string
-		if strings.Contains(e.Name, ".") {
+		if strings.HasPrefix(e.Name, "std.") && len(c.processedImports) == 0 {
+			hint = "add `import std` at the top of the file"
+		} else if i := strings.LastIndex(e.Name, "."); i > 0 && c.processedImports[e.Name[:i]] {
+			hint = "see docs/STDLIB.md for the functions of " + e.Name[:i]
+		} else if i > 0 {
 			// Qualified identifier - might be a module import issue
 			parts := strings.Split(e.Name, ".")
 			if len(parts) == 2 {
@@ -1148,30 +1159,11 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 		}
 		return t
 	case *ast.IndexExpr:
-		targetType := c.checkExpr(e.Target)
-		indexType := c.checkIndex(e, targetType)
-		if elem, ok := pointeeType(targetType); ok {
-			if indexType != typeError && !isOffsetType(indexType) {
-				c.report(e.Index.Span(), fmt.Sprintf("pointer index must be int or long, got %s", indexType), "use an integer index")
-			}
-			return elem
+		t := c.checkIndexExpr(e)
+		if t == "any" { // from a map<K, any>: other containers of any were reported already
+			c.needsVM(e.Span(), "reading a value of type any", dynamicHint)
 		}
-		if elem, ok := arrayElementType(targetType); ok {
-			if indexType != typeError && !c.typesEqual(indexType, "int") {
-				c.report(e.Index.Span(), fmt.Sprintf("array index must be int, got %s", indexType), "use an integer index")
-			}
-			return elem
-		}
-		if keyType, valueType, ok := mapTypes(targetType); ok {
-			if indexType != typeError && !c.typesEqual(indexType, keyType) {
-				c.report(e.Index.Span(), fmt.Sprintf("map key expects %s, got %s", keyType, indexType), "adjust the key expression")
-			}
-			return valueType
-		}
-		if targetType != typeError {
-			c.report(e.Target.Span(), fmt.Sprintf("type %s does not support indexing", targetType), "use an array or map expression")
-		}
-		return typeError
+		return t
 	case *ast.MemberExpr:
 		if enumType, ok := c.enumMemberRef(e); ok {
 			return enumType
@@ -1242,49 +1234,8 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 					return sig.Return
 				}
 
-				// Check if it's a std function with alias (e.g., io.println -> std.io.println)
-				if c.isStdSymbol("std." + qualifiedName) {
-					name := "std." + qualifiedName
-					if strings.Contains(name, "io.") {
-						return "void"
-					}
-					if strings.Contains(name, "math.") {
-						return "int"
-					}
-					if strings.Contains(name, "string.") {
-						if strings.Contains(name, "length") {
-							return "int"
-						}
-						if strings.Contains(name, "concat") {
-							return "string"
-						}
-						return "string"
-					}
-					return "void"
-				}
-
-				// Check if it's an aliased std import (e.g., str.concat -> std.string.concat)
-				if c.isAliasedStdSymbol(qualifiedName) {
-					fullName := c.mapAliasToStd(qualifiedName)
-					if strings.Contains(fullName, "io.") {
-						return "void"
-					}
-					if strings.Contains(fullName, "math.") {
-						return "int"
-					}
-					if strings.Contains(fullName, "string.") {
-						if strings.HasSuffix(fullName, ".length") || strings.HasSuffix(fullName, ".index_of") ||
-							strings.HasSuffix(fullName, ".last_index_of") || strings.HasSuffix(fullName, ".compare") {
-							return "int"
-						}
-						for _, boolFn := range []string{"starts_with", "ends_with", "contains", "equals", "is_blank", "is_alpha", "is_digit", "is_alnum", "is_ascii", "is_upper", "is_lower", "matches"} {
-							if strings.HasSuffix(fullName, "."+boolFn) {
-								return "bool"
-							}
-						}
-						return "string"
-					}
-					return "void"
+				if c.imports["std"] && backendFuncs["std."+qualifiedName] {
+					return typeVoid
 				}
 
 				c.report(e.Span(), fmt.Sprintf("module %s has no function %q", ident.Name, e.Member), "check the function name and module import")
@@ -1319,6 +1270,7 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 			}
 			given[field.Name] = true
 			expectedType, exists := resolvedFields[field.Name]
+			c.checkStorable(field.Span, expectedType, true)
 			if !exists {
 				c.report(field.Span, fmt.Sprintf("struct %s has no field %q", e.TypeName, field.Name), "use a declared field name")
 				c.checkExpr(field.Expr)
@@ -1439,6 +1391,8 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 				// Check the expression part; enum values print their name.
 				if t := c.checkExpr(part.Expr); c.isEnumType(t) {
 					c.enumToString(&part.Expr, t)
+				} else {
+					c.checkString(part.Expr.Span(), t)
 				}
 			}
 		}
@@ -1446,6 +1400,54 @@ func (c *Checker) checkExpr(expr ast.Expr) string {
 	default:
 		return typeInfer
 	}
+}
+
+// comparesElements lists the generic std functions that compare two values of
+// their type parameter.
+var comparesElements = map[string]bool{
+	"std.assert_eq":                    true,
+	"std.array.contains":               true,
+	"std.array.index_of":               true,
+	"std.algorithms.count_occurrences": true,
+	"std.algorithms.unique":            true,
+}
+
+const optionalHint = "T? is only accepted as another name for T; return a struct with a `found` field, or an array that may be empty"
+
+const equalityHint = "compare the parts that matter (fields, elements) yourself"
+
+// hasEquality reports whether == is defined on t (docs/spec/semantics.md 5d).
+func (c *Checker) hasEquality(t string) bool {
+	switch t {
+	case "bool", "char", "string", typeInfer, typeError:
+		return true
+	}
+	return isNumeric(t) || isPointerType(t) || c.isEnumType(t) || c.isTypeParam(t)
+}
+
+// checkString reports a value that has no conversion to string
+// (docs/spec/semantics.md 5).
+func (c *Checker) checkString(span lexer.Span, t string) {
+	if !c.hasString(t) {
+		c.report(span, fmt.Sprintf("%s has no conversion to string", t), "build the string from its parts")
+	}
+}
+
+func (c *Checker) hasString(t string) bool {
+	t = strings.TrimSuffix(t, "?")
+	if members := types.UnionMembers(t); len(members) > 1 {
+		for _, m := range members {
+			if !c.hasString(m) {
+				return false
+			}
+		}
+		return true
+	}
+	switch t {
+	case "bool", "char", "string", "any", typeInfer, typeError:
+		return true
+	}
+	return isNumeric(t) || c.isEnumType(t) || c.isTypeParam(t)
 }
 
 // checkLenArg reports an argument the builtin len does not accept.
@@ -1542,6 +1544,7 @@ func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
 	case "+":
 		// Handle string concatenation when the left operand is a string
 		if leftType == "string" {
+			c.checkString(expr.Right.Span(), rightType)
 			return "string"
 		}
 		if rightType == "string" {
@@ -1578,10 +1581,17 @@ func (c *Checker) checkBinaryExpr(expr *ast.BinaryExpr) string {
 				fmt.Sprintf("ensure both sides have the same type, got %s and %s", leftType, rightType))
 			return typeError
 		}
+		if !c.isTypeParam(leftType) && leftType != typeInfer && leftType != "char" && leftType != "string" && !isNumeric(leftType) {
+			c.report(expr.Span(), fmt.Sprintf("operator %s is not defined on %s", expr.Op, leftType), "only numbers, chars and strings are ordered")
+		}
 		return "bool"
 	case "==", "!=":
-		if !c.typesEqual(leftType, rightType) {
+		if leftType == "null" && strings.HasSuffix(rightType, "?") || rightType == "null" && strings.HasSuffix(leftType, "?") {
+			c.report(expr.Span(), "an optional type cannot hold null yet, so there is nothing to compare", optionalHint)
+		} else if !c.typesEqual(leftType, rightType) {
 			c.report(expr.Span(), fmt.Sprintf("operands of %s must be comparable", expr.Op), "ensure both sides share the same type")
+		} else if !c.hasEquality(leftType) {
+			c.report(expr.Span(), fmt.Sprintf("operator %s is not defined on %s", expr.Op, leftType), equalityHint)
 		}
 		return "bool"
 	case "&&", "||":
@@ -1624,6 +1634,7 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 			}
 
 			// This is a regular function call, not a function type call
+			c.checkCallable(expr.Span(), ident.Name, sig.Params, sig.Return)
 			// Validate argument count
 			if len(expr.Args) != len(sig.Params) {
 				c.report(expr.Span(), fmt.Sprintf("argument count mismatch: function %s expects %d arguments, got %d", ident.Name, len(sig.Params), len(expr.Args)),
@@ -1688,6 +1699,7 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 	// If calleeType is a function type, validate arguments
 	if !handledAsDirectCall {
 		if expectedParamTypes, returnType, ok := types.Func(calleeType); ok {
+			c.checkCallable(expr.Span(), "", expectedParamTypes, returnType)
 			// Validate argument count
 			if len(expr.Args) != len(expectedParamTypes) {
 				c.report(expr.Span(), fmt.Sprintf("argument count mismatch: function expects %d arguments, got %d", len(expectedParamTypes), len(expr.Args)),
@@ -1744,6 +1756,7 @@ func (c *Checker) checkCallExpr(expr *ast.CallExpr) string {
 
 	if qualifiedName != "" {
 		if sig, exists := c.functions[qualifiedName]; exists {
+			c.checkCallable(expr.Span(), qualifiedName, sig.Params, sig.Return)
 			if len(expr.Args) != len(sig.Params) {
 				c.report(expr.Span(), fmt.Sprintf("argument count mismatch: function %s expects %d arguments, got %d", qualifiedName, len(sig.Params), len(expr.Args)),
 					fmt.Sprintf("provide %d argument(s) matching the function signature: %s(%s)", len(sig.Params), qualifiedName, strings.Join(sig.Params, ", ")))
@@ -1795,6 +1808,10 @@ func (c *Checker) checkGenericFunctionCall(expr *ast.CallExpr, sig FunctionSigna
 		return typeError
 	}
 
+	if c.target.stdName(funcName) == "" {
+		c.needsVM(expr.Span(), fmt.Sprintf("the generic function %s", funcName), "write a function for each type you need, or run the program with omnir")
+	}
+
 	// Infer the type parameters from the arguments, left to right.
 	var names, concrete []string
 	ok := true
@@ -1832,6 +1849,13 @@ func (c *Checker) checkGenericFunctionCall(expr *ast.CallExpr, sig FunctionSigna
 				fmt.Sprintf("convert the argument to %s or use a %s expression", expected, expected))
 		}
 	}
+	if comparesElements[c.target.stdName(funcName)] {
+		for _, t := range concrete {
+			if !c.hasEquality(t) {
+				c.report(expr.Span(), fmt.Sprintf("%s compares values with ==, which is not defined on %s", funcName, t), equalityHint)
+			}
+		}
+	}
 	return types.Substitute(sig.Return, names, concrete)
 }
 
@@ -1848,7 +1872,7 @@ func (c *Checker) mentionsTypeParam(t string, params []ast.TypeParam) bool {
 func (c *Checker) checkAssignmentExpr(expr *ast.AssignmentExpr) string {
 	// Allow indexed assignment (arr[i] = v) and member assignment (obj.field = v).
 	if idx, ok := expr.Left.(*ast.IndexExpr); ok {
-		return c.checkStore(expr, c.checkExpr(idx))
+		return c.checkStore(expr, c.checkIndexExpr(idx))
 	}
 	if m, ok := expr.Left.(*ast.MemberExpr); ok {
 		return c.checkStore(expr, c.checkExpr(m))
@@ -1937,10 +1961,10 @@ func (c *Checker) resolveTypeExpr(t *ast.TypeExpr) string {
 		return t.Name
 	}
 
-	return c.typeExprToString(t)
+	return typeExprToString(t)
 }
 
-func (c *Checker) typeExprToString(t *ast.TypeExpr) string {
+func typeExprToString(t *ast.TypeExpr) string {
 	if t == nil {
 		return typeInfer
 	}
@@ -1949,9 +1973,9 @@ func (c *Checker) typeExprToString(t *ast.TypeExpr) string {
 	if t.IsFunction {
 		paramTypes := make([]string, len(t.ParamTypes))
 		for i, paramType := range t.ParamTypes {
-			paramTypes[i] = c.typeExprToString(paramType)
+			paramTypes[i] = typeExprToString(paramType)
 		}
-		returnType := c.typeExprToString(t.ReturnType)
+		returnType := typeExprToString(t.ReturnType)
 		return buildFunctionType(paramTypes, returnType)
 	}
 
@@ -1959,7 +1983,7 @@ func (c *Checker) typeExprToString(t *ast.TypeExpr) string {
 	if t.IsUnion {
 		members := make([]string, len(t.Members))
 		for i, member := range t.Members {
-			members[i] = c.typeExprToString(member)
+			members[i] = typeExprToString(member)
 		}
 		return buildUnion(members)
 	}
@@ -1971,7 +1995,7 @@ func (c *Checker) typeExprToString(t *ast.TypeExpr) string {
 			// This is a pointer to a complex type (union or generic)
 			args := make([]string, len(t.Args))
 			for i, arg := range t.Args {
-				args[i] = c.typeExprToString(arg)
+				args[i] = typeExprToString(arg)
 			}
 			// Check if the base type is empty and we have union args
 			if baseType == "" && len(args) > 1 {
@@ -1985,7 +2009,7 @@ func (c *Checker) typeExprToString(t *ast.TypeExpr) string {
 
 	// Handle optional types: T?
 	if t.IsOptional && t.OptionalType != nil {
-		innerType := c.typeExprToString(t.OptionalType)
+		innerType := typeExprToString(t.OptionalType)
 		return innerType + "?"
 	}
 
@@ -1993,7 +2017,7 @@ func (c *Checker) typeExprToString(t *ast.TypeExpr) string {
 	if len(t.Args) > 0 {
 		args := make([]string, len(t.Args))
 		for i, arg := range t.Args {
-			args[i] = c.typeExprToString(arg)
+			args[i] = typeExprToString(arg)
 		}
 		return buildGeneric(t.Name, args)
 	}
@@ -2064,6 +2088,9 @@ func (c *Checker) checkTypeExpr(t *ast.TypeExpr) string {
 			return typeError
 		}
 		elementType := c.checkTypeExpr(t.Args[0])
+		if elementType == typeError {
+			return typeError // reported
+		}
 		return buildGeneric("[]", []string{elementType})
 	}
 
@@ -2096,27 +2123,17 @@ func (c *Checker) checkTypeExpr(t *ast.TypeExpr) string {
 		return underlyingType
 	}
 
-	// Check if it's a known type
-	// Skip error reporting for qualified types from imported modules (they're already validated)
 	if _, ok := c.knownTypes[t.Name]; !ok {
-		// Check if it's a type alias (might be registered with qualified name)
-		if strings.Contains(t.Name, ".") {
-			// Qualified type - might be a type alias, check that
-			if _, isAlias := c.typeAliases[t.Name]; !isAlias {
-				// Not a known type and not a type alias - but don't report error for qualified types
-				// as they're already validated during import
-			}
-		} else {
-			// Unqualified type - check if it might be a type alias that needs qualification
-			// This can happen when checking struct fields from imported modules
-			// Don't report error yet - it might be resolved later or be a type alias
-			// Only report if we're sure it's not a type alias and not known
-			// For now, skip error reporting to avoid false positives during import processing
-		}
+		c.report(t.Span(), fmt.Sprintf("unknown type %q", t.Name), "import or declare the type before use")
+		return typeError
 	}
 	resolvedArgs := make([]string, 0, len(t.Args))
 	for _, arg := range t.Args {
-		resolvedArgs = append(resolvedArgs, c.checkTypeExpr(arg))
+		resolved := c.checkTypeExpr(arg)
+		if resolved == typeError {
+			return typeError // reported
+		}
+		resolvedArgs = append(resolvedArgs, resolved)
 	}
 	if len(resolvedArgs) == 0 {
 		return t.Name
@@ -2125,37 +2142,6 @@ func (c *Checker) checkTypeExpr(t *ast.TypeExpr) string {
 		c.checkMapKey(t.Args[0].Span(), resolvedArgs[0])
 	}
 	return buildGeneric(t.Name, resolvedArgs)
-}
-
-func typeExprToString(t *ast.TypeExpr) string {
-	if t == nil {
-		return typeInfer
-	}
-
-	// Handle function types
-	if t.IsFunction {
-		paramTypes := make([]string, len(t.ParamTypes))
-		for i, paramType := range t.ParamTypes {
-			paramTypes[i] = typeExprToString(paramType)
-		}
-		returnType := typeExprToString(t.ReturnType)
-		return buildFunctionType(paramTypes, returnType)
-	}
-
-	// Handle optional types: T?
-	if t.IsOptional && t.OptionalType != nil {
-		innerType := typeExprToString(t.OptionalType)
-		return innerType + "?"
-	}
-
-	if len(t.Args) == 0 {
-		return t.Name
-	}
-	args := make([]string, len(t.Args))
-	for i, arg := range t.Args {
-		args[i] = typeExprToString(arg)
-	}
-	return buildGeneric(t.Name, args)
 }
 
 func buildGeneric(name string, args []string) string {
@@ -2386,6 +2372,34 @@ func arrayElementType(typ string) (string, bool) {
 	return types.ArrayElem(typ)
 }
 
+// checkIndexExpr returns the type of the element or value e names.
+func (c *Checker) checkIndexExpr(e *ast.IndexExpr) string {
+	targetType := c.checkExpr(e.Target)
+	indexType := c.checkIndex(e, targetType)
+	if elem, ok := pointeeType(targetType); ok {
+		if indexType != typeError && !isOffsetType(indexType) {
+			c.report(e.Index.Span(), fmt.Sprintf("pointer index must be int or long, got %s", indexType), "use an integer index")
+		}
+		return elem
+	}
+	if elem, ok := arrayElementType(targetType); ok {
+		if indexType != typeError && !c.typesEqual(indexType, "int") {
+			c.report(e.Index.Span(), fmt.Sprintf("array index must be int, got %s", indexType), "use an integer index")
+		}
+		return elem
+	}
+	if keyType, valueType, ok := mapTypes(targetType); ok {
+		if indexType != typeError && !c.typesEqual(indexType, keyType) {
+			c.report(e.Index.Span(), fmt.Sprintf("map key expects %s, got %s", keyType, indexType), "adjust the key expression")
+		}
+		return valueType
+	}
+	if targetType != typeError {
+		c.report(e.Target.Span(), fmt.Sprintf("type %s does not support indexing", targetType), "use an array or map expression")
+	}
+	return typeError
+}
+
 // checkIndex types the index of e, whose target has type targetType. A map key
 // is typed by the map: b[5000000000] on a map<long, V> is a long.
 func (c *Checker) checkIndex(e *ast.IndexExpr, targetType string) string {
@@ -2499,6 +2513,10 @@ func (c *Checker) checkExprExpecting(expr *ast.Expr, expected string) string {
 	if underlying, isAlias := c.typeAliases[expected]; isAlias {
 		resolved = underlying
 	}
+	if lit, ok := (*expr).(*ast.LiteralExpr); ok && lit.Kind == ast.LiteralNull && strings.HasSuffix(resolved, "?") {
+		c.report(lit.Span(), fmt.Sprintf("%s cannot hold null yet", resolved), optionalHint)
+		return typeError
+	}
 	resolved = strings.TrimSuffix(resolved, "?")
 	switch e := (*expr).(type) {
 	case *ast.ArrayLiteralExpr:
@@ -2520,7 +2538,8 @@ func (c *Checker) checkExprExpecting(expr *ast.Expr, expected string) string {
 // checkArrayLiteral types an array literal. With want, an array type, the
 // literal has type want if every element is assignable to its element type
 // (integer literals and ints are widened as in a declaration).
-func (c *Checker) checkArrayLiteral(e *ast.ArrayLiteralExpr, want string) string {
+func (c *Checker) checkArrayLiteral(e *ast.ArrayLiteralExpr, want string) (result string) {
+	defer func() { e.ResultType = result }()
 	elem, hasWant := types.ArrayElem(want)
 	if hasWant && len(e.Elements) == 0 {
 		return want
@@ -2561,7 +2580,8 @@ func (c *Checker) checkArrayLiteral(e *ast.ArrayLiteralExpr, want string) string
 // checkMapLiteral types a map literal; want is as for checkArrayLiteral. An
 // empty literal with no expected type is "<empty_map>", which isAssignable
 // accepts for any map type.
-func (c *Checker) checkMapLiteral(e *ast.MapLiteralExpr, want string) string {
+func (c *Checker) checkMapLiteral(e *ast.MapLiteralExpr, want string) (result string) {
+	defer func() { e.ResultType = result }()
 	wantKey, wantValue, hasWant := types.MapOf(want)
 	if len(e.Entries) == 0 {
 		if hasWant {
@@ -3450,23 +3470,7 @@ func (c *Checker) processImport(imp *ast.ImportDecl) {
 			}
 		}
 
-		// Add std symbols to imports
-		c.imports["io"] = true
-		c.imports["math"] = true
-		c.imports["string"] = true
-		c.imports["array"] = true
-		c.imports["os"] = true
-		c.imports["collections"] = true
-		c.imports["testing"] = true
-		c.imports["dev"] = true
-		c.imports["test"] = true
-		c.imports["assert"] = true
-		c.imports["file"] = true
-		c.imports["algorithms"] = true
-		c.imports["time"] = true
-		c.imports["network"] = true
-		c.imports["web"] = true
-		c.imports["log"] = true
+		c.imports["std"] = true
 		return
 	}
 
@@ -3482,74 +3486,11 @@ func (c *Checker) processImport(imp *ast.ImportDecl) {
 	}
 }
 
-// isStdSymbol checks if a qualified name is a standard library symbol.
-func (c *Checker) isStdSymbol(name string) bool {
-	parts := strings.Split(name, ".")
-	if len(parts) < 2 {
-		return false
-	}
-
-	if parts[0] == "std" {
-		// Check if the module is imported
-		if len(parts) >= 2 {
-			module := parts[1]
-			if c.imports[module] {
-				// For now, accept any function in imported modules
-				return true
-			}
-			// `assert` and `test` are compiler-provided intrinsics under
-			// std — they aren't real submodules but users reference them
-			// as `std.assert.eq`, `std.assert.true`, `std.test.start`, etc.
-			if (module == "assert" || module == "test") && c.imports["std"] {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-// isAliasedStdSymbol checks if a qualified name is an aliased std import
-func (c *Checker) isAliasedStdSymbol(qualifiedName string) bool {
-	parts := strings.Split(qualifiedName, ".")
-	if len(parts) < 2 {
-		return false
-	}
-
-	// Check if the first part is an aliased std module
-	alias := parts[0]
-	// Look through imports to see if this alias maps to a std module
-	for _, imp := range c.scopes[0] { // Check the global scope
-		if imp.Type == "module" {
-			// This is a simplified check - in a real implementation we'd need to track aliases properly
-			// For now, check if it's a known std alias
-			if alias == "io" || alias == "math" || alias == "str" || alias == "string" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// mapAliasToStd maps an aliased std function to its full std path
-func (c *Checker) mapAliasToStd(qualifiedName string) string {
-	parts := strings.Split(qualifiedName, ".")
-	if len(parts) < 2 {
-		return qualifiedName
-	}
-
-	alias := parts[0]
-	// Map common aliases to their std modules
-	switch alias {
-	case "io":
-		return "std.io." + parts[1]
-	case "math":
-		return "std.math." + parts[1]
-	case "str", "string":
-		return "std.string." + parts[1]
-	default:
-		return qualifiedName
-	}
+// backendFuncs are the std functions that the backends provide themselves: no
+// std module declares them.
+var backendFuncs = map[string]bool{
+	"std.assert.eq": true, "std.assert.true": true, "std.assert.false": true,
+	"std.test.start": true, "std.test.end": true, "std.test.summary": true,
 }
 
 // moduleTypeNames returns the unqualified names of the types mod declares under
@@ -3562,6 +3503,8 @@ func moduleTypeNames(mod *ast.Module, prefix string) map[string]bool {
 		case *ast.StructDecl:
 			name = d.Name
 		case *ast.TypeAliasDecl:
+			name = d.Name
+		case *ast.EnumDecl:
 			name = d.Name
 		default:
 			continue
@@ -3613,7 +3556,7 @@ func (c *Checker) registerMergedFunctionSignatures(mod *ast.Module) {
 				sig := FunctionSignature{Return: "void"}
 				if fn.Return != nil {
 					// Use typeExprToString to avoid error reporting during signature registration
-					resolvedType := c.typeExprToString(fn.Return)
+					resolvedType := typeExprToString(fn.Return)
 					sig.Return = qualifyType(resolvedType, modulePrefix, moduleTypes)
 				}
 				// If function is async, wrap return type in Promise<T>
@@ -3627,7 +3570,7 @@ func (c *Checker) registerMergedFunctionSignatures(mod *ast.Module) {
 				sig.Params = make([]string, len(fn.Params))
 				for i, param := range fn.Params {
 					// Use typeExprToString to avoid error reporting during signature registration
-					resolvedType := c.typeExprToString(param.Type)
+					resolvedType := typeExprToString(param.Type)
 					sig.Params[i] = qualifyType(resolvedType, modulePrefix, moduleTypes)
 				}
 				sig.TypeParams = fn.TypeParams
@@ -3656,7 +3599,7 @@ func (c *Checker) registerMergedTypeAliases(mod *ast.Module) {
 				modulePrefix := strings.Join(parts[:len(parts)-1], ".")
 
 				// Convert the underlying type to a string (don't resolve types yet - we'll qualify them)
-				underlyingType := c.typeExprToString(typeAlias.Type)
+				underlyingType := typeExprToString(typeAlias.Type)
 
 				// Qualify types in the underlying type that belong to this module
 				qualifiedUnderlying := qualifyType(underlyingType, modulePrefix, moduleTypeNames(mod, modulePrefix+"."))
@@ -3685,9 +3628,6 @@ func (c *Checker) registerModuleStructFields(mod *ast.Module, importPath []strin
 
 			// Register the struct type
 			c.knownTypes[qualifiedName] = struct{}{}
-			// Also register the unqualified name for backward compatibility
-			c.knownTypes[structDecl.Name] = struct{}{}
-
 			// Collect field types
 			fields := make(map[string]string, len(structDecl.Fields))
 			for _, field := range structDecl.Fields {
@@ -3696,14 +3636,17 @@ func (c *Checker) registerModuleStructFields(mod *ast.Module, importPath []strin
 
 			// Store with qualified name
 			c.structFields[qualifiedName] = fields
-			// Also store with unqualified name for backward compatibility
-			// (in case the parser uses unqualified names in some contexts)
-			c.structFields[structDecl.Name] = fields
-
-			// Store type parameters for generic structs
 			if len(structDecl.TypeParams) > 0 {
 				c.structTypeParams[qualifiedName] = structDecl.TypeParams
-				c.structTypeParams[structDecl.Name] = structDecl.TypeParams
+			}
+			// The unqualified name works too, unless the program declares a
+			// struct of that name itself.
+			if _, taken := c.structFields[structDecl.Name]; !taken {
+				c.knownTypes[structDecl.Name] = struct{}{}
+				c.structFields[structDecl.Name] = fields
+				if len(structDecl.TypeParams) > 0 {
+					c.structTypeParams[structDecl.Name] = structDecl.TypeParams
+				}
 			}
 		}
 	}
@@ -3736,7 +3679,7 @@ func (c *Checker) registerModuleTypeAliases(mod *ast.Module, importPath []string
 
 			// Resolve the underlying type as a string (don't check types here - they'll be qualified)
 			// Use typeExprToString to avoid type checking errors during module registration
-			underlyingType := c.typeExprToString(typeAlias.Type)
+			underlyingType := typeExprToString(typeAlias.Type)
 
 			// Leave type parameter scope before qualifying (so we don't qualify type params)
 			if len(typeParams) > 0 {

@@ -1,0 +1,8 @@
+// error(c): a function with a parameter or result of type int | string is not supported by the C backend
+import std
+func show(x:int | string) { std.io.println("got " + x) }
+func main():int {
+    show(5)
+    show("five")
+    return 0
+}
